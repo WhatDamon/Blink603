@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            runner: ubuntu-24.04
+            artifact: linux-x86_64
+            archive: tar.gz
+          - name: macOS arm64
+            runner: macos-26
+            artifact: macos-arm64
+            archive: zip
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 zlib1g-dev \
+            libsdl2-dev libslirp-dev libglib2.0-dev
+          pkg-config --exists 'gio-2.0 >= 2.52'
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja pkgconf sdl2-compat libslirp
+
+      - name: Check test and runtime dependencies
+        run: |
+          python3 --version
+          pkg-config --exists sdl2 'slirp >= 4.7'
+
+      - name: Configure tests
+        run: cmake --preset dev
+
+      - name: Build tests
+        run: cmake --build --preset dev --parallel 4
+
+      - name: Run tests without guest media
+        env:
+          SDL_AUDIODRIVER: dummy
+          SDL_VIDEODRIVER: dummy
+        run: ctest --preset dev --parallel 4 --no-tests=error
+
+      - name: Configure release build
+        run: cmake --preset release
+
+      - name: Build Linux executable
+        if: runner.os == 'Linux'
+        run: |
+          cmake --build --preset release --parallel 4
+          ./build-release/blink603 -noconfig -h
+          tar -czf build-release/Blink603-linux-x86_64.tar.gz \
+            -C build-release blink603 \
+            -C .. LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt
+
+      - name: Build and verify macOS app
+        if: runner.os == 'macOS'
+        run: |
+          cmake --build --preset macos-app --parallel 4
+          codesign --verify --deep --strict build-release/Blink603.app
+          test -s build-release/Blink603.app/Contents/Resources/Legal/LICENSE
+          test -s build-release/Blink603.app/Contents/Resources/Legal/THIRD-PARTY-NOTICES.md
+          build-release/Blink603.app/Contents/MacOS/blink603 -noconfig -h
+          ditto -c -k --sequesterRsrc --keepParent \
+            build-release/Blink603.app build-release/Blink603-macos-arm64.zip
+
+      - name: Upload build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blink603-${{ matrix.artifact }}
+          path: build-release/Blink603-${{ matrix.artifact }}.${{ matrix.archive }}
+          if-no-files-found: error
+          compression-level: 0
