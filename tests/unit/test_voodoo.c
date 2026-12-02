@@ -1,0 +1,163 @@
+#include "core/voodoo.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    TRIANGLE = 0x080, COLOR_PATH = 0x104, FBZ_MODE = 0x110,
+    CLIP_X = 0x118, CLIP_Y = 0x11c, COUNTER_RESET = 0x120, FAST_FILL = 0x124,
+    SWAP = 0x128, CHROMA_KEY = 0x134, COLOR1 = 0x148,
+    CHROMA_FAILURES = 0x150, DEPTH_FAILURES = 0x154,
+    VIDEO_DIMENSIONS = 0x20c, FBI_INIT0 = 0x210, FBI_INIT1 = 0x214,
+    FBI_INIT2 = 0x218, TMU_MODE = 0x300, TMU_LOD = 0x304, TMU_BASE = 0x30c,
+    LFB = 0x400000, TEXTURE = 0x800000,
+    CLIP = 1, CHROMA_TEST = 1 << 1, DEPTH_TEST = 1 << 4, DEPTH_LESS = 1 << 5,
+    COLOR_WRITE = 1 << 9, AUX_WRITE = 1 << 10, DRAW_BACK = 1 << 14,
+    TEXTURE_SOURCE = (1 << 27) | 1, LOCAL_RGB = (1 << 12) | (1 << 18),
+    CLOCK_HZ = 60 * 100
+};
+
+static int failures;
+
+#define CHECK(expr) do { \
+    if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); ++failures; } \
+} while (0)
+
+/* Registers are little-endian while the PowerPC supplies big-endian values. */
+static uint32_t bus_order(uint32_t word)
+{
+    return (word << 24) | ((word << 8) & 0xff0000) |
+           ((word >> 8) & 0xff00) | (word >> 24);
+}
+
+static void put(voodoo_state *v, unsigned reg, uint32_t value, unsigned tmu_count)
+{
+    voodoo_write(v, reg, 4, bus_order(value), 1, tmu_count);
+}
+
+static uint32_t get(const voodoo_state *v, unsigned reg)
+{
+    return bus_order(voodoo_read(v, reg, 4, 1));
+}
+
+static void advance_frame(voodoo_state *v)
+{
+    voodoo_tick(v, CLOCK_HZ / 60, CLOCK_HZ, 1, 2);
+}
+
+static void test_upload(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, TMU_BASE, 8, 2);
+    put(v, TEXTURE, 0x04030201, 2);
+    CHECK(memcmp(v->texture_ram[0] + 64, "\1\2\3\4", 4) == 0);
+    CHECK(v->texture_ram[1][64] == 0);
+
+    /* Level 1 follows the 256x256 level 0 in an 8-bit texture. */
+    put(v, TEXTURE + (1 << 17), 0x08070605, 2);
+    CHECK(memcmp(v->texture_ram[0] + 64 + 256 * 256, "\5\6\7\10", 4) == 0);
+
+    put(v, TMU_LOD, 0x02000000, 2); /* Byte swap on upload. */
+    put(v, TEXTURE + (1 << 21), 0x11223344, 1);
+    CHECK(v->texture_ram[1][64] == 0);
+    put(v, TEXTURE + (1 << 21), 0x11223344, 2);
+    CHECK(memcmp(v->texture_ram[1] + 64, "\x11\x22\x33\x44", 4) == 0);
+}
+
+static void test_scanout_and_fifo(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, VIDEO_DIMENSIONS, (2 << 16) | 3, 2);
+    unsigned width, height;
+    CHECK(voodoo_display_mode(v, &width, &height) != 0);
+    put(v, FBI_INIT0, 1, 2);
+    put(v, FBI_INIT1, 0x10, 2); /* One tile per scanline. */
+    put(v, FBI_INIT2, 1 << 11, 2);
+    CHECK(voodoo_display_mode(v, &width, &height) == 0 && width == 4 && height == 2);
+    put(v, LFB, 0x07e0f800, 2);
+    uint32_t frame[2][4];
+    CHECK(voodoo_render(v, &frame[0][0], 4) == 0);
+    CHECK(frame[0][0] == 0xffff0000 && frame[0][1] == 0xff00ff00);
+    CHECK(voodoo_render(v, &frame[0][0], 3) != 0);
+
+    put(v, CLIP_X, 4, 2);
+    put(v, CLIP_Y, 2, 2);
+    put(v, FBZ_MODE, COLOR_WRITE | DRAW_BACK, 2);
+    put(v, COLOR1, 0x000000ff, 2);
+    put(v, FAST_FILL, 0, 2);
+    put(v, SWAP, 3, 2); /* Swap at the second retrace. */
+    put(v, TMU_BASE, 32, 2);
+    put(v, TEXTURE, 0x8b123456, 2);
+    CHECK(v->texture_ram[0][256] == 0);
+
+    advance_frame(v);
+    CHECK(voodoo_render(v, &frame[0][0], 4) == 0 && frame[0][0] == 0xffff0000);
+    CHECK(v->texture_ram[0][256] == 0);
+    advance_frame(v);
+    CHECK(voodoo_render(v, &frame[0][0], 4) == 0 && frame[1][3] == 0xff0000ff);
+    CHECK(memcmp(v->texture_ram[0] + 256, "\x56\x34\x12\x8b", 4) == 0);
+}
+
+static void test_mipmap_and_raster(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, FBI_INIT1, 0x10, 1);
+    put(v, FBI_INIT2, 1 << 11, 1);
+    put(v, CLIP_X, 3, 1);
+    put(v, CLIP_Y, 3, 1);
+    put(v, COLOR_PATH, TEXTURE_SOURCE, 1);
+    put(v, TMU_MODE, LOCAL_RGB | (10 << 8), 1); /* 16-bit RGB565 texture. */
+    put(v, TMU_BASE, 64, 1);
+    put(v, TEXTURE, 0xf800f800, 1);
+    put(v, TEXTURE + (1 << 17), 0x07e007e0, 1);
+
+    /* Triangle vertices are in sixteenths of a pixel. */
+    put(v, 0x08, 0, 1); put(v, 0x0c, 0, 1);
+    put(v, 0x10, 64, 1); put(v, 0x14, 0, 1);
+    put(v, 0x18, 0, 1); put(v, 0x1c, 64, 1);
+    put(v, FBZ_MODE, CLIP | COLOR_WRITE | AUX_WRITE, 1);
+    put(v, 0x2c, 4 << 12, 1); /* Depth 4 at each fragment. */
+    put(v, TRIANGLE, 0, 1);
+    CHECK(v->framebuffer[0] == 0xf800);
+    CHECK(v->framebuffer[2 * 0x800] == 4);
+    CHECK(v->framebuffer[3] == 0); /* Outside the clip rectangle. */
+
+    put(v, TMU_LOD, 4 | (4 << 6), 1); /* Force mip level 1. */
+    put(v, CHROMA_KEY, 0x00ff00, 1);
+    put(v, FBZ_MODE, CLIP | COLOR_WRITE | CHROMA_TEST, 1);
+    put(v, TRIANGLE, 0, 1);
+    CHECK(get(v, CHROMA_FAILURES) > 0);
+    CHECK(v->framebuffer[0] == 0xf800);
+
+    put(v, FBZ_MODE, CLIP | COLOR_WRITE | DEPTH_TEST | DEPTH_LESS, 1);
+    put(v, TRIANGLE, 0, 1);
+    CHECK(get(v, DEPTH_FAILURES) > 0 && v->framebuffer[0] == 0xf800);
+    put(v, 0x2c, 3 << 12, 1);
+    put(v, TRIANGLE, 0, 1);
+    CHECK(v->framebuffer[0] == 0x07e0);
+
+    put(v, COUNTER_RESET, 1, 1);
+    CHECK(get(v, CHROMA_FAILURES) == 0 && get(v, DEPTH_FAILURES) == 0);
+}
+
+int main(void)
+{
+    voodoo_state v = {
+        .framebuffer = calloc(VOODOO_FB_PIXELS, sizeof(uint16_t)),
+        .texture_ram = {calloc(VOODOO_TEXTURE_BYTES, 1), calloc(VOODOO_TEXTURE_BYTES, 1)},
+    };
+    if (!v.framebuffer || !v.texture_ram[0] || !v.texture_ram[1]) {
+        ++failures;
+    } else {
+        test_upload(&v);
+        test_scanout_and_fifo(&v);
+        memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
+        test_mipmap_and_raster(&v);
+    }
+    voodoo_reset(&v);
+    free(v.texture_ram[1]);
+    free(v.texture_ram[0]);
+    free(v.framebuffer);
+    return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}

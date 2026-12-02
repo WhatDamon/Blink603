@@ -1,0 +1,59 @@
+#ifndef BEBOX_MACHINE_SETUP_H
+#define BEBOX_MACHINE_SETUP_H
+
+#include <stddef.h>
+
+typedef enum {
+    BEBOX_DISPLAY_CIRRUS, BEBOX_DISPLAY_BBVIDEO, BEBOX_DISPLAY_S3, BEBOX_DISPLAY_COUNT
+} bebox_display_adapter;
+
+enum { BEBOX_VOODOO_MODE_COUNT = 3 };
+
+typedef struct {
+    char image[1024], firmware[1024];
+    unsigned disk_mb, ram_mb, voodoo_tmu_count;
+    int cpu_603e, hobbit, nosound;
+    bebox_display_adapter display;
+} bebox_machine_setup;
+
+/* Validate the selected media, create an installation disk if needed, and
+ * save launch settings. Paths are relative to the machine's working directory. */
+int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
+                      char *error, size_t error_size);
+
+int bebox_setup_apply_managed(const char *config, const bebox_machine_setup *setup,
+                              char *error, size_t error_size);
+
+int bebox_setup_replace_install_cd(const char *config, const char *image,
+                                   char *error, size_t error_size);
+
+typedef struct bebox_live_settings {
+    int fast, sound, volume;
+} bebox_live_settings;
+
+int bebox_setup_save_live_settings(const char *config, const bebox_live_settings *settings);
+
+typedef struct bebox_hardware_settings {
+    unsigned ram_mb;
+    int cpu_603e, hobbit, bbvideo, s3, voodoo_tmu_count, net, nat;
+    char hd[2][1024], scsi[7][1024];
+    char tap[256], netforward[256], joystick[64];
+    char serial_port[4][1024];
+    char cdide[1024], share[1024], floppy[1024];
+    unsigned cdoffset, sharefree;
+    int slowide, stoponpanic;
+} bebox_hardware_settings;
+
+int bebox_hardware_ram_valid(int hobbit, unsigned ram_mb);
+/* Cycle through the memory sizes for this model, including wraparound. */
+unsigned bebox_hardware_step_ram(int hobbit, unsigned ram_mb, int direction);
+
+/* Save the options managed by the hardware panel. Other settings are retained. */
+int bebox_setup_save_hardware_settings(const char *config, const bebox_hardware_settings *settings);
+int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardware,
+                              bebox_live_settings *runtime);
+/* Either group can be omitted. Both groups are saved in a single transaction. */
+int bebox_setup_save_settings(const char *config, const bebox_hardware_settings *hardware,
+                              const bebox_live_settings *runtime);
+
+#endif

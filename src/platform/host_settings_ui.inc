@@ -1,0 +1,603 @@
+/* Quick and hardware settings use the same rectangles for drawing and input. */
+enum {
+    QS_MARGIN = 12, QS_RIGHT = HOST_SETTINGS_WIDTH - QS_MARGIN,
+    QS_ROW_TOP = 10, QS_ROW_STEP = 30, QS_ROW_HEIGHT = 26, QS_VALUE_X = 156,
+    QS_TRACK_START = 166, QS_TRACK_END = 346,
+    SETTINGS_TEXT_HEIGHT = DESKTOP_TEXT_HEIGHT
+};
+
+struct settings_box { unsigned x, y, w, h; };
+
+static int settings_contains(struct settings_box box, int x, int y)
+{
+    return dialog_hit(x, y, (int)box.x, (int)box.y, (int)box.w, (int)box.h);
+}
+
+static void settings_fill(struct panel p, struct settings_box box, uint32_t color)
+{
+    rectangle(p, box.x, box.y, box.w, box.h, color);
+}
+
+static void settings_frame(struct panel p, struct settings_box box,
+                           uint32_t fill, uint32_t border)
+{
+    dialog_box(p, box.x, box.y, box.w, box.h, border, fill);
+}
+
+static unsigned settings_text_y(struct settings_box box)
+{
+    return box.y + (box.h - SETTINGS_TEXT_HEIGHT) / 2;
+}
+
+static void settings_centered(struct panel p, struct settings_box box,
+                              const char *label, uint32_t color)
+{
+    const unsigned width = text_width(label);
+    if (width <= box.w)
+        text(p, box.x + (box.w - width) / 2, settings_text_y(box), label, color);
+}
+
+static void settings_button(struct panel p, struct settings_box box, const char *label,
+                            int primary, int focused)
+{
+    settings_frame(p, box, primary ? dialog_accent : focused ? dialog_selected : dialog_control,
+                   focused || primary ? dialog_accent : dialog_border);
+    if (focused && primary)
+        dialog_box(p, box.x + 2, box.y + 2, box.w - 4, box.h - 4, dialog_bg, dialog_accent);
+    settings_centered(p, box, label, primary ? dialog_bg : dialog_ink);
+}
+
+static struct settings_box settings_segment(struct settings_box box, unsigned i, unsigned count)
+{
+    const unsigned left = i * box.w / count;
+    const unsigned right = (i + 1) * box.w / count;
+    return (struct settings_box){box.x + left, box.y, right - left, box.h};
+}
+
+static void settings_segments(struct panel p, struct settings_box box,
+                              const char *const *labels, unsigned count,
+                              unsigned active, int focused)
+{
+    settings_frame(p, box, dialog_control, focused ? dialog_accent : dialog_border);
+    for (unsigned i = 0; i < count; ++i) {
+        const struct settings_box segment = settings_segment(box, i, count);
+        if (i == active)
+            rectangle(p, segment.x + 1, segment.y + 1, segment.w - 1 - (i + 1 == count),
+                      segment.h - 2, dialog_selected);
+        if (i)
+            rectangle(p, segment.x, segment.y + 1, 1, segment.h - 2, dialog_border);
+        if (i == active)
+            rectangle(p, segment.x + 3, segment.y + segment.h - 3,
+                      segment.w - 6, 2, dialog_accent);
+        settings_centered(p, segment, labels[i], i == active ? dialog_accent : dialog_ink);
+    }
+}
+
+static void settings_footer(struct panel p, unsigned y)
+{
+    rectangle(p, 0, y, p.width, p.height - y, dialog_surface);
+    rectangle(p, 0, y, p.width, 1, dialog_border);
+}
+
+static const struct settings_box quick_cancel = {192, 112, 80, 28};
+static const struct settings_box quick_apply = {280, 112, 108, 28};
+
+static struct settings_box quick_value_box(unsigned row)
+{
+    return (struct settings_box){QS_VALUE_X, QS_ROW_TOP + row * QS_ROW_STEP,
+                                 QS_RIGHT - QS_VALUE_X, QS_ROW_HEIGHT};
+}
+
+/* Shared with the SDL event loop to clamp the pointer during a slider drag. */
+int host_settings_volume_at(int x)
+{
+    if (x <= QS_TRACK_START) return 0;
+    if (x >= QS_TRACK_END) return 100;
+    return (x - QS_TRACK_START) * 100 / (QS_TRACK_END - QS_TRACK_START);
+}
+
+int host_settings_hit(int x, int y, int *value)
+{
+    *value = -1;
+    if (settings_contains(quick_cancel, x, y)) return HOST_LIVE_CANCEL;
+    if (settings_contains(quick_apply, x, y)) return HOST_LIVE_APPLY;
+
+    for (unsigned row = HOST_LIVE_SPEED; row <= HOST_LIVE_VOLUME; ++row) {
+        struct settings_box box = quick_value_box(row);
+        if (row == HOST_LIVE_VOLUME) {
+            box.w = QS_TRACK_END + 7 - box.x;
+            if (settings_contains(box, x, y)) {
+                *value = host_settings_volume_at(x);
+                return HOST_LIVE_VOLUME;
+            }
+        } else {
+            for (unsigned i = 0; i < 2; ++i) {
+                if (settings_contains(settings_segment(box, i, 2), x, y)) {
+                    *value = (int)i;
+                    return (int)row;
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+static void quick_slider(struct panel p, struct settings_box box, int volume, int focused)
+{
+    const unsigned range = QS_TRACK_END - QS_TRACK_START;
+    const unsigned level = volume < 0 ? 0u : volume > 100 ? 100u : (unsigned)volume;
+    const unsigned knob_x = QS_TRACK_START + range * level / 100;
+    const unsigned center_y = box.y + box.h / 2;
+    if (focused)
+        settings_frame(p, (struct settings_box){box.x, box.y, QS_TRACK_END + 7 - box.x, box.h},
+                       dialog_bg, dialog_accent);
+    rectangle(p, QS_TRACK_START, center_y - 2, range, 4, dialog_border);
+    rectangle(p, QS_TRACK_START, center_y - 2, knob_x - QS_TRACK_START, 4, dialog_accent);
+    rectangle(p, knob_x - 4, center_y - 7, 9, 14, dialog_accent);
+    char label[8];
+    snprintf(label, sizeof label, "%u%%", level);
+    text(p, QS_RIGHT - 2 - text_width(label), settings_text_y(box), label, dialog_ink);
+}
+
+void host_settings_draw(host_ui_canvas canvas, const bebox_live_settings *settings,
+                        unsigned selected, int persist, const char *error)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETTINGS_WIDTH, HOST_LIVE_SETTINGS_HEIGHT, canvas.scale};
+    static const char *const names[] = {"Emulation speed", "Sound output", "Volume"};
+    static const char *const speeds[] = {"Real time", "Unlimited"};
+    static const char *const on_off[] = {"Off", "On"};
+
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    for (unsigned row = HOST_LIVE_SPEED; row <= HOST_LIVE_VOLUME; ++row) {
+        const struct settings_box box = quick_value_box(row);
+        const int focused = row == selected;
+        text(p, QS_MARGIN, settings_text_y(box), names[row], focused ? dialog_accent : dialog_ink);
+        if (row == HOST_LIVE_VOLUME)
+            quick_slider(p, box, settings->volume, focused);
+        else if (row == HOST_LIVE_SPEED)
+            settings_segments(p, box, speeds, 2, settings->fast != 0, focused);
+        else
+            settings_segments(p, box, on_off, 2, settings->sound != 0, focused);
+    }
+
+    settings_footer(p, 104);
+    settings_button(p, quick_cancel, "Cancel", 0, selected == HOST_LIVE_CANCEL);
+    settings_button(p, quick_apply, persist ? "Save and apply" : "Apply", 1,
+                    selected == HOST_LIVE_APPLY);
+    if (error && *error) {
+        struct panel copy = p;
+        copy.width = quick_cancel.x - 10;
+        text(copy, QS_MARGIN, 118, error, dialog_error);
+    }
+}
+
+enum {
+    HW_CONTENT_X = 12, HW_RIGHT = HOST_HARDWARE_WIDTH - HW_CONTENT_X,
+    HW_NAV_TOP = 8, HW_NAV_HEIGHT = 26,
+    HW_ROW_TOP = 42, HW_ROW_STEP = 28, HW_ROW_HEIGHT = 26, HW_VALUE_X = 170,
+    HW_STEPPER_WIDTH = 28, HW_CLEAR_WIDTH = 44, HW_BROWSE_WIDTH = 64,
+    HW_FIELD_PAD = 8, HW_ROW_GAP = 4, HW_FOOTER_HEIGHT = 44
+};
+
+enum hardware_control { HW_CHOICE, HW_STEPPER, HW_TEXT, HW_IMAGE };
+
+struct hardware_row_spec {
+    const char *name;
+    enum hardware_control control;
+    union {
+        struct {
+            const char *const *labels;
+            unsigned count;
+        } choices;
+        const char *placeholder;
+    } data;
+};
+
+static const char *const hardware_on_off[] = {"Off", "On"};
+static const char *const runtime_speeds[] = {"Real time", "Unlimited"};
+static const char *const processors[HOST_CPU_COUNT] = {
+    [HOST_CPU_603] = "603 / 66 MHz", [HOST_CPU_603E] = "603e / 133 MHz", [HOST_CPU_HOBBIT] = "Hobbit"
+};
+static const struct hardware_row_spec machine_rows[HOST_MACHINE_ROWS] = {
+    [HOST_MACHINE_RAM] = {"Memory", HW_STEPPER, {.placeholder = NULL}},
+    [HOST_MACHINE_CPU] = {"CPU", HW_CHOICE, {.choices = {processors, HOST_CPU_COUNT}}},
+    [HOST_MACHINE_DISPLAY] = {"Display adapter", HW_CHOICE, {.choices = {display_adapters, BEBOX_DISPLAY_COUNT}}},
+    [HOST_MACHINE_VOODOO] = {"Voodoo accelerator", HW_CHOICE, {.choices = {voodoo_modes, BEBOX_VOODOO_MODE_COUNT}}},
+};
+static const struct hardware_row_spec disk_rows[] = {
+    {"IDE 0", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"IDE 1", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 0", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 1", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 2", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 3", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 4", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 5", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"SCSI 6", HW_IMAGE, {.placeholder = "No disk image"}},
+};
+static const struct hardware_row_spec network_rows[] = {
+    {"NE2000 adapter", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
+    {"TAP or UDP endpoint", HW_TEXT, {.placeholder = "Default network backend"}},
+    {"User-mode NAT", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
+    {"Port forwarding", HW_TEXT, {.placeholder = "tcp:2323:23,udp:5353:53"}},
+};
+static const struct hardware_row_spec serial_rows[] = {
+    {"Serial port 1", HW_TEXT, {.placeholder = "file:serial1.log, pty, device:PATH, or TCP"}},
+    {"Serial port 2", HW_TEXT, {.placeholder = "tcp-listen:127.0.0.1:2323"}},
+    {"Serial port 3", HW_TEXT, {.placeholder = "tcp-connect:127.0.0.1:2323"}},
+    {"Serial port 4", HW_TEXT, {.placeholder = "pty or off"}},
+};
+static const struct hardware_row_spec input_rows[] = {
+    {"Game ports", HW_TEXT, {.placeholder = "SDL device indices, e.g. 0,1,-,-"}},
+};
+static const struct hardware_row_spec advanced_rows[HOST_ADV_ROWS] = {
+    [HOST_ADV_CDIDE] = {"IDE CD image", HW_IMAGE, {.placeholder = "No CD image"}},
+    [HOST_ADV_CDOFFSET] = {"CD image offset", HW_STEPPER, {.placeholder = NULL}},
+    [HOST_ADV_SHARE] = {"Shared folder", HW_TEXT, {.placeholder = "Type or paste a folder path"}},
+    [HOST_ADV_SHAREFREE] = {"Shared disk space", HW_STEPPER, {.placeholder = NULL}},
+    [HOST_ADV_SLOWIDE] = {"Slow IDE timing", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
+    [HOST_ADV_STOPONPANIC] = {"Stop on guest panic", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
+    [HOST_ADV_FLOPPY] = {"Floppy image", HW_IMAGE, {.placeholder = "No floppy image"}},
+};
+static const struct hardware_row_spec runtime_rows[] = {
+    {"Emulation speed", HW_CHOICE, {.choices = {runtime_speeds, 2}}},
+    {"Sound output", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
+    {"Volume", HW_STEPPER, {.placeholder = NULL}},
+};
+
+static const struct {
+    const char *title;
+    const struct hardware_row_spec *rows;
+    unsigned count;
+} hardware_pages[HOST_HARDWARE_PAGES] = {
+    [HOST_HARDWARE_MACHINE] = {"Machine",
+                               machine_rows, sizeof machine_rows / sizeof machine_rows[0]},
+    [HOST_HARDWARE_DISKS] = {"Disks",
+                             disk_rows, sizeof disk_rows / sizeof disk_rows[0]},
+    [HOST_HARDWARE_NETWORK] = {"Network",
+                               network_rows, sizeof network_rows / sizeof network_rows[0]},
+    [HOST_HARDWARE_SERIAL] = {"Serial", serial_rows, sizeof serial_rows / sizeof serial_rows[0]},
+    [HOST_HARDWARE_INPUT] = {"Input", input_rows, sizeof input_rows / sizeof input_rows[0]},
+    [HOST_HARDWARE_ADVANCED] = {"Advanced",
+                                advanced_rows, HOST_ADV_ROWS},
+    [HOST_HARDWARE_RUNTIME] = {"Emulation", runtime_rows, sizeof runtime_rows / sizeof runtime_rows[0]},
+};
+
+unsigned host_hardware_rows(host_hardware_page page)
+{
+    return (unsigned)page < HOST_HARDWARE_PAGES ? hardware_pages[page].count : 0;
+}
+
+static unsigned hardware_footer_position(host_hardware_page page)
+{
+    return HW_ROW_TOP + HW_ROW_STEP * host_hardware_rows(page) + HW_ROW_GAP;
+}
+
+unsigned host_hardware_height(host_hardware_page page)
+{
+    return hardware_footer_position(page) + HW_FOOTER_HEIGHT;
+}
+
+static struct settings_box hardware_button_box(host_hardware_page page, int apply)
+{
+    const unsigned y = hardware_footer_position(page) + 8;
+    return apply ? (struct settings_box){436, y, 152, 28} : (struct settings_box){348, y, 80, 28};
+}
+
+static struct settings_box hardware_nav_box(unsigned page, host_settings_mode mode)
+{
+    const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
+    const unsigned end = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    return settings_segment((struct settings_box){HW_CONTENT_X, HW_NAV_TOP,
+                                                  HW_RIGHT - HW_CONTENT_X, HW_NAV_HEIGHT},
+                            page - first, end - first);
+}
+
+static struct settings_box hardware_value_box(unsigned row)
+{
+    return (struct settings_box){HW_VALUE_X, HW_ROW_TOP + row * HW_ROW_STEP,
+                                 HW_RIGHT - HW_VALUE_X, HW_ROW_HEIGHT};
+}
+
+static struct settings_box hardware_edge_box(struct settings_box box, unsigned width, int right)
+{
+    return (struct settings_box){right ? box.x + box.w - width : box.x, box.y, width, box.h};
+}
+
+static struct settings_box hardware_clear_box(struct settings_box box, int browse)
+{
+    if (browse) box.w -= HW_BROWSE_WIDTH;
+    return hardware_edge_box(box, HW_CLEAR_WIDTH, 1);
+}
+
+int host_hardware_field_has_browser(host_hardware_page page, unsigned row)
+{
+    return row < host_hardware_rows(page) && hardware_pages[page].rows[row].control == HW_IMAGE;
+}
+
+int host_hardware_tab_hit(int x, int y, host_settings_mode mode)
+{
+    const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
+    const unsigned end = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    for (unsigned page = first; page < end; ++page)
+        if (settings_contains(hardware_nav_box(page, mode), x, y)) return (int)page;
+    return -1;
+}
+
+int host_hardware_row_enabled(host_hardware_page page, unsigned row, int hobbit)
+{
+    return !hobbit || page != HOST_HARDWARE_MACHINE ||
+           (row != HOST_MACHINE_DISPLAY && row != HOST_MACHINE_VOODOO);
+}
+
+static unsigned hardware_choice_count(host_hardware_page page, unsigned row, host_settings_mode mode)
+{
+    if (page == HOST_HARDWARE_MACHINE && row == HOST_MACHINE_CPU && mode != HOST_SETTINGS_STOPPED)
+        return HOST_CPU_HOBBIT; /* Only the two PowerPC choices. */
+    return hardware_pages[page].rows[row].data.choices.count;
+}
+
+/* For a row, choice is a segment index, 0/1 for a stepper's minus/plus,
+ * or 1 for Clear and 2 for Browse. A value of -1 just focuses the row. */
+int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, int hobbit,
+                              int x, int y, int *choice)
+{
+    *choice = -1;
+    const unsigned rows = host_hardware_rows(page);
+    if (!rows) return -1;
+    if (settings_contains(hardware_button_box(page, 0), x, y)) return (int)rows + 1;
+    if (settings_contains(hardware_button_box(page, 1), x, y)) return (int)rows;
+
+    for (unsigned i = 0; i < rows; ++i) {
+        const struct settings_box box = hardware_value_box(i);
+        if (!settings_contains(box, x, y) || !host_hardware_row_enabled(page, i, hobbit)) continue;
+        const struct hardware_row_spec *row = &hardware_pages[page].rows[i];
+        switch (row->control) {
+        case HW_CHOICE: {
+            const unsigned count = hardware_choice_count(page, i, mode);
+            for (unsigned j = 0; j < count; ++j)
+                if (settings_contains(settings_segment(box, j, count), x, y))
+                    *choice = (int)j;
+            break;
+        }
+        case HW_STEPPER:
+            if (settings_contains(hardware_edge_box(box, HW_STEPPER_WIDTH, 0), x, y)) *choice = 0;
+            if (settings_contains(hardware_edge_box(box, HW_STEPPER_WIDTH, 1), x, y)) *choice = 1;
+            break;
+        case HW_TEXT:
+        case HW_IMAGE: {
+            const int browse = row->control == HW_IMAGE;
+            if (browse && settings_contains(hardware_edge_box(box, HW_BROWSE_WIDTH, 1), x, y)) *choice = 2;
+            else if (settings_contains(hardware_clear_box(box, browse), x, y)) *choice = 1;
+            break;
+        }
+        }
+        return (int)i;
+    }
+    return -1;
+}
+
+static void hardware_stepper(struct panel p, struct settings_box box, const char *value, int focused)
+{
+    settings_frame(p, box, dialog_surface, focused ? dialog_accent : dialog_border);
+    for (int i = 0; i < 2; ++i) {
+        const struct settings_box edge = hardware_edge_box(box, HW_STEPPER_WIDTH, i);
+        rectangle(p, edge.x + 1, edge.y + 1, edge.w - 2, edge.h - 2, dialog_control);
+        rectangle(p, i ? edge.x : edge.x + edge.w - 1, edge.y + 1, 1, edge.h - 2, dialog_border);
+        settings_centered(p, edge, i ? "+" : "-", dialog_ink);
+    }
+    settings_centered(p, box, value, dialog_ink);
+}
+
+/* Keep the caret visible and reserve room for the leading ellipsis when scrolled. */
+static size_t hardware_path_start(const char *value, size_t caret, unsigned *room, unsigned *x)
+{
+    size_t start = path_view_start(value, caret, *room);
+    if (start) {
+        const unsigned ellipsis = text_width("...");
+        *room -= ellipsis;
+        *x += ellipsis;
+        start = path_view_start(value, caret, *room);
+    }
+    return start;
+}
+
+static unsigned hardware_path_room(struct settings_box box, int browse)
+{
+    return hardware_clear_box(box, browse).x - box.x - 2 * HW_FIELD_PAD;
+}
+
+size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const char *value,
+                                  host_path_edit edit, int x)
+{
+    const struct settings_box box = hardware_value_box(row);
+    unsigned room = hardware_path_room(box, host_hardware_field_has_browser(page, row));
+    unsigned left = box.x + HW_FIELD_PAD;
+    const size_t start = hardware_path_start(value, edit.caret, &room, &left);
+    size_t caret = start;
+    if (x <= (int)left) return caret;
+
+    unsigned before = 0;
+    while (value[caret]) {
+        const size_t next = dialog_next_char(value, caret);
+        const unsigned after = path_span_width(value, start, next);
+        if (after >= room || (unsigned)x - left < before + (after - before) / 2) break;
+        before = after;
+        caret = next;
+    }
+    return caret;
+}
+
+static void hardware_field_action(struct panel p, struct settings_box box, const char *label)
+{
+    rectangle(p, box.x + 1, box.y + 1, box.w - 2, box.h - 2, dialog_control);
+    rectangle(p, box.x, box.y + 1, 1, box.h - 2, dialog_border);
+    settings_centered(p, box, label, dialog_ink);
+}
+
+static void hardware_path(struct panel p, struct settings_box box, const char *value,
+                          const char *placeholder, host_path_edit edit, int focused, int browse)
+{
+    settings_frame(p, box, dialog_surface, focused ? dialog_accent : dialog_border);
+    const unsigned y = settings_text_y(box);
+    const unsigned left = box.x + HW_FIELD_PAD;
+    unsigned x = left, room = hardware_path_room(box, browse);
+    const size_t length = strlen(value);
+    if (!focused || edit.caret > length) edit = (host_path_edit){length, 0};
+    const size_t start = hardware_path_start(value, edit.caret, &room, &x);
+
+    if (*value) {
+        size_t end = start;
+        while (value[end]) {
+            const size_t next = dialog_next_char(value, end);
+            if (path_span_width(value, start, next) >= room) break;
+            end = next;
+        }
+        if (focused && edit.all_selected)
+            rectangle(p, left, y, x - left + path_span_width(value, start, end), SETTINGS_TEXT_HEIGHT,
+                      dialog_selected);
+        if (start) text(p, left, y, "...", dialog_muted);
+        struct panel clipped = p;
+        clipped.width = x + path_span_width(value, start, end);
+        text(clipped, x, y, value + start, dialog_ink);
+        hardware_field_action(p, hardware_clear_box(box, browse), "Clear");
+    } else {
+        text(p, x + (focused ? 4 : 0), y, placeholder, dialog_muted);
+    }
+    if (focused && !edit.all_selected)
+        rectangle(p, x + path_span_width(value, start, edit.caret), y + 2, 1, 12, dialog_accent);
+    if (browse)
+        hardware_field_action(p, hardware_edge_box(box, HW_BROWSE_WIDTH, 1), "Browse...");
+}
+
+static void hardware_navigation(struct panel p, host_hardware_page page, host_settings_mode mode)
+{
+    rectangle(p, 0, 0, p.width, HW_NAV_TOP + HW_NAV_HEIGHT, dialog_surface);
+    rectangle(p, 0, HW_NAV_TOP + HW_NAV_HEIGHT - 1, p.width, 1, dialog_border);
+    const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
+    const unsigned end = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    for (unsigned i = first; i < end; ++i) {
+        const struct settings_box box = hardware_nav_box(i, mode);
+        if (i == (unsigned)page) {
+            settings_fill(p, box, dialog_selected);
+            rectangle(p, box.x, box.y + box.h - 2, box.w, 2, dialog_accent);
+        }
+        settings_centered(p, box, hardware_pages[i].title,
+                          i == (unsigned)page ? dialog_ink : dialog_muted);
+    }
+}
+
+void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *settings,
+                        const bebox_live_settings *runtime, host_settings_mode mode,
+                        host_hardware_page page, unsigned selected, host_path_edit edit, const char *error)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_HARDWARE_WIDTH,
+                            host_hardware_height(page), canvas.scale};
+    const unsigned rows = host_hardware_rows(page);
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    if (!rows) return;
+    hardware_navigation(p, page, mode);
+
+    char memory[16], offset[40], free_space[32], volume[12];
+    snprintf(memory, sizeof memory, "%u MB", settings->ram_mb);
+    snprintf(offset, sizeof offset, "%u sectors (512 bytes each)", settings->cdoffset);
+    snprintf(free_space, sizeof free_space, "%u MB", settings->sharefree);
+    if (runtime) snprintf(volume, sizeof volume, "%d%%", runtime->volume);
+
+    for (unsigned i = 0; i < rows; ++i) {
+        const struct hardware_row_spec *row = &hardware_pages[page].rows[i];
+        const struct settings_box box = hardware_value_box(i);
+        const int focused = i == selected;
+        const char *value = "";
+        unsigned choice = 0;
+
+        if (!host_hardware_row_enabled(page, i, settings->hobbit)) {
+            text(p, HW_CONTENT_X, settings_text_y(box), row->name, dialog_muted);
+            settings_frame(p, box, dialog_surface, dialog_border);
+            settings_centered(p, box, i == HOST_MACHINE_DISPLAY ? "Determined by the Hobbit model"
+                                                               : "PowerPC only", dialog_muted);
+            continue;
+        }
+
+        switch (page) {
+        case HOST_HARDWARE_MACHINE: {
+            const unsigned choices[HOST_MACHINE_ROWS] = {
+                [HOST_MACHINE_CPU] = settings->hobbit ? HOST_CPU_HOBBIT : settings->cpu_603e ? HOST_CPU_603E : HOST_CPU_603,
+                [HOST_MACHINE_DISPLAY] = settings->s3 ? 2u : settings->bbvideo != 0,
+                [HOST_MACHINE_VOODOO] = (unsigned)settings->voodoo_tmu_count,
+            };
+            value = memory;
+            choice = choices[i];
+            break;
+        }
+        case HOST_HARDWARE_DISKS:
+            value = i < 2 ? settings->hd[i] : settings->scsi[i - 2];
+            break;
+        case HOST_HARDWARE_NETWORK:
+            if (i == 0) choice = settings->net != 0;
+            if (i == 1) value = settings->tap;
+            if (i == 2) choice = settings->nat != 0;
+            if (i == 3) value = settings->netforward;
+            break;
+        case HOST_HARDWARE_SERIAL:
+            value = settings->serial_port[i];
+            break;
+        case HOST_HARDWARE_INPUT:
+            value = settings->joystick;
+            break;
+        case HOST_HARDWARE_RUNTIME:
+            if (i == HOST_LIVE_SPEED) choice = runtime->fast != 0;
+            else if (i == HOST_LIVE_SOUND) choice = runtime->sound != 0;
+            else value = volume;
+            break;
+        case HOST_HARDWARE_ADVANCED: {
+            const char *const values[HOST_ADV_ROWS] = {
+                [HOST_ADV_CDIDE] = settings->cdide,
+                [HOST_ADV_FLOPPY] = settings->floppy,
+                [HOST_ADV_CDOFFSET] = offset,
+                [HOST_ADV_SHARE] = settings->share,
+                [HOST_ADV_SHAREFREE] = settings->sharefree ? free_space : "Default (256 MB)",
+            };
+            const unsigned choices[HOST_ADV_ROWS] = {
+                [HOST_ADV_SLOWIDE] = settings->slowide != 0,
+                [HOST_ADV_STOPONPANIC] = settings->stoponpanic != 0,
+            };
+            value = values[i];
+            choice = choices[i];
+            break;
+        }
+        default:
+            break;
+        }
+
+        text(p, HW_CONTENT_X, settings_text_y(box), row->name, focused ? dialog_accent : dialog_ink);
+        switch (row->control) {
+        case HW_CHOICE:
+            settings_segments(p, box, row->data.choices.labels, hardware_choice_count(page, i, mode),
+                              choice, focused);
+            break;
+        case HW_STEPPER:
+            hardware_stepper(p, box, value, focused);
+            break;
+        case HW_TEXT:
+        case HW_IMAGE:
+            hardware_path(p, box, value, row->data.placeholder, edit, focused, row->control == HW_IMAGE);
+            break;
+        }
+    }
+
+    const struct settings_box cancel = hardware_button_box(page, 0);
+    settings_footer(p, hardware_footer_position(page));
+    settings_button(p, cancel, "Cancel", 0, selected == rows + 1);
+    settings_button(p, hardware_button_box(page, 1),
+                    mode == HOST_SETTINGS_RUNNING ? "Apply and restart" : "Save", 1, selected == rows);
+    if (error && *error) {
+        struct panel copy = p;
+        copy.width = cancel.x - 10;
+        text(copy, HW_CONTENT_X, settings_text_y(cancel), error, dialog_error);
+    } else if (mode == HOST_SETTINGS_SUSPENDED) {
+        text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware is locked while suspended.", dialog_muted);
+    } else if (mode == HOST_SETTINGS_RUNNING && page == HOST_HARDWARE_MACHINE) {
+        text(p, HW_CONTENT_X, settings_text_y(cancel), "Choose Hobbit in the Manager while stopped.", dialog_muted);
+    }
+}

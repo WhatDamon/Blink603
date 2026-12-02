@@ -1,0 +1,187 @@
+cmake_minimum_required(VERSION 3.20)
+project(blink603 LANGUAGES C CXX)
+set(BLINK603_BUILD_NUMBER 1)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+# Most guest instructions cross the CPU, bus and device translation units.
+# Let the compiler inline those paths when the toolchain supports IPO.
+if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT BEBOX_IPO_SUPPORTED LANGUAGES C)
+    if(BEBOX_IPO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+    endif()
+endif()
+
+add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+
+# ---------------------------------------------------------------------------
+# Host platform
+# ---------------------------------------------------------------------------
+if(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Blink603 supports macOS and Linux")
+endif()
+
+# ---------------------------------------------------------------------------
+# Platform library
+# ---------------------------------------------------------------------------
+add_library(bebox_platform STATIC
+    src/platform/plat_posix.c
+    src/platform/host_fault.c
+    src/platform/host_ui.c
+    src/platform/input_joystick.c
+    src/platform/net_nat.c
+    src/platform/serial_backend.c
+    src/platform/wav.c
+    src/config/bebox_cfg.c
+    src/config/machine_setup.c
+    src/config/instances.c
+    src/disk/disk.c
+    src/disk/bfs.c
+    src/disk/cdscan.c
+    src/cpu/ppc_disasm.c
+    src/cpu/ppc603.c
+    src/core/bus.c
+    src/core/dma.c
+    src/core/fdc.c
+    src/core/gameport.c
+    src/core/rtc.c
+    src/core/kbc.c
+    src/core/cs4231.c
+    src/core/ne2000.c
+    src/core/share.c
+    src/core/share_fat16.c
+    src/core/pci.c
+    src/core/scsi.c
+    src/core/pic.c
+    src/core/irq.c
+    src/core/pit.c
+    src/core/machine.c
+    src/core/native_state.c
+    src/core/ide.c
+    src/core/vga.c
+    src/core/s3.c
+    src/core/voodoo.c
+    src/core/bbvideo.c
+    src/core/uart.c
+    src/core/pef.c
+    src/core/pef_load.c
+    src/core/pef_unpack.c
+)
+target_include_directories(bebox_platform PUBLIC src)
+find_package(Threads REQUIRED)
+target_link_libraries(bebox_platform PUBLIC Threads::Threads m)
+
+# ---------------------------------------------------------------------------
+# SDL2 provides windows, audio, and input. Builds without SDL2 retain the headless backend.
+# ---------------------------------------------------------------------------
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(SDL2 QUIET sdl2)
+    pkg_check_modules(SLIRP QUIET IMPORTED_TARGET slirp>=4.7)
+endif()
+if(SLIRP_FOUND)
+    target_link_libraries(bebox_platform PUBLIC PkgConfig::SLIRP)
+    target_compile_definitions(bebox_platform PUBLIC BEBOX_HAVE_SLIRP=1)
+    message(STATUS "libslirp ${SLIRP_VERSION}: user-mode NAT available")
+else()
+    message(STATUS "libslirp not found: install libslirp development files to enable NAT")
+endif()
+if(SDL2_FOUND)
+    message(STATUS "SDL2 ${SDL2_VERSION} found: window, audio, and input enabled")
+    target_include_directories(bebox_platform PUBLIC ${SDL2_INCLUDE_DIRS})
+    # The program provides its own main, so omit SDL2main.
+    set(_sdl2_link "")
+    foreach(_l ${SDL2_LINK_LIBRARIES})
+        if(NOT _l MATCHES "SDL2main")
+            list(APPEND _sdl2_link "${_l}")
+        endif()
+    endforeach()
+    target_link_libraries(bebox_platform PUBLIC ${_sdl2_link})
+    target_link_directories(bebox_platform PUBLIC ${SDL2_LIBRARY_DIRS})
+    target_compile_definitions(bebox_platform PUBLIC BEBOX_HAVE_SDL2=1)
+    target_compile_definitions(bebox_platform PRIVATE BLINK603_BUILD_NUMBER="${BLINK603_BUILD_NUMBER}")
+    set(_window_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/Blink603.bmp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_window_icon}")
+    file(READ "${_window_icon}" _icon_bytes HEX)
+    string(REGEX REPLACE "(................................)" "\\1\n" _icon_bytes "${_icon_bytes}")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " _icon_bytes "${_icon_bytes}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/blink603_window_icon.inc"
+         CONTENT "${_icon_bytes}\n" @ONLY)
+    target_include_directories(bebox_platform PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    if(APPLE)
+        enable_language(OBJC)
+        find_library(BEBOX_APPKIT AppKit REQUIRED)
+        target_sources(bebox_platform PRIVATE src/platform/about_macos.m
+            src/platform/settings_drag_macos.m src/platform/file_picker_macos.m)
+        set_source_files_properties(src/platform/about_macos.m src/platform/settings_drag_macos.m
+            src/platform/file_picker_macos.m
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_link_libraries(bebox_platform PRIVATE "${BEBOX_APPKIT}")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        pkg_check_modules(GIO QUIET IMPORTED_TARGET gio-2.0>=2.52)
+        if(GIO_FOUND)
+            target_sources(bebox_platform PRIVATE src/platform/file_picker_portal.c)
+            target_compile_definitions(bebox_platform PRIVATE BLINK603_HAVE_FILE_PORTAL=1)
+            target_link_libraries(bebox_platform PRIVATE PkgConfig::GIO)
+        endif()
+    endif()
+else()
+    message(STATUS "SDL2 not found: building the headless backend")
+endif()
+
+# ---------------------------------------------------------------------------
+# Executable
+# ---------------------------------------------------------------------------
+add_executable(blink603
+    src/main.c
+    src/platform/hobbit_run.c
+)
+include(CTest)
+add_subdirectory(src/hobbit)
+target_link_libraries(bebox_platform PRIVATE blink603_hobbit)
+target_link_libraries(blink603 PRIVATE bebox_platform)
+
+# Copy SDL2 shared libraries next to the executable.
+if(SDL2_FOUND)
+    foreach(_sdl2lib ${_sdl2_link})
+        if(EXISTS "${_sdl2lib}")
+            add_custom_command(TARGET blink603 POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_sdl2lib}" $<TARGET_FILE_DIR:blink603>
+                VERBATIM)
+        endif()
+    endforeach()
+endif()
+
+if(APPLE AND SDL2_FOUND AND SLIRP_FOUND)
+    target_link_options(blink603 PRIVATE "LINKER:-headerpad_max_install_names")
+    pkg_get_variable(SDL3_LIBDIR sdl3 libdir)
+    add_custom_target(macos_app
+        COMMAND ${CMAKE_COMMAND}
+            "-DBLINK_BINARY=$<TARGET_FILE:blink603>"
+            "-DSDL2_LIBRARIES=${_sdl2_link}"
+            "-DSDL3_LIBDIR=${SDL3_LIBDIR}"
+            "-DBLINK_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            "-DBLINK603_BUILD_NUMBER=${BLINK603_BUILD_NUMBER}"
+            "-DBLINK_BUNDLE=$<TARGET_FILE_DIR:blink603>/Blink603.app"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Bundle.cmake"
+        DEPENDS blink603
+        VERBATIM)
+elseif(APPLE)
+    add_custom_target(macos_app
+        COMMAND ${CMAKE_COMMAND} -E echo "Blink603.app requires SDL2 and libslirp 4.7+."
+        COMMAND ${CMAKE_COMMAND} -E false
+        VERBATIM)
+endif()
+
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

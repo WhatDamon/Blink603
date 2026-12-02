@@ -1,0 +1,694 @@
+#if defined(BEBOX_HAVE_SDL2)
+extern char **environ;
+
+static volatile sig_atomic_t manager_stop;
+
+static void manager_signal(int signal_number)
+{
+    (void)signal_number;
+    manager_stop = 1;
+}
+
+static int manager_interrupted(void)
+{
+    return manager_stop != 0;
+}
+
+static int manager_open_folder(const char *path)
+{
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    static const char hex[] = "0123456789ABCDEF";
+    char url[sizeof "file://" + PATH_MAX * 3] = "file://";
+    size_t used = strlen(url);
+    for (const unsigned char *byte = (const unsigned char *)path; *byte; ++byte) {
+        if ((*byte >= 'A' && *byte <= 'Z') || (*byte >= 'a' && *byte <= 'z') ||
+            (*byte >= '0' && *byte <= '9') || strchr("/-_.~", *byte)) {
+            url[used++] = (char)*byte;
+        } else {
+            url[used++] = '%';
+            url[used++] = hex[*byte >> 4];
+            url[used++] = hex[*byte & 15];
+        }
+    }
+    url[used] = 0;
+    return SDL_OpenURL(url);
+#else
+    return -1;
+#endif
+}
+
+static int manager_step_library_menu(int current, int direction, int running, int has_instance)
+{
+    const int rows = HOST_MANAGER_LIBRARY_ACTIONS;
+    int row = 0;
+    while (row < rows && host_manager_library_action((unsigned)row) != current) ++row;
+    for (int i = 0; i < rows; ++i) {
+        row = (row + direction + rows) % rows;
+        const int action = host_manager_library_action((unsigned)row);
+        if (host_manager_library_enabled(action, running, has_instance)) return action;
+    }
+    return 0;
+}
+
+static int manager_confirm_delete(SDL_Window *window, const char *name)
+{
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+        {0, 1, "Delete"},
+    };
+    char warning[BEBOX_INSTANCE_NAME_SIZE + 140];
+    snprintf(warning, sizeof warning,
+             "Permanently delete \"%s\"?\nThe instance folder and all files inside it will be deleted. "
+             "This cannot be undone.", name);
+    return paint_offer(window, "Delete Instance", warning, buttons,
+                        sizeof buttons / sizeof buttons[0], manager_interrupted);
+}
+
+static int manager_name_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAME_SIZE], const char *directory)
+{
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, owner, directory ? "Rename Instance" : "New Instance",
+                       HOST_MANAGER_NAME_WIDTH, HOST_MANAGER_NAME_HEIGHT)) return -1;
+    const Uint32 id = SDL_GetWindowID(dialog.window);
+    const SDL_bool text_was_active = SDL_IsTextInputActive();
+    if (!text_was_active) SDL_StartTextInput();
+    host_path_edit edit = {strlen(name), *name != 0};
+    char message[128] = "";
+    int pressed = 0, result = -1, redraw = 1;
+    while (!manager_interrupted()) {
+        if (redraw) {
+            host_ui_canvas canvas = ui_dialog_begin(&dialog);
+            if (!canvas.pixels) break;
+            host_manager_draw_name(canvas, name, directory != NULL, edit, message);
+            if (ui_dialog_present(&dialog) != 0) break;
+            redraw = 0;
+        }
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, manager_interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+        int submit = 0;
+        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            if (key == SDLK_ESCAPE) { result = 0; break; }
+            submit = !event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER);
+            if (!submit)
+                redraw = media_path_key(name, BEBOX_INSTANCE_NAME_SIZE, &edit, key, event.key.keysym.mod,
+                                        message, sizeof message);
+        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id) {
+            media_path_insert(name, BEBOX_INSTANCE_NAME_SIZE, &edit, event.text.text, 0,
+                              message, sizeof message);
+            redraw = 1;
+        } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+            pressed = host_manager_name_hit(event.button.x, event.button.y);
+        } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+            const int hit = host_manager_name_hit(event.button.x, event.button.y);
+            if (hit == pressed) {
+                if (hit == HOST_MANAGER_CANCEL) { result = 0; break; }
+                if (hit == HOST_MANAGER_NAME) {
+                    edit = (host_path_edit){strlen(name), 0};
+                    redraw = 1;
+                }
+                submit = hit == HOST_MANAGER_SAVE;
+            }
+            pressed = 0;
+        } else if (event.type == SDL_WINDOWEVENT) {
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = 0;
+            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                event.window.event == SDL_WINDOWEVENT_RESTORED)
+                redraw = 1;
+        } else if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
+            redraw = 1;
+        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            SDL_free(event.drop.file);
+        }
+        if (!submit) continue;
+        if (!bebox_instance_valid_name(name))
+            snprintf(message, sizeof message, "Enter an instance name.");
+        else if (directory && bebox_instance_rename(directory, name) != 0)
+            snprintf(message, sizeof message, "Could not rename the instance.");
+        else { result = 1; break; }
+        redraw = 1;
+    }
+    if (!text_was_active) SDL_StopTextInput();
+    return ui_modal_close(&dialog, result);
+}
+
+static int manager_matches(const char *name, const char *query)
+{
+    const size_t length = strlen(query);
+    if (!length) return 1;
+    for (const char *start = name; *start; ++start) {
+        if (!SDL_strncasecmp(start, query, length)) return 1;
+    }
+    return 0;
+}
+
+static size_t manager_filter(const bebox_instance **shown, const bebox_instance *items,
+                             size_t total, const char *query)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < total; ++i)
+        if (manager_matches(items[i].name, query)) shown[count++] = &items[i];
+    return count;
+}
+
+static void manager_select(const bebox_instance *const *items, size_t count, unsigned rows,
+                           const char *id, size_t *selected, size_t *offset)
+{
+    if (*selected >= count) *selected = count ? count - 1 : 0;
+    for (size_t i = 0; *id && i < count; ++i) {
+        if (!strcmp(items[i]->id, id)) {
+            *selected = i;
+            break;
+        }
+    }
+    const size_t limit = count > rows ? count - rows : 0;
+    if (*offset > limit) *offset = limit;
+    if (*selected < *offset) *offset = *selected;
+    if (*selected >= *offset + rows) *offset = *selected - rows + 1;
+}
+
+static SDL_Surface *manager_load_preview(const char *directory)
+{
+    DIR *dir = opendir(directory);
+    if (!dir) return NULL;
+    char latest[sizeof "bebox_0000.bmp"] = "", path[PATH_MAX];
+    time_t modified = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        const char *name = entry->d_name;
+        if (strlen(name) != sizeof latest - 1 || strncmp(name, "bebox_", 6) ||
+            strspn(name + 6, "0123456789") != 4 || strcmp(name + 10, ".bmp")) continue;
+        struct stat info;
+        if (!file_picker_join(path, sizeof path, directory, name) || lstat(path, &info) != 0 ||
+            !S_ISREG(info.st_mode) || info.st_size < 54 || info.st_size > 32 * 1024 * 1024)
+            continue;
+        if (!*latest || info.st_mtime > modified ||
+            (info.st_mtime == modified && strcmp(name, latest) > 0)) {
+            memcpy(latest, name, sizeof latest);
+            modified = info.st_mtime;
+        }
+    }
+    closedir(dir);
+    if (!*latest || !file_picker_join(path, sizeof path, directory, latest)) return NULL;
+
+    SDL_RWops *file = SDL_RWFromFile(path, "rb");
+    if (!file) return NULL;
+    /* The emulator writes Windows BMPs. Bound the decoded size before allocating pixels. */
+    const int signature = SDL_ReadLE16(file);
+    if (signature != 0x4d42 || SDL_RWseek(file, 14, RW_SEEK_SET) != 14 || SDL_ReadLE32(file) < 40) {
+        SDL_RWclose(file);
+        return NULL;
+    }
+    const Uint32 width = SDL_ReadLE32(file);
+    const Sint32 height = (Sint32)SDL_ReadLE32(file);
+    if (!width || width > 4096 || !height || height < -4096 || height > 4096 || SDL_RWseek(file, 0, RW_SEEK_SET) != 0) {
+        SDL_RWclose(file);
+        return NULL;
+    }
+    SDL_Surface *original = SDL_LoadBMP_RW(file, 1);
+    if (!original) return NULL;
+    SDL_Surface *preview = SDL_ConvertSurfaceFormat(original, SDL_PIXELFORMAT_ARGB8888, 0);
+    SDL_FreeSurface(original);
+    return preview;
+}
+
+static int manager_spawn(pid_t *child, const char *executable, char *directory)
+{
+    const int lock = bebox_instance_lock(directory);
+    if (lock < 0) return errno;
+    close(lock);
+
+    char *const arguments[] = {(char *)executable, "-instance", directory, "-log", "run.log", NULL};
+    return posix_spawnp(child, executable, NULL, NULL, arguments, environ);
+}
+
+static int manager_settings(SDL_Window *owner, const char *directory, char *message, size_t size)
+{
+    const int lock = bebox_instance_lock(directory);
+    if (lock < 0) {
+        snprintf(message, size, "%s", errno == EWOULDBLOCK
+                 ? "This instance is already running or being edited." : "Could not lock the instance.");
+        return -1;
+    }
+
+    char config[PATH_MAX], checkpoint[PATH_MAX];
+    bebox_hardware_settings hardware;
+    bebox_live_settings runtime;
+    int result = -1;
+    if (!file_picker_join(config, sizeof config, directory, "bebox.cfg") ||
+        !file_picker_join(checkpoint, sizeof checkpoint, directory, "bebox.sav") ||
+        bebox_setup_load_settings(config, &hardware, &runtime) != 0) {
+        snprintf(message, size, "Could not read the instance configuration.");
+    } else {
+        struct stat info;
+        const host_settings_mode mode = lstat(checkpoint, &info) == 0
+            ? HOST_SETTINGS_SUSPENDED : HOST_SETTINGS_STOPPED;
+        result = run_instance_settings(owner, &hardware, &runtime, mode, directory, config,
+                                       manager_interrupted);
+        if (result == 1)
+            snprintf(message, size, "Settings saved.");
+        else if (result == -1)
+            snprintf(message, size, "Could not open the instance settings.");
+        else
+            message[0] = 0;
+    }
+    close(lock);
+    return result;
+}
+
+static void manager_stop_child(pid_t child)
+{
+    if (!child) return;
+    kill(child, SIGTERM);
+    for (unsigned i = 0; i < 50; ++i) {
+        const pid_t result = waitpid(child, NULL, WNOHANG);
+        if (result == child || (result < 0 && errno != EINTR)) return;
+        SDL_Delay(100);
+    }
+    kill(child, SIGKILL);
+    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+}
+#endif
+
+int plat_run_instance_manager(const char *executable)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    char root[PATH_MAX];
+    const int root_status = bebox_instances_root(root, sizeof root);
+    if (root_status < 0) {
+        fprintf(stderr, "bebox: cannot open the instance library (%s)\n", strerror(errno));
+        return -1;
+    }
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+        fprintf(stderr, "bebox: cannot initialize instance manager video (%s)\n", SDL_GetError());
+        return -1;
+    }
+
+    SDL_Window *window = ui_create_window("Blink603 Instances", SDL_WINDOWPOS_CENTERED,
+                                          SDL_WINDOWPOS_CENTERED, HOST_MANAGER_WIDTH, HOST_MANAGER_HEIGHT,
+                                          SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
+    int result = -1;
+    bebox_instance *items = NULL;
+    const bebox_instance **shown = NULL;
+    size_t total = 0, count = 0, selected = 0, offset = 0, capacity = 0;
+    SDL_Surface *preview = NULL;
+    pid_t child = 0;
+    struct ui_dialog dialog = {0};
+    struct sigaction handler = {0}, old_int, old_term;
+    int installed_int = 0, installed_term = 0;
+    if (!window) goto done;
+    SDL_SetWindowMinimumSize(window, HOST_MANAGER_MIN_WIDTH, HOST_MANAGER_MIN_HEIGHT);
+    dialog = ui_dialog_open(window, HOST_MANAGER_WIDTH, HOST_MANAGER_HEIGHT);
+    if (!dialog.renderer || bebox_instances_list(root, &items, &total) != 0) goto done;
+    SDL_SetWindowData(window, dialog_cache_key, &dialog);
+
+    const Uint32 id = SDL_GetWindowID(window);
+    char message[192] = "", running[BEBOX_INSTANCE_ID_SIZE] = "";
+    char running_name[BEBOX_INSTANCE_NAME_SIZE] = "";
+    if (root_status == BEBOX_LIBRARY_SAVED_UNAVAILABLE)
+        snprintf(message, sizeof message, "Saved library unavailable. Showing the default library.");
+    char query[BEBOX_INSTANCE_NAME_SIZE] = "", wanted[BEBOX_INSTANCE_ID_SIZE] = "";
+    char detail_path[PATH_MAX] = "";
+    bebox_hardware_settings hardware;
+    bebox_live_settings runtime;
+    host_path_edit search_edit = {0};
+    int searching = 0, pressed = 0, redraw = 1, refilter = 1;
+    int library_menu = 0, library_focus = 0;
+    int have_details = 0, details_stale = 1;
+    unsigned pressed_row = 0;
+    handler.sa_handler = manager_signal;
+    sigemptyset(&handler.sa_mask);
+    manager_stop = 0;
+    installed_int = sigaction(SIGINT, &handler, &old_int) == 0;
+    installed_term = sigaction(SIGTERM, &handler, &old_term) == 0;
+    SDL_StopTextInput();
+
+    while (!manager_stop) {
+        if (child) {
+            int status;
+            const pid_t ended = waitpid(child, &status, WNOHANG);
+            if (ended == child || (ended < 0 && errno == ECHILD)) {
+                const int success = ended == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                memcpy(wanted, running, sizeof wanted);
+                running[0] = 0;
+                running_name[0] = 0;
+                child = 0;
+                if (!success)
+                    snprintf(message, sizeof message, "The instance ended with an error. See its run.log.");
+                else
+                    message[0] = 0;
+                if (bebox_instances_list(root, &items, &total) != 0)
+                    snprintf(message, sizeof message, "Could not refresh the instance library.");
+                refilter = redraw = details_stale = 1;
+                SDL_RaiseWindow(window);
+            }
+        }
+
+        int width, height;
+        SDL_GetWindowSize(window, &width, &height);
+        if (width < HOST_MANAGER_MIN_WIDTH) width = HOST_MANAGER_MIN_WIDTH;
+        if (height < HOST_MANAGER_MIN_HEIGHT) height = HOST_MANAGER_MIN_HEIGHT;
+        if ((unsigned)width != dialog.width || (unsigned)height != dialog.height) {
+            if (SDL_RenderSetLogicalSize(dialog.renderer, width, height) != 0) break;
+            dialog.width = width;
+            dialog.height = height;
+            redraw = 1;
+        }
+        if (refilter) {
+            if (total > capacity) {
+                const bebox_instance **next = realloc(shown, total * sizeof *shown);
+                if (!next) break;
+                shown = next;
+                capacity = total;
+            }
+            count = manager_filter(shown, items, total, query);
+        }
+        manager_select(shown, count, host_manager_visible(height), wanted, &selected, &offset);
+        wanted[0] = 0;
+        char instance_path[PATH_MAX] = "";
+        if (count && bebox_instance_path(instance_path, sizeof instance_path, root, shown[selected]->id) != 0)
+            instance_path[0] = 0;
+        if (details_stale || strcmp(instance_path, detail_path)) {
+            SDL_FreeSurface(preview);
+            preview = *instance_path ? manager_load_preview(instance_path) : NULL;
+            strcpy(detail_path, instance_path);
+            char config[PATH_MAX];
+            have_details = *instance_path && file_picker_join(config, sizeof config, instance_path, "bebox.cfg") &&
+                           bebox_setup_load_settings(config, &hardware, &runtime) == 0;
+            details_stale = 0;
+        }
+        refilter = 0;
+        if (redraw) {
+            host_ui_canvas canvas = ui_dialog_begin(&dialog);
+            if (!canvas.pixels) break;
+            const host_manager_view view = {
+                .items = shown, .total = total, .count = count, .offset = offset, .selected = selected,
+                .running = running, .running_name = running_name, .message = message,
+                .library = root, .instance_path = instance_path, .query = query,
+                .search_edit = search_edit, .searching = searching,
+                .library_menu = library_menu, .library_focus = library_focus,
+                .hardware = have_details ? &hardware : NULL, .runtime = &runtime,
+                .preview = preview ? (host_manager_preview){preview->pixels, preview->w, preview->h,
+                                                            preview->pitch / sizeof(uint32_t)}
+                                   : (host_manager_preview){0},
+            };
+            host_manager_draw(canvas, width, height, &view);
+            if (ui_dialog_present(&dialog) != 0) break;
+            redraw = 0;
+        }
+
+        SDL_Event event;
+        if (!SDL_WaitEventTimeout(&event, 100)) continue;
+        int command = 0, close = event.type == SDL_QUIT;
+        if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
+            redraw = 1;
+            continue;
+        }
+        if (ui_about_requested(&event)) {
+            command = HOST_MANAGER_ABOUT;
+        } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == id) {
+            if (event.window.event == SDL_WINDOWEVENT_CLOSE) close = 1;
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                pressed = 0;
+                if (library_menu) {
+                    library_menu = 0;
+                    redraw = 1;
+                }
+            }
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) details_stale = redraw = 1;
+            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                event.window.event == SDL_WINDOWEVENT_RESTORED ||
+                event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                || event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED
+#endif
+            ) redraw = 1;
+        } else if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            const unsigned mods = event.key.keysym.mod;
+            const int shortcut = (mods & (KMOD_CTRL | KMOD_GUI)) != 0;
+            redraw = 1;
+            if (library_menu) {
+                if (key == SDLK_ESCAPE || key == SDLK_TAB || (key == SDLK_l && shortcut)) {
+                    library_menu = 0;
+                } else if (key == SDLK_UP || key == SDLK_DOWN) {
+                    library_focus = manager_step_library_menu(library_focus, key == SDLK_DOWN ? 1 : -1,
+                                                               child != 0, *instance_path != 0);
+                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                    if (host_manager_library_enabled(library_focus, child != 0, *instance_path != 0))
+                        command = library_focus;
+                    library_menu = 0;
+                }
+            } else if (key == SDLK_ESCAPE) {
+                if (searching || *query) {
+                    if (count) strcpy(wanted, shown[selected]->id);
+                    query[0] = 0;
+                    search_edit = (host_path_edit){0};
+                    searching = 0;
+                    SDL_StopTextInput();
+                    refilter = 1;
+                } else close = 1;
+            } else if (key == SDLK_l && shortcut) {
+                command = HOST_MANAGER_LIBRARY_MENU;
+            } else if ((key == SDLK_f && shortcut) || (key == SDLK_TAB && !searching)) {
+                command = HOST_MANAGER_SEARCH;
+            } else if (key == SDLK_n && shortcut) command = HOST_MANAGER_NEW;
+            else if (key == SDLK_e && shortcut) command = HOST_MANAGER_SETTINGS;
+            else if (key == SDLK_c && shortcut && (mods & KMOD_SHIFT)) {
+                if (SDL_SetClipboardText(*instance_path ? instance_path : root) == 0)
+                    snprintf(message, sizeof message, "Folder path copied.");
+            }
+            else if (key == SDLK_F2) command = HOST_MANAGER_RENAME;
+            else if (searching && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_TAB)) {
+                searching = 0;
+                SDL_StopTextInput();
+            }
+            else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) command = HOST_MANAGER_START;
+            else if (key == SDLK_UP && selected) --selected;
+            else if (key == SDLK_DOWN && selected + 1 < count) ++selected;
+            else if (!searching && key == SDLK_HOME) selected = 0;
+            else if (!searching && key == SDLK_END && count) selected = count - 1;
+            else if (searching && media_path_key(query, sizeof query, &search_edit, key, mods,
+                                                 message, sizeof message)) {
+                if (count) strcpy(wanted, shown[selected]->id);
+                refilter = 1;
+            }
+        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id) {
+            if (searching) {
+                if (count) strcpy(wanted, shown[selected]->id);
+                media_path_insert(query, sizeof query, &search_edit, event.text.text, 0, message, sizeof message);
+                refilter = redraw = 1;
+            }
+        } else if (event.type == SDL_MOUSEMOTION && event.motion.windowID == id && library_menu) {
+            const int hit = host_manager_library_hit(height, event.motion.x, event.motion.y);
+            if (hit != library_focus && host_manager_library_enabled(hit, child != 0, *instance_path != 0)) {
+                library_focus = hit;
+                redraw = 1;
+            }
+        } else if (event.type == SDL_MOUSEWHEEL && event.wheel.windowID == id && !library_menu && count) {
+            selected = file_picker_move(selected, count, event.wheel.y > 0 ? -1 : event.wheel.y < 0);
+            redraw = 1;
+        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+                   event.button.windowID == id && event.button.button == SDL_BUTTON_LEFT) {
+            unsigned row = 0;
+            const int hit = library_menu
+                ? host_manager_library_hit(height, event.button.x, event.button.y)
+                : host_manager_hit(width, height, event.button.x, event.button.y, &row);
+            if (event.type == SDL_MOUSEBUTTONDOWN) {
+                pressed = hit;
+                pressed_row = row;
+            } else {
+                if (library_menu && !hit) {
+                    library_menu = 0;
+                    redraw = 1;
+                } else if (pressed == hit && pressed_row == row) {
+                    if (hit == HOST_MANAGER_LIST && offset + row < count) {
+                        selected = offset + row;
+                        if (event.button.clicks >= 2) command = HOST_MANAGER_START;
+                    } else {
+                        command = hit;
+                    }
+                    if (searching && hit != HOST_MANAGER_SEARCH) {
+                        searching = 0;
+                        SDL_StopTextInput();
+                    }
+                    redraw = 1;
+                }
+                pressed = 0;
+            }
+        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            SDL_free(event.drop.file);
+        }
+
+        if (close) {
+            redraw = 1;
+            library_menu = 0;
+            if (child) snprintf(message, sizeof message, "Close or suspend the running Blink603 first.");
+            else { result = 0; break; }
+        }
+
+        if (command == HOST_MANAGER_ABOUT) {
+            library_menu = 0;
+            if (ui_run_about(window, manager_interrupted) == -2 && !child) { result = 0; break; }
+            redraw = 1;
+        } else if (command == HOST_MANAGER_LIBRARY_MENU) {
+            library_menu = !library_menu;
+            library_focus = child ? (*instance_path ? HOST_MANAGER_FOLDER : 0) : HOST_MANAGER_LIBRARY;
+            if (searching) {
+                searching = 0;
+                SDL_StopTextInput();
+            }
+        } else if (command == HOST_MANAGER_SEARCH) {
+            searching = 1;
+            search_edit = (host_path_edit){strlen(query), *query != 0};
+            SDL_StartTextInput();
+        } else if ((command == HOST_MANAGER_NEW || command == HOST_MANAGER_RENAME) && !child &&
+            (command == HOST_MANAGER_NEW || count)) {
+            const int rename = command == HOST_MANAGER_RENAME;
+            char name[BEBOX_INSTANCE_NAME_SIZE] = "", directory[PATH_MAX];
+            if (searching) SDL_StopTextInput();
+            searching = 0;
+            if (rename) {
+                snprintf(name, sizeof name, "%s", shown[selected]->name);
+                if (bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0) {
+                    snprintf(message, sizeof message, "Could not locate the instance.");
+                    continue;
+                }
+            }
+            const int named = manager_name_dialog(window, name, rename ? directory : NULL);
+            if (named == -2) { result = 0; break; }
+            if (named <= 0) {
+                if (named < 0) snprintf(message, sizeof message, "Could not open the instance name dialog.");
+                continue;
+            }
+            if (rename) {
+                memcpy(wanted, shown[selected]->id, sizeof wanted);
+                snprintf(message, sizeof message, "Instance renamed.");
+            } else {
+                const int created = run_setup(window, NULL, NULL, 0, root, name, wanted, manager_interrupted);
+                if (created == -2) { result = 0; break; }
+                if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
+                else if (created > 0) {
+                    snprintf(message, sizeof message, "Instance created.");
+                    query[0] = 0;
+                    search_edit = (host_path_edit){0};
+                } else message[0] = 0;
+            }
+            if (bebox_instances_list(root, &items, &total) != 0)
+                snprintf(message, sizeof message, "Could not refresh the instance library.");
+            refilter = details_stale = 1;
+        } else if (command == HOST_MANAGER_LIBRARY && !child) {
+            library_menu = 0;
+            char chosen[PATH_MAX];
+            const int picked = run_file_picker(window, root, FILE_PICK_LIBRARY, chosen,
+                                               sizeof chosen, manager_interrupted);
+            if (picked == -2) { result = 0; break; }
+            if (picked > 0) {
+                bebox_instance *next = NULL;
+                size_t next_count = 0;
+                if (bebox_instances_list(chosen, &next, &next_count) != 0 ||
+                    bebox_instances_save_root(chosen) != 0) {
+                    free(next);
+                    snprintf(message, sizeof message, "Could not open or save that library.");
+                } else {
+                    free(items);
+                    strcpy(root, chosen);
+                    items = next;
+                    total = next_count;
+                    selected = offset = 0;
+                    query[0] = 0;
+                    search_edit = (host_path_edit){0};
+                    refilter = details_stale = 1;
+                    message[0] = 0;
+                }
+            } else if (picked < 0) {
+                snprintf(message, sizeof message, "Could not show the library picker.");
+            }
+        } else if (command == HOST_MANAGER_FOLDER && *instance_path) {
+            library_menu = 0;
+            if (manager_open_folder(instance_path) != 0)
+                snprintf(message, sizeof message, "Could not open the instance folder.");
+            else
+                message[0] = 0;
+        } else if (command == HOST_MANAGER_DELETE && !child && count && *instance_path) {
+            const bebox_instance *target = shown[selected];
+            const int confirm = manager_confirm_delete(window, target->name);
+            if (confirm == -2) { result = 0; break; }
+            if (confirm < 0) {
+                snprintf(message, sizeof message, "Could not show the delete confirmation.");
+            } else if (confirm == 1 && !manager_stop) {
+                char remaining[BEBOX_INSTANCE_ID_SIZE];
+                if (bebox_instance_delete(root, target->id, target->name, remaining) == 0) {
+                    snprintf(message, sizeof message, "Deleted %s.", target->name);
+                } else if (*remaining) {
+                    snprintf(message, sizeof message,
+                             "Deletion incomplete. Remaining files are in %s in the library.", remaining);
+                } else if (errno == EWOULDBLOCK) {
+                    snprintf(message, sizeof message, "This instance is running or being edited.");
+                } else {
+                    snprintf(message, sizeof message, "Could not delete the instance (%s).", strerror(errno));
+                }
+                if (bebox_instances_list(root, &items, &total) == 0)
+                    refilter = details_stale = 1;
+                else if (!*remaining)
+                    snprintf(message, sizeof message, "Could not refresh the instance library.");
+            }
+        } else if (command == HOST_MANAGER_SETTINGS && !child && count) {
+            char directory[PATH_MAX];
+            memcpy(wanted, shown[selected]->id, sizeof wanted);
+            const int was_searching = searching;
+            if (was_searching) SDL_StopTextInput();
+            if (bebox_instance_path(directory, sizeof directory, root, wanted) != 0) {
+                snprintf(message, sizeof message, "Could not locate the instance directory.");
+            } else {
+                const int edited = manager_settings(window, directory, message, sizeof message);
+                if (edited == -2) { result = 0; break; }
+                if (edited == 1) {
+                    if (bebox_instances_list(root, &items, &total) != 0)
+                        snprintf(message, sizeof message, "Could not refresh the instance library.");
+                    refilter = details_stale = 1;
+                }
+            }
+            if (was_searching) SDL_StartTextInput();
+        } else if (command == HOST_MANAGER_START && !child && count) {
+            char directory[PATH_MAX];
+            const int error = bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0
+                ? errno : manager_spawn(&child, executable, directory);
+            if (error) {
+                child = 0;
+                snprintf(message, sizeof message, "%s", error == EWOULDBLOCK
+                         ? "This instance is already running." : "Could not launch the instance.");
+            } else {
+                memcpy(running, shown[selected]->id, sizeof running);
+                memcpy(running_name, shown[selected]->name, sizeof running_name);
+                message[0] = 0;
+            }
+        }
+    }
+    if (manager_stop) result = 0;
+
+done:
+    manager_stop_child(child);
+    if (installed_int) sigaction(SIGINT, &old_int, NULL);
+    if (installed_term) sigaction(SIGTERM, &old_term, NULL);
+    SDL_FreeSurface(preview);
+    free(shown);
+    free(items);
+    if (window) {
+        SDL_StopTextInput();
+        SDL_SetWindowData(window, dialog_cache_key, NULL);
+        ui_dialog_close(&dialog);
+        SDL_DestroyWindow(window);
+    }
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    if (result != 0) fprintf(stderr, "bebox: could not display the instance manager\n");
+    return result;
+#else
+    fprintf(stderr, "bebox: the instance manager requires SDL video\n");
+    return -1;
+#endif
+}

@@ -1,0 +1,903 @@
+#include "host_ui.h"
+#include "plat.h"
+
+#include <inttypes.h>
+#include <string.h>
+#include <stdio.h>
+
+#define BE_BLUE       UINT32_C(0xff528ff1)
+#define BE_RED        UINT32_C(0xffcf4652)
+#define UI_BLUE       UINT32_C(0xff8bb7ff)
+#define UI_RED        UINT32_C(0xffff8b93)
+#define UI_ERROR      UINT32_C(0xffffb2b8)
+
+struct panel {
+    uint32_t *pixels;
+    unsigned stride, width, height, scale;
+};
+
+static void rectangle(struct panel p, unsigned x, unsigned y,
+                      unsigned width, unsigned height, uint32_t color)
+{
+    const unsigned right = (x + width < p.width ? x + width : p.width) * p.scale;
+    const unsigned bottom = (y + height < p.height ? y + height : p.height) * p.scale;
+    for (unsigned row = y * p.scale; row < bottom; ++row) {
+        for (unsigned column = x * p.scale; column < right; ++column)
+            p.pixels[(size_t)row * p.stride + column] = color;
+    }
+}
+
+static void draw_be_accent(struct panel p)
+{
+    const unsigned split = p.width / 2;
+    rectangle(p, 0, 0, split, 2, BE_BLUE);
+    rectangle(p, split, 0, p.width - split, 2, BE_RED);
+}
+
+struct ui_glyph {
+    uint16_t offset;
+    uint8_t width, advance;
+};
+#include "host_font.inc"
+
+static unsigned text_char(const char **input)
+{
+    const unsigned byte = (unsigned char)*(*input)++;
+    if (byte >= 128) {
+        while (((unsigned char)**input & 0xc0) == 0x80) ++*input;
+    }
+    return byte >= 32 && byte <= 126 ? byte - 32 : '?' - 32;
+}
+
+static unsigned text_width(const char *label)
+{
+    unsigned width = 0;
+    while (*label) width += body_glyphs[text_char(&label)].advance;
+    return width;
+}
+
+static uint32_t blend_ink(uint32_t background, uint32_t ink, unsigned opacity)
+{
+    if (opacity == 3) return ink;
+    uint32_t rgb = 0xff000000u;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        const unsigned a = (background >> shift) & 255, b = (ink >> shift) & 255;
+        rgb |= ((a * (3 - opacity) + b * opacity + 1) / 3) << shift;
+    }
+    return rgb;
+}
+
+static const char *font_text(struct panel p, unsigned x, unsigned y, const char *label,
+                             uint32_t ink, const struct ui_glyph *glyphs,
+                             const uint8_t *coverage, unsigned rows)
+{
+    const unsigned pixel_y = y * p.scale;
+    const unsigned pixel_width = p.width * p.scale, pixel_height = p.height * p.scale;
+    while (*label && x < p.width) {
+        const struct ui_glyph glyph = glyphs[text_char(&label)];
+        const unsigned pixel_x = x * p.scale;
+        for (unsigned row = 0; row < rows && pixel_y + row < pixel_height; ++row) {
+            for (unsigned column = 0; column < glyph.width && pixel_x + column < pixel_width; ++column) {
+                const unsigned pixel = row * glyph.width + column;
+                const unsigned opacity = (coverage[glyph.offset + pixel / 4] >> (2 * (pixel % 4))) & 3;
+                if (opacity) {
+                    uint32_t *dst = p.pixels + (size_t)(pixel_y + row) * p.stride + pixel_x + column;
+                    *dst = blend_ink(*dst, ink, opacity);
+                }
+            }
+        }
+        x += glyph.advance;
+    }
+    return label;
+}
+
+static const char *text(struct panel p, unsigned x, unsigned y, const char *label, uint32_t ink)
+{
+    return p.scale == 2
+        ? font_text(p, x, y, label, ink, body_2x_glyphs, body_2x_coverage, 32)
+        : font_text(p, x, y, label, ink, body_glyphs, body_coverage, 16);
+}
+
+static void heading(struct panel p, unsigned x, unsigned y, const char *label, uint32_t ink)
+{
+    if (p.scale == 2) font_text(p, x, y, label, ink, title_2x_glyphs, title_2x_coverage, 48);
+    else font_text(p, x, y, label, ink, title_glyphs, title_coverage, 24);
+}
+
+enum toolbar_icon {
+    ICON_PAUSE, ICON_PLAY, ICON_SETTINGS, ICON_CD, ICON_RESET, ICON_POWER,
+    ICON_CAMERA, ICON_FULLSCREEN, ICON_WINDOW
+};
+
+#include "host_icons.inc"
+
+static void draw_toolbar_icon(struct panel p, unsigned x, unsigned y,
+                              enum toolbar_icon icon, uint32_t ink)
+{
+    if (x + TOOLBAR_ICON_SIZE > p.width || y + TOOLBAR_ICON_SIZE > p.height) return;
+    const uint64_t *mask = toolbar_icons[icon];
+    const unsigned step = TOOLBAR_ICON_NATIVE_SIZE / (TOOLBAR_ICON_SIZE * p.scale);
+    const unsigned size = TOOLBAR_ICON_SIZE * p.scale;
+    for (unsigned row = 0; row < size; ++row) {
+        uint32_t *pixels = p.pixels + ((size_t)y * p.scale + row) * p.stride + x * p.scale;
+        for (unsigned col = 0; col < size; ++col) {
+            const unsigned offset = 2 * col * step;
+            unsigned coverage = (mask[row * step] >> offset) & 3;
+            if (step == 2) {
+                const uint64_t next = mask[row * step + 1] >> offset;
+                coverage += ((mask[row * step] >> (offset + 2)) & 3) + (next & 3) + ((next >> 2) & 3);
+                coverage = (coverage + 2) / 4;
+            }
+            if (coverage) pixels[col] = blend_ink(pixels[col], ink, coverage);
+        }
+    }
+}
+
+enum {
+    DESKTOP_MARGIN = 24, DESKTOP_GAP = 8, DESKTOP_CONTROL = 32,
+    DESKTOP_DENSE_ROW = 28, DESKTOP_TEXT_HEIGHT = 16,
+    CHROME_BUTTON_SIZE = 28
+};
+struct chrome_button {
+    host_ui_action action;
+    int x;
+    enum toolbar_icon icon;
+};
+
+static const struct chrome_button chrome_buttons[] = {
+    {HOST_UI_POWER,       4, ICON_POWER},
+    {HOST_UI_PAUSE,      34, ICON_PAUSE},
+    {HOST_UI_RESET,      64, ICON_RESET},
+    {HOST_UI_CD,        106, ICON_CD},
+    {HOST_UI_SCREENSHOT,136, ICON_CAMERA},
+    {HOST_UI_MENU,      HOST_UI_MENU_X, ICON_SETTINGS},
+    {HOST_UI_FULLSCREEN,-32, ICON_FULLSCREEN},
+};
+
+static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
+    HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
+    HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
+};
+
+static int chrome_x(const struct chrome_button *button, unsigned width)
+{
+    return button->x < 0 ? (int)width + button->x : button->x;
+}
+
+static int activity_hit(unsigned width, int x);
+
+host_ui_action host_ui_hit(unsigned width, int x, int y)
+{
+    if (width < HOST_UI_MIN_WIDTH) return HOST_UI_NONE;
+    if (y > HOST_UI_TOP && y < HOST_UI_ROWS) {
+        const int activity = activity_hit(width, x);
+        if (activity == HOST_ACTIVITY_CD) return HOST_UI_CD;
+        if (activity == HOST_ACTIVITY_FLOPPY) return HOST_UI_FLOPPY;
+        return HOST_UI_NONE;
+    }
+    if (y < 1 || y >= 1 + CHROME_BUTTON_SIZE) return HOST_UI_NONE;
+    for (size_t i = 0; i < sizeof chrome_buttons / sizeof *chrome_buttons; ++i) {
+        const struct chrome_button *button = &chrome_buttons[i];
+        const int left = chrome_x(button, width);
+        if (x >= left && x < left + CHROME_BUTTON_SIZE) return button->action;
+    }
+    return HOST_UI_NONE;
+}
+
+int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
+{
+    if (action == HOST_UI_NONE) return 0;
+    if (s->hobbit) {
+        return action == HOST_UI_POWER || action == HOST_UI_PAUSE ||
+               action == HOST_UI_RESET || action == HOST_UI_FLOPPY ||
+               action == HOST_UI_SCREENSHOT || action == HOST_UI_FULLSCREEN;
+    }
+    if (s->powered_off) return action == HOST_UI_POWER || action == HOST_UI_FULLSCREEN;
+    if (action == HOST_UI_PAUSE || action == HOST_UI_SUSPEND || action == HOST_UI_FULLSCREEN) return 1;
+    if (action == HOST_UI_MUTE) return s->audio_enabled;
+    if (action == HOST_UI_CD) return s->cd_enabled;
+    if (action == HOST_UI_FLOPPY) return s->settings_enabled;
+    if (action == HOST_UI_MENU) return 1;
+    return s->settings_enabled;
+}
+
+static const char *chrome_label(host_ui_action action, const host_ui_status *s)
+{
+    switch (action) {
+    case HOST_UI_POWER: return s->powered_off ? "Start Blink603" : "Power off";
+    case HOST_UI_PAUSE: return s->paused ? "Resume" : "Pause";
+    case HOST_UI_RESET: return "Restart";
+    case HOST_UI_CD: return "Change disc...";
+    case HOST_UI_FLOPPY: return "Change floppy...";
+    case HOST_UI_SCREENSHOT: return "Take screenshot";
+    case HOST_UI_FULLSCREEN: return s->fullscreen ? "Exit full screen" : "Full screen";
+    case HOST_UI_MENU: return "Machine menu";
+    case HOST_UI_SETTINGS: return "Quick settings...";
+    case HOST_UI_HARDWARE: return "Hardware settings...";
+    case HOST_UI_SPEED: return "Unlimited speed";
+    case HOST_UI_MUTE: return "Mute";
+    case HOST_UI_SUSPEND: return "Suspend";
+    case HOST_UI_CTRL_ALT_DELETE: return "Send Ctrl+Alt+Delete";
+    default: return "";
+    }
+}
+
+static void chrome_button_draw(struct panel p, const struct chrome_button *button,
+                               const host_ui_status *s)
+{
+    const int enabled = host_ui_action_enabled(button->action, s);
+    if (s->powered_off && !enabled) return;
+    const unsigned x = (unsigned)chrome_x(button, p.width);
+    const int play = (button->action == HOST_UI_POWER && s->powered_off) ||
+                     (button->action == HOST_UI_PAUSE && s->paused);
+    const int active = play || (button->action == HOST_UI_FULLSCREEN && s->fullscreen);
+    const int stop = enabled && button->action == HOST_UI_POWER && !s->powered_off;
+    enum toolbar_icon icon = button->icon;
+    if (play) icon = ICON_PLAY;
+    if (button->action == HOST_UI_FULLSCREEN && s->fullscreen) icon = ICON_WINDOW;
+    if ((enabled && button->action == s->hover) || active)
+        rectangle(p, x, 2, CHROME_BUTTON_SIZE, CHROME_BUTTON_SIZE - 3, active ? 0xff243b61u : 0xff3d5068u);
+    const uint32_t ink = !enabled ? 0xff8291a5u : stop ? UI_RED : active ? UI_BLUE : 0xffe8f0f9u;
+    draw_toolbar_icon(p, x + (CHROME_BUTTON_SIZE - TOOLBAR_ICON_SIZE) / 2,
+                      1 + (CHROME_BUTTON_SIZE - TOOLBAR_ICON_SIZE) / 2, icon, ink);
+}
+
+host_ui_action host_ui_menu_action(unsigned row)
+{
+    return row < HOST_UI_MENU_COUNT ? menu_actions[row] : HOST_UI_NONE;
+}
+
+host_ui_action host_ui_menu_hit(int x, int y)
+{
+    const int row_y = y - HOST_UI_MENU_Y - HOST_UI_MENU_PAD;
+    if (x < HOST_UI_MENU_X || x >= HOST_UI_MENU_X + HOST_UI_MENU_WIDTH || row_y < 0)
+        return HOST_UI_NONE;
+    return host_ui_menu_action((unsigned)row_y / HOST_UI_MENU_ROW);
+}
+
+void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, 0xff657b91u);
+    rectangle(p, 1, 1, p.width - 2, p.height - 2, 0xff212b39u);
+    for (unsigned row = 0; row < HOST_UI_MENU_COUNT; ++row) {
+        const host_ui_action action = host_ui_menu_action(row);
+        const unsigned y = HOST_UI_MENU_PAD + row * HOST_UI_MENU_ROW;
+        const int enabled = host_ui_action_enabled(action, status);
+        if (selected == action && enabled)
+            rectangle(p, 2, y, p.width - 4, HOST_UI_MENU_ROW, 0xff31568au);
+        if ((action == HOST_UI_SPEED && status->fast) || (action == HOST_UI_MUTE && status->muted))
+            text(p, 8, y + 3, "+", UI_BLUE);
+        text(p, 24, y + 3, chrome_label(action, status), enabled ? 0xffe8f0f9u : 0xff8291a5u);
+    }
+}
+
+static const char *const activity_labels[HOST_ACTIVITY_COUNT] = {"FDD", "IDE", "SCSI", "CD", "Net", "Snd"};
+
+static unsigned activity_left(unsigned width)
+{
+    unsigned total = 8;
+    for (unsigned i = 0; i < HOST_ACTIVITY_COUNT; ++i)
+        total += text_width(activity_labels[i]) + (i ? 12 : 6);
+    return width - total;
+}
+
+static unsigned activity_width(unsigned indicator)
+{
+    return text_width(activity_labels[indicator]) + 12;
+}
+
+static int activity_hit(unsigned width, int x)
+{
+    int left = (int)activity_left(width) - 3;
+    for (unsigned i = 0; i < HOST_ACTIVITY_COUNT; ++i) {
+        const int right = left + (int)activity_width(i);
+        if (x >= left && x < right) return (int)i;
+        left = right;
+    }
+    return -1;
+}
+
+static void draw_activity(struct panel p, unsigned x, const host_ui_status *status)
+{
+    for (unsigned i = 0; i < HOST_ACTIVITY_COUNT; ++i) {
+        const host_ui_activity state = status->activity[i];
+        if ((i == HOST_ACTIVITY_CD && status->cd_enabled && status->hover == HOST_UI_CD) ||
+            (i == HOST_ACTIVITY_FLOPPY && status->settings_enabled && status->hover == HOST_UI_FLOPPY))
+            rectangle(p, x - 3, 2, activity_width(i), HOST_UI_BOTTOM - 4, 0xff3d5068u);
+        if (state != HOST_ACTIVITY_ABSENT) {
+            const uint32_t ink = state == HOST_ACTIVITY_READ ? UI_BLUE :
+                                 state == HOST_ACTIVITY_WRITE ? UI_RED : 0xff657b91u;
+            rectangle(p, x, 11, 4, 4, ink);
+        }
+        text(p, x + 6, 4, activity_labels[i], state == HOST_ACTIVITY_ABSENT ? 0xff8291a5u : 0xffa8b9cbu);
+        x += activity_width(i);
+    }
+}
+
+static void draw_cpu_leds(struct panel p, unsigned left, uint8_t latch)
+{
+    text(p, left, 4, "CPU", 0xff8291a5u);
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        const unsigned level = (latch >> (cpu == 0 ? 4 : 0)) & 15;
+        for (unsigned segment = 0; segment < 15; ++segment)
+            rectangle(p, left + 28 + 2 * segment, 8 + 6 * cpu, 1, 2,
+                      segment < level ? 0xff86a196u : 0xff344451u);
+    }
+}
+
+void host_ui_draw_chrome(host_ui_canvas upper, host_ui_canvas lower, unsigned width,
+                         const host_ui_status *status)
+{
+    if (width < HOST_UI_MIN_WIDTH) return;
+    const struct panel top = {upper.pixels, upper.stride, width, HOST_UI_TOP, upper.scale};
+    const struct panel bottom = {lower.pixels, lower.stride, width, HOST_UI_BOTTOM, lower.scale};
+    rectangle(top, 0, 0, width, HOST_UI_TOP, 0xff212b39u);
+    draw_be_accent(top);
+    rectangle(top, 0, HOST_UI_TOP - 1, width, 1, 0xff3d5068u);
+    rectangle(top, 98, 7, 1, 16, 0xff3d5068u);
+    rectangle(bottom, 0, 0, width, HOST_UI_BOTTOM, 0xff181f29u);
+    rectangle(bottom, 0, 0, width, 1, 0xff3d5068u);
+    for (size_t i = 0; i < sizeof chrome_buttons / sizeof *chrome_buttons; ++i)
+        chrome_button_draw(top, &chrome_buttons[i], status);
+
+    const unsigned indicators = activity_left(width);
+    if (status->display && !status->powered_off) {
+        char info[64];
+        snprintf(info, sizeof info, "%s  %u x %u", status->display, status->width, status->height);
+        text(top, width - 40 - text_width(info), 7, info, 0xffa8b9cbu);
+    }
+    const unsigned cpu_left = indicators - 68;
+    if (!status->powered_off) {
+        draw_activity(bottom, indicators, status);
+        if (!status->hobbit) draw_cpu_leds(bottom, cpu_left, status->panel_leds);
+    }
+    const char *hint = "Click display to capture mouse";
+    if (status->powered_off) hint = "Powered off";
+    else if (!status->display) hint = "Starting";
+    else if (status->paused) hint = "Paused";
+    else if (status->fast) hint = "Unlimited speed";
+    if (status->mouse_captured) {
+#if defined(__APPLE__)
+        hint = "Release: Control + F12";
+#else
+        hint = "Release: Right Ctrl + F12";
+#endif
+    } else if (status->notice) {
+        hint = status->notice;
+    } else if (status->hover != HOST_UI_NONE) {
+        hint = chrome_label(status->hover, status);
+    }
+    struct panel message = bottom;
+    message.width = cpu_left - 8;
+    text(message, 8, 4, hint, status->paused ? 0xfff4b979u : 0xffa8b9cbu);
+}
+
+void host_ui_draw_idle_view(host_ui_canvas canvas, unsigned width, unsigned height, int powered_off)
+{
+    const struct panel guest = {canvas.pixels, canvas.stride, width, height, canvas.scale};
+    rectangle(guest, 0, 0, width, height, 0xff000000u | HOST_UI_IDLE_RGB);
+    if (height > 116 && width > 196) {
+        const unsigned left = width / 2 - 98;
+        const unsigned middle = height / 2;
+        heading(guest, left, middle - 22, powered_off ? "Machine powered off" : "Starting Blink603", 0xffe8f0f9u);
+        text(guest, left, middle + 10, powered_off ?
+             "Click the power button to start." : "Waiting for the guest display...", 0xffa8b9cbu);
+    }
+}
+
+void host_ui_draw(host_ui_canvas canvas, unsigned width, unsigned guest_height, const host_ui_status *status)
+{
+    if (width < HOST_UI_MIN_WIDTH) return;
+    host_ui_canvas lower = canvas;
+    lower.pixels += (size_t)(HOST_UI_TOP + guest_height) * canvas.scale * canvas.stride;
+    host_ui_draw_chrome(canvas, lower, width, status);
+    if (status->powered_off || !status->display) {
+        canvas.pixels += (size_t)HOST_UI_TOP * canvas.scale * canvas.stride;
+        host_ui_draw_idle_view(canvas, width, guest_height, status->powered_off);
+    }
+}
+
+enum {
+    SETUP_LEFT = DESKTOP_MARGIN, SETUP_PATH_Y = 36, SETUP_TOP = 82, SETUP_STEP = DESKTOP_CONTROL,
+    SETUP_VALUE_X = 356, SETUP_VALUE_WIDTH = 254, SETUP_ARROW_WIDTH = 32,
+    SETUP_CANCEL_X = 362, SETUP_START_X = 464,
+    SETUP_FIRMWARE_Y = 278, SETUP_ERROR_Y = 318, SETUP_ACTION_Y = 348, RECOVERY_ACTION_Y = 120,
+    DIALOG_PATH_HEIGHT = DESKTOP_CONTROL, DIALOG_PATH_PAD = 12, DIALOG_BUTTON_HEIGHT = DESKTOP_CONTROL,
+    DIALOG_BROWSE_WIDTH = 96, DIALOG_BROWSE_GAP = DESKTOP_GAP
+};
+
+static const uint32_t dialog_bg = 0xff181f29u;
+static const uint32_t dialog_surface = 0xff212b39u;
+static const uint32_t dialog_control = 0xff2d3c50u;
+static const uint32_t dialog_border = 0xff3d5068u;
+static const uint32_t dialog_ink = 0xffe8f0f9u;
+static const uint32_t dialog_muted = 0xffa8b9cbu;
+static const uint32_t dialog_accent = UI_BLUE;
+static const uint32_t dialog_selected = 0xff243b61u;
+static const uint32_t dialog_error = UI_ERROR;
+
+static int dialog_hit(int x, int y, int left, int top, int width, int height)
+{
+    return x >= left && x < left + width && y >= top && y < top + height;
+}
+
+static void dialog_line(struct panel p, unsigned x, unsigned y, const char *value, uint32_t color)
+{
+    p.width -= SETUP_LEFT;
+    text(p, x, y, value, color);
+}
+
+static void dialog_box(struct panel p, unsigned x, unsigned y, unsigned w, unsigned h,
+                       uint32_t border, uint32_t fill)
+{
+    rectangle(p, x, y, w, h, border);
+    rectangle(p, x + 1, y + 1, w - 2, h - 2, fill);
+}
+
+static void dialog_button(struct panel p, unsigned x, unsigned y, unsigned width, const char *label,
+                          int primary, int focused, int enabled)
+{
+    const uint32_t fill = !enabled ? dialog_surface : primary ? dialog_accent :
+                          focused ? dialog_selected : dialog_control;
+    const uint32_t border = focused && !primary ? dialog_accent : primary ? dialog_accent : dialog_border;
+    dialog_box(p, x, y, width, DIALOG_BUTTON_HEIGHT, border, fill);
+    if (focused && primary)
+        dialog_box(p, x + 2, y + 2, width - 4, DIALOG_BUTTON_HEIGHT - 4, dialog_bg, fill);
+    const unsigned width_text = text_width(label);
+    if (width_text <= width - 8)
+        text(p, x + (width - width_text) / 2, y + 8, label,
+             primary ? dialog_bg : enabled ? dialog_ink : dialog_muted);
+}
+
+static void dialog_footer(struct panel p, unsigned y)
+{
+    rectangle(p, 0, y - 10, p.width, p.height - (y - 10), dialog_surface);
+    rectangle(p, 0, y - 10, p.width, 1, dialog_border);
+}
+
+enum { ABOUT_CLOSE_X = HOST_ABOUT_WIDTH - 24 - 92, ABOUT_CLOSE_Y = HOST_ABOUT_HEIGHT - 44 };
+
+int host_about_close_hit(int x, int y)
+{
+    return dialog_hit(x, y, ABOUT_CLOSE_X, ABOUT_CLOSE_Y, 92, DIALOG_BUTTON_HEIGHT);
+}
+
+void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_ABOUT_WIDTH, HOST_ABOUT_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    draw_be_accent(p);
+    const unsigned title_x = HOST_ABOUT_ICON_X + HOST_ABOUT_ICON_SIZE + 18;
+    heading(p, title_x, 22, "Blink603", dialog_ink);
+    text(p, title_x, 50, build, dialog_accent);
+    text(p, title_x, 72, "BeBox emulator for PowerPC and Hobbit", dialog_muted);
+    rectangle(p, 24, 103, p.width - 48, 1, dialog_border);
+    text(p, 24, 113, "Host", dialog_muted);
+    text(p, 110, 113, host, dialog_ink);
+    text(p, 24, 135, "SDL", dialog_muted);
+    text(p, 110, 135, sdl, dialog_ink);
+    text(p, 24, 157, "License", dialog_muted);
+    text(p, 110, 157, "MIT", dialog_ink);
+    text(p, 24, 181, "An independent project unaffiliated with Be, Inc.", dialog_muted);
+    dialog_footer(p, ABOUT_CLOSE_Y);
+    dialog_button(p, ABOUT_CLOSE_X, ABOUT_CLOSE_Y, 92, "Close", 1, 1, 1);
+}
+
+static size_t dialog_next_char(const char *value, size_t offset)
+{
+    ++offset;
+    while (((unsigned char)value[offset] & 0xc0) == 0x80) ++offset;
+    return offset;
+}
+
+static size_t dialog_prev_char(const char *value, size_t offset)
+{
+    do { --offset; } while (offset && ((unsigned char)value[offset] & 0xc0) == 0x80);
+    return offset;
+}
+
+static unsigned path_span_width(const char *value, size_t start, size_t end)
+{
+    const char *cursor = value + start;
+    const char *limit = value + end;
+    unsigned width = 0;
+    while (cursor < limit)
+        width += body_glyphs[text_char(&cursor)].advance;
+    return width;
+}
+
+/* The draw and mouse hit use the same caret-relative horizontal viewport. */
+static size_t path_view_start(const char *path, size_t caret, unsigned room)
+{
+    size_t start = caret;
+    while (start) {
+        const size_t previous = dialog_prev_char(path, start);
+        if (path_span_width(path, previous, caret) >= room) break;
+        start = previous;
+    }
+    return start;
+}
+
+size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x)
+{
+    const unsigned room = width - 2 * (SETUP_LEFT + DIALOG_PATH_PAD) -
+                          DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP;
+    size_t start = path_view_start(path, edit.caret, room), offset = start;
+    const int target = x - SETUP_LEFT - DIALOG_PATH_PAD;
+    if (target <= 0) return start;
+    unsigned before = 0;
+    while (path[offset]) {
+        const size_t next = dialog_next_char(path, offset);
+        const unsigned after = path_span_width(path, start, next);
+        if (after >= room || (unsigned)target < before + (after - before) / 2) break;
+        before = after;
+        offset = next;
+    }
+    return offset;
+}
+
+static void dialog_path(struct panel p, unsigned y, const char *path, const char *placeholder,
+                        host_path_edit edit, int focused, int browse_focused)
+{
+    const unsigned browse_x = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
+    const unsigned right = browse_x - DIALOG_BROWSE_GAP;
+    const unsigned x = SETUP_LEFT + DIALOG_PATH_PAD;
+    const unsigned room = right - x - DIALOG_PATH_PAD;
+    dialog_button(p, browse_x, y, DIALOG_BROWSE_WIDTH, "Browse...", 0, browse_focused, 1);
+    dialog_box(p, SETUP_LEFT, y, right - SETUP_LEFT, DIALOG_PATH_HEIGHT,
+               focused ? dialog_accent : dialog_border, dialog_bg);
+    if (!*path && !focused) {
+        text(p, x, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, placeholder, dialog_muted);
+        return;
+    }
+    const size_t start = path_view_start(path, edit.caret, room);
+    size_t end = start;
+    while (path[end]) {
+        const size_t next = dialog_next_char(path, end);
+        if (path_span_width(path, start, next) >= room) break;
+        end = next;
+    }
+    struct panel clipped = p;
+    clipped.width = x + path_span_width(path, start, end);
+    if (focused && edit.all_selected)
+        rectangle(p, x, y + 7, clipped.width - x, 18, dialog_selected);
+    if (end > start) text(clipped, x, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, path + start, dialog_ink);
+    if (focused && !edit.all_selected)
+        rectangle(p, x + path_span_width(path, start, edit.caret), y + 7, 1, 18, dialog_accent);
+    if (!*path)
+        text(p, x + 4, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, placeholder, dialog_muted);
+}
+
+static int dialog_path_hit(int x, int y, int width, int top, int path, int browse)
+{
+    const int browse_x = width - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
+    if (dialog_hit(x, y, SETUP_LEFT, top, browse_x - DIALOG_BROWSE_GAP - SETUP_LEFT, DIALOG_PATH_HEIGHT))
+        return path;
+    if (dialog_hit(x, y, browse_x, top, DIALOG_BROWSE_WIDTH, DIALOG_BUTTON_HEIGHT))
+        return browse;
+    return -1;
+}
+
+static const char *processor_label(const bebox_machine_setup *setup)
+{
+    if (setup->hobbit) return "Hobbit";
+    return setup->cpu_603e ? "Dual 603e / 133 MHz" : "Dual 603 / 66 MHz";
+}
+
+static const char *const display_adapters[BEBOX_DISPLAY_COUNT] = {
+    [BEBOX_DISPLAY_CIRRUS] = "Cirrus", [BEBOX_DISPLAY_BBVIDEO] = "bbvideo",
+    [BEBOX_DISPLAY_S3] = "S3 Vision864",
+};
+static const char *const voodoo_modes[BEBOX_VOODOO_MODE_COUNT] = {"Off", "1 TMU", "2 TMUs"};
+
+int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup)
+{
+    if (row == HOST_SETUP_FIRMWARE) return !setup->hobbit && setup->display == BEBOX_DISPLAY_S3;
+    return !setup->hobbit || (row != HOST_SETUP_DISK && row != HOST_SETUP_GRAPHICS &&
+                              row != HOST_SETUP_VOODOO && row != HOST_SETUP_SOUND);
+}
+
+int host_setup_hit(int x, int y, int *direction)
+{
+    const int width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
+    if (direction) *direction = 0;
+    const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, SETUP_PATH_Y, HOST_SETUP_IMAGE, HOST_SETUP_BROWSE);
+    if (path >= 0) return path;
+    if (dialog_hit(x, y, SETUP_CANCEL_X, SETUP_ACTION_Y, 94, DIALOG_BUTTON_HEIGHT))
+        return HOST_SETUP_CANCEL;
+    if (dialog_hit(x, y, SETUP_START_X, SETUP_ACTION_Y, 152, DIALOG_BUTTON_HEIGHT))
+        return HOST_SETUP_START;
+    if (dialog_hit(x, y, HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH, SETUP_FIRMWARE_Y,
+                   DIALOG_BROWSE_WIDTH, DIALOG_BUTTON_HEIGHT))
+        return HOST_SETUP_FIRMWARE;
+    if (!dialog_hit(x, y, SETUP_LEFT, SETUP_TOP, width,
+                    (HOST_SETUP_SOUND - HOST_SETUP_DISK + 1) * SETUP_STEP))
+        return -1;
+    if (direction) {
+        if (x >= SETUP_VALUE_X && x < SETUP_VALUE_X + SETUP_ARROW_WIDTH)
+            *direction = -1;
+        if (x >= SETUP_VALUE_X + SETUP_VALUE_WIDTH - SETUP_ARROW_WIDTH &&
+            x < SETUP_VALUE_X + SETUP_VALUE_WIDTH)
+            *direction = 1;
+    }
+    return HOST_SETUP_DISK + (y - SETUP_TOP) / SETUP_STEP;
+}
+
+int host_recovery_hit(int x, int y)
+{
+    const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, SETUP_PATH_Y,
+                                     HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE);
+    if (path >= 0) return path;
+    if (dialog_hit(x, y, SETUP_CANCEL_X, RECOVERY_ACTION_Y, 94, DIALOG_BUTTON_HEIGHT))
+        return HOST_RECOVERY_CANCEL;
+    if (dialog_hit(x, y, SETUP_START_X, RECOVERY_ACTION_Y, 152, DIALOG_BUTTON_HEIGHT))
+        return HOST_RECOVERY_RETRY;
+    return -1;
+}
+
+void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
+                     unsigned selected, host_path_edit edit, const char *error, int managed)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_SETUP_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    text(p, SETUP_LEFT, 14, "Boot image", dialog_ink);
+    const char *placeholder = setup->hobbit ? "Path to a raw Hobbit hard disk image"
+                                            : "Path to a BeOS disk image, ISO, or CUE";
+    dialog_path(p, SETUP_PATH_Y, setup->image, placeholder,
+                edit, selected == HOST_SETUP_IMAGE, selected == HOST_SETUP_BROWSE);
+
+    char disk[32], memory[32];
+    snprintf(disk, sizeof disk, "%u MB", setup->disk_mb);
+    snprintf(memory, sizeof memory, "%u MB", setup->ram_mb);
+    const char *names[] = {setup->hobbit ? "Hard disk" : "Installation disk size (when booting from CD)", "Memory",
+                           "Processor", "Display adapter", "Voodoo accelerator", "Sound"};
+    const char *values[] = {setup->hobbit ? "Copy selected disk" : disk, memory, processor_label(setup),
+        setup->hobbit ? "Set by Hobbit model" : display_adapters[setup->display],
+        setup->hobbit ? "Unavailable" : voodoo_modes[setup->voodoo_tmu_count],
+        setup->hobbit ? "Unavailable" : setup->nosound ? "Off" : "On"};
+    for (unsigned i = 0; i < HOST_SETUP_SOUND - HOST_SETUP_DISK + 1; ++i) {
+        const unsigned y = SETUP_TOP + SETUP_STEP * i;
+        const unsigned row = HOST_SETUP_DISK + i;
+        const int enabled = host_setup_row_enabled(row, setup);
+        const int focused = enabled && selected == row;
+        text(p, SETUP_LEFT, y + 7, names[i], focused ? dialog_accent : enabled ? dialog_ink : dialog_muted);
+        dialog_box(p, SETUP_VALUE_X, y + 2, SETUP_VALUE_WIDTH, SETUP_STEP - 5,
+                   focused ? dialog_accent : dialog_border, focused ? dialog_selected : dialog_control);
+        const unsigned value_width = text_width(values[i]);
+        text(p, SETUP_VALUE_X + (SETUP_VALUE_WIDTH - value_width) / 2, y + 7, values[i],
+             enabled ? dialog_ink : dialog_muted);
+        if (!enabled) continue;
+        rectangle(p, SETUP_VALUE_X + SETUP_ARROW_WIDTH, y + 3, 1, SETUP_STEP - 7, dialog_border);
+        rectangle(p, SETUP_VALUE_X + SETUP_VALUE_WIDTH - SETUP_ARROW_WIDTH - 1,
+                  y + 3, 1, SETUP_STEP - 7, dialog_border);
+        text(p, SETUP_VALUE_X + 12, y + 7, "<", dialog_accent);
+        text(p, SETUP_VALUE_X + 232, y + 7, ">", dialog_accent);
+    }
+    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup)) {
+        const unsigned browse_x = HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
+        text(p, SETUP_LEFT, SETUP_FIRMWARE_Y + 8, "BeBox firmware", dialog_ink);
+        struct panel path = p;
+        path.width = browse_x - DESKTOP_GAP;
+        const unsigned x = 145;
+        const char *folder = *setup->firmware ? setup->firmware : "Folder with bootnub.rom and bootmain.rom";
+        const size_t tail = path_view_start(folder, strlen(folder), path.width - x - text_width("..."));
+        if (text_width(folder) > path.width - x) {
+            text(path, x, SETUP_FIRMWARE_Y + 8, "...", dialog_muted);
+            text(path, x + text_width("..."), SETUP_FIRMWARE_Y + 8, folder + tail, dialog_ink);
+        } else {
+            text(path, x, SETUP_FIRMWARE_Y + 8, folder, *setup->firmware ? dialog_ink : dialog_muted);
+        }
+        dialog_button(p, browse_x, SETUP_FIRMWARE_Y, DIALOG_BROWSE_WIDTH, "Browse...", 0,
+                      selected == HOST_SETUP_FIRMWARE, 1);
+    }
+    if (error && *error) dialog_line(p, SETUP_LEFT, SETUP_ERROR_Y, error, dialog_error);
+
+    dialog_footer(p, SETUP_ACTION_Y);
+    dialog_button(p, SETUP_CANCEL_X, SETUP_ACTION_Y, 94, "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
+    dialog_button(p, SETUP_START_X, SETUP_ACTION_Y, 152, managed ? "Create instance" : "Start Blink603",
+                  1, selected == HOST_SETUP_START, 1);
+}
+
+void host_recovery_draw(host_ui_canvas canvas, const char *image,
+                        unsigned selected, host_path_edit edit, const char *error)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_RECOVERY_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    text(p, SETUP_LEFT, 14, "No bootable BeOS volume. Replace the installation CD.", dialog_ink);
+    dialog_path(p, SETUP_PATH_Y, image, "Path to a PowerPC BeOS ISO or CUE", edit,
+                selected == HOST_RECOVERY_IMAGE, selected == HOST_RECOVERY_BROWSE);
+    if (error && *error) dialog_line(p, SETUP_LEFT, 80, error, dialog_error);
+
+    dialog_footer(p, RECOVERY_ACTION_Y);
+    dialog_button(p, SETUP_CANCEL_X, RECOVERY_ACTION_Y, 94, "Cancel", 0, selected == HOST_RECOVERY_CANCEL, 1);
+    dialog_button(p, SETUP_START_X, RECOVERY_ACTION_Y, 152, "Save and retry", 1, selected == HOST_RECOVERY_RETRY, 1);
+}
+
+#include "host_settings_ui.inc"
+#include "host_instance_ui.inc"
+
+enum {
+    CD_DRIVE_Y = 32, CD_DRIVE_WIDTH = 54, CD_DRIVE_STEP = 62,
+    CD_PATH_Y = 111, CD_ACTION_Y = 177, CD_CANCEL_X = 244, CD_MOUNT_X = 346
+};
+
+int host_cd_hit(int x, int y, unsigned count, unsigned *drive)
+{
+    if (dialog_hit(x, y, SETUP_LEFT, CD_DRIVE_Y, HOST_CD_WIDTH - 2 * SETUP_LEFT, DIALOG_BUTTON_HEIGHT)) {
+        const unsigned offset = (unsigned)(x - SETUP_LEFT);
+        if (offset / CD_DRIVE_STEP < count && offset % CD_DRIVE_STEP < CD_DRIVE_WIDTH) {
+            if (drive) *drive = offset / CD_DRIVE_STEP;
+            return HOST_CD_DRIVE;
+        }
+    }
+    const int path = dialog_path_hit(x, y, HOST_CD_WIDTH, CD_PATH_Y, HOST_CD_PATH, HOST_CD_BROWSE);
+    if (path >= 0) return path;
+    if (dialog_hit(x, y, SETUP_LEFT, CD_ACTION_Y, 92, DIALOG_BUTTON_HEIGHT))
+        return HOST_CD_EJECT;
+    if (dialog_hit(x, y, CD_CANCEL_X, CD_ACTION_Y, 94, DIALOG_BUTTON_HEIGHT))
+        return HOST_CD_CANCEL;
+    if (dialog_hit(x, y, CD_MOUNT_X, CD_ACTION_Y, 110, DIALOG_BUTTON_HEIGHT))
+        return HOST_CD_MOUNT;
+    return -1;
+}
+
+void host_cd_draw(host_ui_canvas canvas, const plat_cd_slot *slots,
+                  unsigned count, unsigned drive, unsigned selected, const char *path,
+                  host_path_edit edit, const char *error, int floppy)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_CD_WIDTH, HOST_CD_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    text(p, SETUP_LEFT, 12, floppy ? "Floppy drive" : "SCSI drive", dialog_ink);
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned x = SETUP_LEFT + i * CD_DRIVE_STEP;
+        if (x + CD_DRIVE_WIDTH > p.width - SETUP_LEFT) break;
+        const int active = drive == i;
+        dialog_box(p, x, CD_DRIVE_Y, CD_DRIVE_WIDTH, DIALOG_BUTTON_HEIGHT,
+                   active && selected == HOST_CD_DRIVE ? dialog_accent : dialog_border,
+                   active ? dialog_selected : dialog_control);
+        char id[16];
+        snprintf(id, sizeof id, "%u", slots[i].id);
+        const unsigned id_width = text_width(id);
+        if (id_width < CD_DRIVE_WIDTH)
+            text(p, x + (CD_DRIVE_WIDTH - id_width) / 2, CD_DRIVE_Y + 8, id,
+                 active ? dialog_accent : dialog_ink);
+    }
+    const char *mounted = slots[drive].mounted;
+    const unsigned status_x = SETUP_LEFT + 74;
+    text(p, SETUP_LEFT, 72, "Inserted", dialog_ink);
+    if (mounted) {
+        const size_t start = path_view_start(mounted, strlen(mounted), p.width - SETUP_LEFT - status_x - 18);
+        if (start) text(p, status_x, 72, "...", dialog_muted);
+        dialog_line(p, status_x + (start ? 16 : 0), 72, mounted + start, dialog_muted);
+    } else {
+        text(p, status_x, 72, floppy ? "No floppy" : "No disc", dialog_muted);
+    }
+    text(p, SETUP_LEFT, 92, floppy ? "Disk image" : "CD image", dialog_ink);
+    dialog_path(p, CD_PATH_Y, path, floppy ? "Path to a raw floppy image" : "Path to an ISO or CUE file", edit,
+                selected == HOST_CD_PATH, selected == HOST_CD_BROWSE);
+    if (error && *error) dialog_line(p, SETUP_LEFT, 148, error, dialog_error);
+
+    dialog_footer(p, CD_ACTION_Y);
+    dialog_button(p, SETUP_LEFT, CD_ACTION_Y, 92, "Eject", 0, selected == HOST_CD_EJECT, mounted != NULL);
+    dialog_button(p, CD_CANCEL_X, CD_ACTION_Y, 94, "Cancel", 0, selected == HOST_CD_CANCEL, 1);
+    dialog_button(p, CD_MOUNT_X, CD_ACTION_Y, 110, "Mount", 1, selected == HOST_CD_MOUNT, 1);
+}
+
+enum { OFFER_Y = 120, OFFER_STEP = 144, OFFER_BUTTON_WIDTH = 136, OFFER_MAX_CHOICES = 3 };
+
+static unsigned offer_left(unsigned count)
+{
+    return HOST_OFFER_WIDTH - SETUP_LEFT + (OFFER_STEP - OFFER_BUTTON_WIDTH) - OFFER_STEP * count;
+}
+
+int host_offer_hit(int x, int y, unsigned count)
+{
+    if (!count || count > OFFER_MAX_CHOICES) return -1;
+    const int left = (int)offer_left(count);
+    if (!dialog_hit(x, y, left, OFFER_Y, HOST_OFFER_WIDTH - SETUP_LEFT - left, DIALOG_BUTTON_HEIGHT))
+        return -1;
+    const int offset = x - left;
+    return offset % OFFER_STEP < OFFER_BUTTON_WIDTH ? offset / OFFER_STEP : -1;
+}
+
+static void offer_message(struct panel p, const char *message)
+{
+    const unsigned room = p.width - 2 * SETUP_LEFT;
+    for (unsigned y = 18; *message && y <= 90; y += 18) {
+        char line[192];
+        size_t length = 0, word_end = 0;
+        while (message[length] && message[length] != '\n') {
+            const size_t next = dialog_next_char(message, length);
+            if (next >= sizeof line) break;
+            memcpy(line + length, message + length, next - length);
+            line[next] = 0;
+            if (text_width(line) > room) break;
+            if (message[length] == ' ') word_end = length;
+            length = next;
+        }
+        if (message[length] && message[length] != '\n' && message[length] != ' ' && word_end)
+            length = word_end;
+        line[length] = 0;
+        text(p, SETUP_LEFT, y, line, dialog_muted);
+        message += length;
+        while (*message == ' ') ++message;
+        if (*message == '\n') ++message;
+    }
+}
+
+void host_offer_draw(host_ui_canvas canvas, const char *message,
+                     const char *const *choices, unsigned count, unsigned selected, unsigned primary)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_OFFER_WIDTH, HOST_OFFER_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    offer_message(p, message);
+    dialog_footer(p, OFFER_Y);
+    const unsigned left = offer_left(count);
+    for (unsigned i = 0; i < count; ++i)
+        dialog_button(p, left + OFFER_STEP * i, OFFER_Y, OFFER_BUTTON_WIDTH, choices[i],
+                      i == primary, i == selected, 1);
+}
+
+enum {
+    FILE_NAV_Y = 8, FILE_HOME_X = 138, FILE_LIST_Y = 48, FILE_ROW = DESKTOP_DENSE_ROW,
+    FILE_SCROLL_X = 536, FILE_ACTION_Y = 356, FILE_CANCEL_X = 366, FILE_OPEN_X = 468
+};
+
+int host_file_hit(int x, int y, unsigned *row)
+{
+    if (dialog_hit(x, y, SETUP_LEFT, FILE_NAV_Y, 106, DIALOG_BUTTON_HEIGHT)) return HOST_FILE_PARENT;
+    if (dialog_hit(x, y, FILE_HOME_X, FILE_NAV_Y, 86, DIALOG_BUTTON_HEIGHT)) return HOST_FILE_HOME;
+    if (dialog_hit(x, y, SETUP_LEFT, FILE_LIST_Y, FILE_SCROLL_X - SETUP_LEFT - 8,
+                   HOST_FILE_VISIBLE * FILE_ROW)) {
+        if (row) *row = (unsigned)(y - FILE_LIST_Y) / FILE_ROW;
+        return HOST_FILE_LIST;
+    }
+    if (dialog_hit(x, y, FILE_SCROLL_X, FILE_LIST_Y, 40, DIALOG_BUTTON_HEIGHT))
+        return HOST_FILE_SCROLL_UP;
+    if (dialog_hit(x, y, FILE_SCROLL_X, FILE_LIST_Y + HOST_FILE_VISIBLE * FILE_ROW - DIALOG_BUTTON_HEIGHT,
+                   40, DIALOG_BUTTON_HEIGHT)) return HOST_FILE_SCROLL_DOWN;
+    if (dialog_hit(x, y, FILE_CANCEL_X, FILE_ACTION_Y, 94, DIALOG_BUTTON_HEIGHT)) return HOST_FILE_CANCEL;
+    if (dialog_hit(x, y, FILE_OPEN_X, FILE_ACTION_Y, 108, DIALOG_BUTTON_HEIGHT)) return HOST_FILE_OPEN;
+    return -1;
+}
+
+void host_file_draw(host_ui_canvas canvas, const char *directory,
+                    const host_file_entry *entries, size_t count, size_t offset, size_t selected,
+                    int focus, const char *error, int choose_folder)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_FILE_WIDTH, HOST_FILE_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    const unsigned path_left = 240;
+    const size_t start = path_view_start(directory, strlen(directory), p.width - SETUP_LEFT - path_left - 18);
+    if (start) text(p, path_left, FILE_NAV_Y + 8, "...", dialog_muted);
+    dialog_line(p, path_left + (start ? 16 : 0), FILE_NAV_Y + 8, directory + start, dialog_muted);
+    dialog_button(p, SETUP_LEFT, FILE_NAV_Y, 106, "Up one level", 0, focus == HOST_FILE_PARENT,
+                  strcmp(directory, "/") != 0);
+    dialog_button(p, FILE_HOME_X, FILE_NAV_Y, 86, "Home", 0, focus == HOST_FILE_HOME, 1);
+
+    const unsigned list_width = FILE_SCROLL_X - SETUP_LEFT - 8;
+    dialog_box(p, SETUP_LEFT, FILE_LIST_Y, list_width, HOST_FILE_VISIBLE * FILE_ROW,
+               focus == HOST_FILE_LIST ? dialog_accent : dialog_border, dialog_surface);
+    if (count == 0)
+        text(p, SETUP_LEFT + 12, FILE_LIST_Y + (FILE_ROW - DESKTOP_TEXT_HEIGHT) / 2, "No matching files or folders", dialog_muted);
+    for (unsigned row = 0; row < HOST_FILE_VISIBLE && offset + row < count; ++row) {
+        const host_file_entry *entry = &entries[offset + row];
+        const unsigned y = FILE_LIST_Y + FILE_ROW * row;
+        if (offset + row == selected)
+            rectangle(p, SETUP_LEFT + 1, y + 1, list_width - 2, FILE_ROW - 2, dialog_selected);
+        struct panel clipped = p;
+        clipped.width = SETUP_LEFT + list_width - 70;
+        text(clipped, SETUP_LEFT + 12, y + (FILE_ROW - DESKTOP_TEXT_HEIGHT) / 2, entry->name, dialog_ink);
+        if (entry->directory) text(p, clipped.width + 6, y + (FILE_ROW - DESKTOP_TEXT_HEIGHT) / 2, "Folder", dialog_muted);
+    }
+    dialog_button(p, FILE_SCROLL_X, FILE_LIST_Y, 40, "^", 0, 0, offset != 0);
+    dialog_button(p, FILE_SCROLL_X, FILE_LIST_Y + HOST_FILE_VISIBLE * FILE_ROW - DIALOG_BUTTON_HEIGHT,
+                  40, "v", 0, 0, offset + HOST_FILE_VISIBLE < count);
+    if (error && *error) dialog_line(p, SETUP_LEFT, 332, error, dialog_error);
+
+    dialog_footer(p, FILE_ACTION_Y);
+    dialog_button(p, FILE_CANCEL_X, FILE_ACTION_Y, 94, "Cancel", 0, focus == HOST_FILE_CANCEL, 1);
+    dialog_button(p, FILE_OPEN_X, FILE_ACTION_Y, 108, choose_folder ? "Use Folder" : "Open",
+                  1, focus == HOST_FILE_OPEN, choose_folder || count != 0);
+}

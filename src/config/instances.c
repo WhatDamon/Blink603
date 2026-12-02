@@ -1,0 +1,430 @@
+#if defined(__linux__)
+#define _GNU_SOURCE
+#endif
+#include "config/instances.h"
+#include "config/bebox_cfg.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int join(char *path, size_t size, const char *directory, const char *file)
+{
+    const int n = snprintf(path, size, "%s/%s", directory, file);
+    if (n < 0 || (size_t)n >= size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
+}
+
+static int ensure_directory(char *path)
+{
+    struct stat info;
+    for (char *end = path + 1; ; ++end) {
+        if (*end && *end != '/') continue;
+        const char separator = *end;
+        *end = 0;
+        const int result = mkdir(path, 0700);
+        const int exists = result != 0 && errno == EEXIST &&
+                           stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+        *end = separator;
+        if (result != 0 && !exists) return -1;
+        if (!separator) return 0;
+    }
+}
+
+static int default_library_path(char *path, size_t size)
+{
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') { errno = ENOENT; return -1; }
+    int n;
+#if defined(__APPLE__)
+    n = snprintf(path, size, "%s/Library/Application Support/Blink603/Instances", home);
+#else
+    const char *xdg = getenv("XDG_DATA_HOME");
+    if (xdg && xdg[0] == '/') n = snprintf(path, size, "%s/blink603/instances", xdg);
+    else n = snprintf(path, size, "%s/.local/share/blink603/instances", home);
+#endif
+    if (n < 0 || (size_t)n >= size) { errno = ENAMETOOLONG; return -1; }
+    return 0;
+}
+
+static int read_library(const char *path, char *location, size_t capacity)
+{
+    char preference[PATH_MAX];
+    if (join(preference, sizeof preference, path, ".library") != 0) return -1;
+    const int fd = open(preference, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat info;
+    const ssize_t n = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+        info.st_size > 0 && (uintmax_t)info.st_size < capacity
+        ? read(fd, location, capacity - 1) : -1;
+    close(fd);
+    if (n < 2 || n != info.st_size || location[0] != '/' || location[n - 1] != '\n' ||
+        memchr(location, 0, (size_t)n))
+        return -1;
+    location[n - 1] = 0;
+    return strpbrk(location, "\r\n") ? -1 : 1;
+}
+
+int bebox_instances_root(char *path, size_t size)
+{
+    const char *override = getenv("BEBOX_INSTANCES_DIR");
+    if (override && *override) {
+        const int n = snprintf(path, size, "%s", override);
+        if (n < 0 || (size_t)n >= size) { errno = ENAMETOOLONG; return -1; }
+        if (path[0] != '/') { errno = EINVAL; return -1; }
+        return ensure_directory(path);
+    }
+    if (default_library_path(path, size) != 0 || ensure_directory(path) != 0) return -1;
+    char saved[PATH_MAX + 1];
+    const int preference = read_library(path, saved, sizeof saved);
+    if (preference == 0) return BEBOX_LIBRARY_READY;
+
+    struct stat info;
+    if (preference < 0 || strlen(saved) >= size || stat(saved, &info) != 0 ||
+        !S_ISDIR(info.st_mode) || access(saved, R_OK | X_OK) != 0)
+        return BEBOX_LIBRARY_SAVED_UNAVAILABLE;
+    strcpy(path, saved);
+    return BEBOX_LIBRARY_READY;
+}
+
+int bebox_instances_save_root(const char *path)
+{
+    /* An environment override applies to this launch. Keep the saved preference intact. */
+    const char *override = getenv("BEBOX_INSTANCES_DIR");
+    if (override && *override) return 0;
+    if (path[0] != '/' || strpbrk(path, "\r\n")) { errno = EINVAL; return -1; }
+    char root[PATH_MAX], preference[PATH_MAX], temporary[PATH_MAX];
+    if (default_library_path(root, sizeof root) != 0 || ensure_directory(root) != 0 ||
+        join(preference, sizeof preference, root, ".library") != 0 ||
+        join(temporary, sizeof temporary, root, ".library-XXXXXX") != 0) return -1;
+    const int fd = mkstemp(temporary);
+    if (fd < 0) return -1;
+    FILE *file = fdopen(fd, "w");
+    int ok = 0;
+    if (file) {
+        ok = fprintf(file, "%s\n", path) > 0 && fflush(file) == 0 && fsync(fd) == 0;
+        if (fclose(file) != 0) ok = 0;
+    } else {
+        close(fd);
+    }
+    if (ok && rename(temporary, preference) == 0) return 0;
+    const int error = errno;
+    unlink(temporary);
+    errno = error;
+    return -1;
+}
+
+static int valid_id(const char *id)
+{
+    return *id && id[0] != '.' && strlen(id) < BEBOX_INSTANCE_ID_SIZE && !strpbrk(id, "/\r\n");
+}
+
+int bebox_instance_path(char *path, size_t size, const char *root, const char *id)
+{
+    if (!valid_id(id)) { errno = EINVAL; return -1; }
+    return join(path, size, root, id);
+}
+
+int bebox_instance_valid_name(const char *name)
+{
+    if (!name || !*name || strlen(name) >= BEBOX_INSTANCE_NAME_SIZE) return 0;
+    int visible = 0;
+    for (const unsigned char *c = (const unsigned char *)name; *c; ++c) {
+        if (*c < ' ' || *c == 127) return 0;
+        if (*c != ' ') visible = 1;
+    }
+    return visible;
+}
+
+static int read_instance_name(int base, const char *path, char name[BEBOX_INSTANCE_NAME_SIZE])
+{
+    const int fd = openat(base, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat info;
+    int result = -1;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+        info.st_size > 0 && info.st_size <= BEBOX_INSTANCE_NAME_SIZE) {
+        char text[BEBOX_INSTANCE_NAME_SIZE + 1];
+        const ssize_t count = read(fd, text, sizeof text);
+        if (count > 0 && count <= BEBOX_INSTANCE_NAME_SIZE && !memchr(text, 0, (size_t)count)) {
+            const size_t length = (size_t)count - (text[count - 1] == '\n');
+            text[length] = 0;
+            if (bebox_instance_valid_name(text)) {
+                memcpy(name, text, length + 1);
+                result = 0;
+            }
+        }
+    }
+    close(fd);
+    if (result != 0) errno = EINVAL;
+    return result;
+}
+
+int bebox_instance_read_name(const char *directory, char name[BEBOX_INSTANCE_NAME_SIZE])
+{
+    char path[PATH_MAX];
+    if (join(path, sizeof path, directory, "name") != 0) return -1;
+    return read_instance_name(AT_FDCWD, path, name);
+}
+
+int bebox_instance_rename(const char *directory, const char *name)
+{
+    char path[PATH_MAX], temporary[PATH_MAX];
+    if (!bebox_instance_valid_name(name)) { errno = EINVAL; return -1; }
+    if (join(path, sizeof path, directory, "name") != 0 ||
+        join(temporary, sizeof temporary, directory, ".name-XXXXXX") != 0) return -1;
+    const int fd = mkstemp(temporary);
+    if (fd < 0) return -1;
+    FILE *file = fdopen(fd, "w");
+    int ok = 0;
+    if (file) {
+        ok = fprintf(file, "%s\n", name) > 0 && fflush(file) == 0 && fsync(fd) == 0;
+        if (fclose(file) != 0) ok = 0;
+    } else {
+        close(fd);
+    }
+    if (ok && rename(temporary, path) == 0) return 0;
+    const int error = errno;
+    unlink(temporary);
+    errno = error;
+    return -1;
+}
+
+int bebox_instance_create(const char *root, const char *name, const bebox_machine_setup *setup,
+                          char id[BEBOX_INSTANCE_ID_SIZE], char *error, size_t error_size)
+{
+    if (!bebox_instance_valid_name(name)) {
+        snprintf(error, error_size, "Enter an instance name.");
+        return -1;
+    }
+    char directory[PATH_MAX];
+    if (join(directory, sizeof directory, root, "instance-XXXXXX") != 0 ||
+        !mkdtemp(directory)) {
+        snprintf(error, error_size, "Could not create the instance directory.");
+        return -1;
+    }
+    char config[PATH_MAX], disk[PATH_MAX];
+    const int paths_fit = join(config, sizeof config, directory, "bebox.cfg") == 0 &&
+                          join(disk, sizeof disk, directory, "beos.img") == 0;
+    if (paths_fit && bebox_cfg_create_default(config) == 0 &&
+        bebox_setup_apply_managed(config, setup, error, error_size) == 0) {
+        if (bebox_instance_rename(directory, name) == 0) {
+            strcpy(id, strrchr(directory, '/') + 1);
+            return 0;
+        }
+        snprintf(error, error_size, "Could not save the instance name.");
+    } else if (!*error) {
+        snprintf(error, error_size, "Could not save the instance configuration.");
+    }
+    if (paths_fit) {
+        unlink(config);
+        unlink(disk);
+    }
+    rmdir(directory);
+    return -1;
+}
+
+static int compare_instances(const void *left, const void *right)
+{
+    const bebox_instance *a = left, *b = right;
+    const int name = strcmp(a->name, b->name);
+    return name ? name : strcmp(a->id, b->id);
+}
+
+int bebox_instances_list(const char *root, bebox_instance **items, size_t *count)
+{
+    DIR *listing = opendir(root);
+    if (!listing) return -1;
+    size_t length = 0, capacity = 0;
+    bebox_instance *next = NULL;
+    int failure = 0;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(listing);
+        if (!entry) { failure = errno; break; }
+        if (!valid_id(entry->d_name)) continue;
+        bebox_instance instance = {0};
+        char directory[PATH_MAX], path[PATH_MAX];
+        struct stat info;
+        if (join(directory, sizeof directory, root, entry->d_name) != 0 ||
+            lstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) ||
+            bebox_instance_read_name(directory, instance.name) != 0)
+            continue;
+        strcpy(instance.id, entry->d_name);
+        bebox_cfg cfg;
+        bebox_cfg_init(&cfg);
+        if (join(path, sizeof path, directory, "bebox.cfg") != 0 ||
+            lstat(path, &info) != 0 || !S_ISREG(info.st_mode)) continue;
+        if (bebox_cfg_parse_file(&cfg, path) == 0) {
+            instance.ram_mb = (unsigned)cfg.ram_mb;
+            instance.cpu_603e = cfg.cpu_603e;
+            instance.hobbit = cfg.hobbit;
+        }
+        instance.suspended = join(path, sizeof path, directory, "bebox.sav") == 0 &&
+                             lstat(path, &info) == 0 && S_ISREG(info.st_mode);
+        if (length == capacity) {
+            if (capacity > SIZE_MAX / 2 / sizeof *next) { failure = ENOMEM; break; }
+            const size_t new_capacity = capacity ? 2 * capacity : 16;
+            bebox_instance *grown = realloc(next, new_capacity * sizeof *next);
+            if (!grown) { failure = errno; break; }
+            next = grown;
+            capacity = new_capacity;
+        }
+        next[length++] = instance;
+    }
+    closedir(listing);
+    if (failure) { free(next); errno = failure; return -1; }
+    if (length > 1) qsort(next, length, sizeof *next, compare_instances);
+    free(*items);
+    *items = next;
+    *count = length;
+    return 0;
+}
+
+void bebox_instance_relativize_path(const char *directory, char *path)
+{
+    if (path[0] != '/') return;
+    char root[PATH_MAX], target[PATH_MAX];
+    if (!realpath(directory, root) || !realpath(path, target)) return;
+    const size_t length = strlen(root);
+    if (strncmp(root, target, length) || target[length] != '/') return;
+
+    /* Keep the extension and any alias used to select the file. */
+    size_t prefix = length;
+    if (strncmp(root, path, prefix) || path[prefix] != '/') {
+        prefix = strlen(directory);
+        if (!prefix || strncmp(directory, path, prefix) || path[prefix] != '/') return;
+    }
+    memmove(path, path + prefix + 1, strlen(path + prefix + 1) + 1);
+}
+
+static int lock_instance_at(int base, const char *path)
+{
+    const int fd = openat(base, path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    struct stat info;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && flock(fd, LOCK_EX | LOCK_NB) == 0)
+        return fd;
+    const int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+int bebox_instance_lock(const char *directory)
+{
+    char path[PATH_MAX];
+    if (join(path, sizeof path, directory, ".run.lock") != 0) return -1;
+    return lock_instance_at(AT_FDCWD, path);
+}
+
+static int remove_instance_entries(int directory, dev_t device)
+{
+    const int listing_fd = fcntl(directory, F_DUPFD_CLOEXEC, 0);
+    if (listing_fd < 0) return -1;
+    DIR *listing = fdopendir(listing_fd);
+    if (!listing) {
+        const int error = errno;
+        close(listing_fd);
+        errno = error;
+        return -1;
+    }
+    int error = 0;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(listing);
+        if (!entry) { error = errno; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+
+        struct stat info;
+        if (fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) != 0) { error = errno; break; }
+        const int is_directory = S_ISDIR(info.st_mode);
+        if (is_directory) {
+            const int child = openat(directory, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (child < 0) { error = errno; break; }
+            if (fstat(child, &info) != 0) error = errno;
+            else if (info.st_dev != device) error = EBUSY;
+#if defined(__linux__) && defined(STATX_ATTR_MOUNT_ROOT)
+            struct statx mount;
+            if (!error && statx(child, "", AT_EMPTY_PATH, STATX_TYPE, &mount) == 0 &&
+                (mount.stx_attributes_mask & mount.stx_attributes & STATX_ATTR_MOUNT_ROOT))
+                error = EBUSY;
+#endif
+            if (!error && remove_instance_entries(child, device) != 0) error = errno;
+            close(child);
+            if (error) break;
+        }
+        if (unlinkat(directory, name, is_directory ? AT_REMOVEDIR : 0) != 0) {
+            error = errno;
+            break;
+        }
+    }
+    closedir(listing);
+    if (!error) return 0;
+    errno = error;
+    return -1;
+}
+
+int bebox_instance_delete(const char *root, const char *id, const char *name,
+                          char remaining[BEBOX_INSTANCE_ID_SIZE])
+{
+    remaining[0] = 0;
+    if (!valid_id(id)) { errno = EINVAL; return -1; }
+    const int library = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (library < 0) return -1;
+
+    int folder = -1, lock = -1, staging = -1, result = -1;
+    char temporary[PATH_MAX], actual[BEBOX_INSTANCE_NAME_SIZE];
+    const char *staged_name = NULL;
+    struct stat original, listed, config;
+    folder = openat(library, id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (folder < 0) goto done;
+    lock = lock_instance_at(folder, ".run.lock");
+    if (lock < 0) goto done;
+    if (fstat(folder, &original) != 0 ||
+        fstatat(folder, "bebox.cfg", &config, AT_SYMLINK_NOFOLLOW) != 0 ||
+        read_instance_name(folder, "name", actual) != 0) goto done;
+    if (!S_ISREG(config.st_mode) || strcmp(actual, name)) { errno = ESTALE; goto done; }
+    if (join(temporary, sizeof temporary, root, ".delete-XXXXXX") != 0 ||
+        !mkdtemp(temporary)) goto done;
+    staged_name = strrchr(temporary, '/') + 1;
+    staging = openat(library, staged_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (staging < 0 || fstatat(library, id, &listed, AT_SYMLINK_NOFOLLOW) != 0) goto done;
+    if (listed.st_dev != original.st_dev || listed.st_ino != original.st_ino) {
+        errno = ESTALE;
+        goto done;
+    }
+
+    /* Detach the instance before removing files so it cannot be launched mid-delete. */
+    if (renameat(library, id, staging, id) != 0) goto done;
+    strcpy(remaining, staged_name);
+    if (remove_instance_entries(folder, original.st_dev) != 0 ||
+        unlinkat(staging, id, AT_REMOVEDIR) != 0 ||
+        unlinkat(library, staged_name, AT_REMOVEDIR) != 0) goto done;
+    remaining[0] = 0;
+    staged_name = NULL;
+    result = 0;
+
+done:
+    {
+        const int error = errno;
+        if (staged_name && !*remaining) unlinkat(library, staged_name, AT_REMOVEDIR);
+        if (staging >= 0) close(staging);
+        if (lock >= 0) close(lock);
+        if (folder >= 0) close(folder);
+        close(library);
+        errno = error;
+    }
+    return result;
+}

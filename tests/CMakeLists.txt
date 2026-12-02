@@ -1,0 +1,86 @@
+set(unit_tests
+    audio audio_chain bbvideo bfs bfs_modslot bfs_module bootparams bus cfg
+    cliwiring cpu cs4231 devwin disasm disk dma_audio ear fdc frame gameport
+    host_joystick ide iolog irq irqlog kbc keys machine machine_setup mailbox
+    ne2000 ne2000_net nodev pci pcilog pef pef_load pef_unpack pic pit plat
+    s3 scsi segment_addr serial_backend share spin tlb uart vga voodoo wav
+)
+foreach(name IN LISTS unit_tests)
+    add_executable(test_${name} unit/test_${name}.c)
+    target_link_libraries(test_${name} PRIVATE bebox_platform)
+    add_test(NAME ${name} COMMAND test_${name})
+endforeach()
+set_tests_properties(${unit_tests} PROPERTIES LABELS unit TIMEOUT 30)
+
+add_test(NAME audio_unavailable COMMAND test_audio --unavailable)
+set_tests_properties(audio_unavailable PROPERTIES LABELS unit TIMEOUT 30
+    ENVIRONMENT "SDL_AUDIODRIVER=blink603-test-no-driver")
+set_tests_properties(host_joystick PROPERTIES SKIP_RETURN_CODE 77)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_tests_properties(audio plat PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+endif()
+
+find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+if(NOT Python3_Interpreter_FOUND)
+    message(STATUS "Python 3.8+ not found: integration tests are disabled")
+    return()
+endif()
+
+function(blink_integration_test name script)
+    add_test(NAME ${name} COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/${script}_test.py"
+        $<TARGET_FILE:blink603> ${ARGN})
+    set_tests_properties(${name} PROPERTIES LABELS integration TIMEOUT 60 SKIP_RETURN_CODE 77)
+endfunction()
+
+foreach(name cdextract config_start dumpat hobbit native_suspend
+             ne2000_io rtc share_ata vga_retrace wav_record)
+    blink_integration_test(${name} ${name})
+endforeach()
+set_tests_properties(hobbit PROPERTIES TIMEOUT 100)
+
+add_executable(host_fault_probe support/host_fault_probe.c)
+target_link_libraries(host_fault_probe PRIVATE bebox_platform)
+blink_integration_test(host_fault host_fault $<TARGET_FILE:host_fault_probe>)
+
+blink_integration_test(serial_guest host_backends serial)
+set(nat_args)
+if(SLIRP_FOUND)
+    blink_integration_test(nat_guest host_backends nat)
+else()
+    list(APPEND nat_args --no-slirp)
+endif()
+add_test(NAME net_nat COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/nat_test.py" ${nat_args})
+set_tests_properties(net_nat PROPERTIES LABELS integration TIMEOUT 60
+    ENVIRONMENT "CC=${CMAKE_C_COMPILER}")
+
+set(BLINK603_TEST_DISK "" CACHE FILEPATH "User-supplied installed BeOS PowerPC disk image for guest tests")
+if(BLINK603_TEST_DISK)
+    if(NOT EXISTS "${BLINK603_TEST_DISK}" OR IS_DIRECTORY "${BLINK603_TEST_DISK}")
+        message(FATAL_ERROR "BLINK603_TEST_DISK must point to an existing disk image")
+    endif()
+    blink_integration_test(partition_boot partition_boot "${BLINK603_TEST_DISK}")
+    set_tests_properties(partition_boot PROPERTIES LABELS "integration;media" TIMEOUT 180)
+
+    foreach(mode cli config suspend ide reboot ide-reboot)
+        if(mode STREQUAL "cli")
+            set(name desktop_boot)
+        else()
+            string(REPLACE "-" "_" suffix "${mode}")
+            set(name desktop_${suffix})
+        endif()
+        blink_integration_test(${name} desktop_boot "${BLINK603_TEST_DISK}" "${mode}")
+        set_tests_properties(${name} PROPERTIES LABELS "integration;media" TIMEOUT 300)
+    endforeach()
+    blink_integration_test(guest_share guest_share "${BLINK603_TEST_DISK}")
+    set_tests_properties(guest_share PROPERTIES LABELS "integration;media" TIMEOUT 300)
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL2_FOUND)
+        foreach(name hardware_settings instance_manager)
+            blink_integration_test(${name}_x11 ${name} "${BLINK603_TEST_DISK}")
+            set_tests_properties(${name}_x11 PROPERTIES LABELS "integration;media" TIMEOUT 180
+                ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+        endforeach()
+    endif()
+endif()

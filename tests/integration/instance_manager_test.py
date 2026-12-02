@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Verify instance creation, isolation, locking and suspend through the SDL manager."""
+from contextlib import contextmanager
+import ctypes
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import unquote, urlsplit
+
+from hardware_settings_test import stop_child, virtual_display
+
+
+def request_window_close(display, window):
+    """Send the same close request as an X11 window manager."""
+    from ctypes import c_char_p, c_int, c_long, c_ulong, c_void_p
+
+    class ClientMessage(ctypes.Structure):
+        _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int),
+                    ("display", c_void_p), ("window", c_ulong), ("message_type", c_ulong),
+                    ("format", c_int), ("data", c_long * 5)]
+
+    class XEvent(ctypes.Union):
+        _fields_ = [("client", ClientMessage), ("pad", c_long * 24)]
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.argtypes = (c_char_p,)
+    x11.XOpenDisplay.restype = c_void_p
+    x11.XInternAtom.argtypes = (c_void_p, c_char_p, c_int)
+    x11.XInternAtom.restype = c_ulong
+    x11.XSendEvent.argtypes = (c_void_p, c_ulong, c_int, c_long, ctypes.POINTER(XEvent))
+    x11.XCloseDisplay.argtypes = (c_void_p,)
+    connection = x11.XOpenDisplay(display.encode())
+    assert connection
+    try:
+        event = XEvent()
+        event.client.type = 33  # ClientMessage
+        event.client.window = int(window)
+        event.client.message_type = x11.XInternAtom(connection, b"WM_PROTOCOLS", 0)
+        event.client.format = 32
+        event.client.data[0] = x11.XInternAtom(connection, b"WM_DELETE_WINDOW", 0)
+        assert x11.XSendEvent(connection, int(window), 0, 0, ctypes.byref(event))
+    finally:
+        x11.XCloseDisplay(connection)
+
+
+def exercise(binary, image, work, env):
+    data_home = Path(env["XDG_DATA_HOME"])
+    legacy = data_home / "bebox" / "instances"
+    root = data_home / "blink603" / "instances"
+    local_config = work / "bebox.cfg"
+    local_config.write_text("headless = yes\nseconds = 0\n")
+
+    def xdo(*args, check=True):
+        return subprocess.run(["xdotool", *args], check=check, capture_output=True,
+                              env=env, text=True, timeout=5).stdout.strip()
+
+    def wait_for(predicate, message):
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            if value := predicate():
+                return value
+            time.sleep(0.10)
+        raise AssertionError(message)
+
+    def window(title):
+        return wait_for(lambda: xdo("search", "--onlyvisible", "--name",
+                                    f"^{title}$", check=False).splitlines(), title)[0]
+
+    def key(win, *keys):
+        xdo("windowfocus", win, "key", "--delay", "120", *keys)
+
+    def click(win, x, y):
+        xdo("mousemove", "--window", win, str(x), str(y), "sleep", "0.12", "click", "1")
+
+    def library_action(win, height, offset):
+        click(win, 34, height - 12)
+        click(win, 100, height - offset)
+
+    def delete_action(win):
+        click(win, 465, 23)
+
+    def type_text(text):
+        xdo("type", "--", str(text))
+
+    @contextmanager
+    def manager():
+        with (work / "manager.log").open("ab") as log, subprocess.Popen(
+                [binary], cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT) as proc:
+            try:
+                yield proc
+            finally:
+                stop_child(proc)
+
+    def create(win, name, extra_keys=()):
+        key(win, "ctrl+n")
+        naming = window("New Instance")
+        assert window("Blink603 Instances") == win
+        key(win, "Return")
+        assert window("New Instance") == naming
+        xdo("windowfocus", naming)
+        type_text(name)
+        key(naming, "Return")
+        setup = window("New Blink603")
+        assert str(win) in xdo("search", "--onlyvisible", "--name", "^Blink603 Instances$",
+                                check=False).splitlines(), "Setup hid the manager"
+        xdo("windowfocus", setup)
+        type_text(image)
+        key(setup, *extra_keys, "Return")
+        instance = wait_for(lambda: next((d for d in root.glob("instance-*")
+                                          if (d / "name").exists() and
+                                          (d / "name").read_text().strip() == name), None), name)
+        assert window("Blink603 Instances") == win
+        return instance
+
+    previous = legacy / "Previous Instance"
+    previous.mkdir(parents=True)
+    (previous / "name").write_text("Previous BeOS\n")
+    (previous / "bebox.cfg").write_text('scsi0 = "beos.img"\n')
+    (previous / "beos.img").write_bytes(b"existing disk")
+    old_preference = legacy / ".library"
+    old_preference.write_text(f"{legacy}\n")
+
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        assert previous.is_dir(), "opening the manager moved the previous default library"
+        assert (previous / "beos.img").read_bytes() == b"existing disk"
+        assert old_preference.read_text() == f"{legacy}\n"
+        assert list(root.iterdir()) == [], "the current default library should start empty"
+        click(win, 815, 23)
+        about = window("About Blink603")
+        assert window("Blink603 Instances") == win
+        key(about, "Escape")
+        wait_for(lambda: xdo("getwindowfocus", check=False) == win,
+                 "About did not return focus to the manager")
+        first = create(win, "BeOS A")
+        second = create(win, "BeOS B", ("Tab", "Tab", "Tab", "Right", "Tab", "Tab", "Right", "Tab", "Right"))
+        disk_a, disk_b = first / "beos.img", second / "beos.img"
+        assert not os.path.samefile(disk_a, image)
+        assert not os.path.samefile(disk_a, disk_b)
+        assert disk_a.stat().st_size == disk_b.stat().st_size == image.stat().st_size
+        for instance in (first, second):
+            cfg = (instance / "bebox.cfg").read_text()
+            assert 'scsi0 = "beos.img"' in cfg
+        assert "ram = 32" in (first / "bebox.cfg").read_text()
+        assert "ram = 64" in (second / "bebox.cfg").read_text()
+        assert "bbvideo = no\n" in (first / "bebox.cfg").read_text()
+        assert "s3 = no\n" in (first / "bebox.cfg").read_text()
+        assert "voodoo = no\n" in (first / "bebox.cfg").read_text()
+        assert "bbvideo = yes\n" in (second / "bebox.cfg").read_text()
+        assert "s3 = no\n" in (second / "bebox.cfg").read_text()
+        assert "voodoo = yes\n" in (second / "bebox.cfg").read_text()
+        assert "voodoo1tmu = yes\n" in (second / "bebox.cfg").read_text()
+
+        bmp_header = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 70, 0, 0, 54,
+                                 40, 2, 2, 1, 24, 0, 16, 0, 0, 0, 0)
+        (second / "bebox_0001.bmp").write_bytes(bmp_header + bytes(16))
+        (second / "bebox_0002.bmp").write_bytes(bmp_header + (b"\x50\x80\x17" * 2 + bytes(2)) * 2)
+        key(win, "Home", "ctrl+f")
+        type_text("bEoS b")
+        key(win, "Down", "Up")
+        xdo("windowsize", "--sync", win, "760", "448")
+        if shutil.which("import", path=env.get("PATH")):
+            def latest_preview_visible():
+                pixels = subprocess.run(["import", "-window", win, "-depth", "8", "rgb:-"],
+                                        check=True, capture_output=True, env=env, timeout=5).stdout
+                center = (210 * 760 + 630) * 3
+                return len(pixels) == 760 * 448 * 3 and pixels[center:center + 3] == b"\x17\x80\x50"
+
+            wait_for(latest_preview_visible, "preview did not show the latest screenshot of the selected instance")
+            pixels = subprocess.run(["import", "-window", win, "-depth", "8", "rgb:-"],
+                                    check=True, capture_output=True, env=env, timeout=5).stdout
+
+            def pixel(x, y):
+                offset = (y * 760 + x) * 3
+                return pixels[offset:offset + 3]
+
+            toolbar = pixel(520, 38)
+            accent = bytes.fromhex("528ff1") * 380 + bytes.fromhex("cf4652") * 380
+            assert pixels[:len(accent) * 2] == accent * 2
+            for right in (86, 190, 300, 404, 510):
+                assert pixel(right, 36) != toolbar
+                assert pixel(right, 37) == toolbar
+            assert pixel(750, 423) == bytes.fromhex("181f29")
+            assert pixel(750, 424) == bytes.fromhex("3d5068")
+        library_action(win, 448, 41)
+        reveal = Path(env["BLINK603_TEST_OPENED"])
+        wait_for(reveal.is_file, "filtered selection did not open its folder")
+        assert Path(unquote(urlsplit(reveal.read_text().strip()).path)) == second
+        reveal.unlink()
+        key(win, "ctrl+f", "ctrl+a")
+        type_text("no matching instance")
+        key(win, "Return")
+        delete_action(win)
+        assert not xdo("search", "--onlyvisible", "--name", "^Delete Instance$", check=False)
+        library_action(win, 448, 41)
+        assert not reveal.exists()
+        key(win, "Escape")
+        key(win, "ctrl+f", "Escape")
+        xdo("windowsize", "--sync", win, "870", "514")
+
+        key(win, "Home")
+        click(win, 34, 502)
+        key(win, "Escape")
+        click(win, 100, 473)
+        assert not reveal.exists()
+        key(win, "ctrl+l", "Down", "Return")
+        wait_for(reveal.is_file, "Open Folder did not hand off the selected instance")
+        assert Path(unquote(urlsplit(reveal.read_text().strip()).path)) == first
+        click(win, 254, 24)
+        settings = window("Blink603 Instance Settings")
+        if shutil.which("xprop", path=env.get("PATH")):
+            transient = subprocess.run(["xprop", "-id", settings, "WM_TRANSIENT_FOR"],
+                                       check=True, capture_output=True, env=env, text=True,
+                                       timeout=5).stdout
+            # SDL can use the X11 root window as a decoration fallback.
+            assert hex(int(win)) not in transient.split(), transient
+        locked = subprocess.run([binary, "-instance", str(first)], env=env, cwd=work,
+                                capture_output=True, timeout=5)
+        assert locked.returncode != 0 and b"being edited" in locked.stderr
+        key(settings, "Right", "Escape")
+        assert "ram = 48" not in (first / "bebox.cfg").read_text()
+
+        with (first / "bebox.cfg").open("a") as config_file:
+            config_file.write(f'scsi0 = "{disk_a}"\n')
+        key(win, "ctrl+e")
+        settings = window("Blink603 Instance Settings")
+        key(settings, "Right", "ctrl+shift+Tab", "Down", "Down", "Left", "Down", "Return")
+        wait_for(lambda: "ram = 48" in (first / "bebox.cfg").read_text(), "offline hardware save")
+        assert "volume = 95" in (first / "bebox.cfg").read_text()
+        assert [line for line in (first / "bebox.cfg").read_text().splitlines()
+                if line.startswith("scsi0 = ")][-1] == 'scsi0 = "beos.img"'
+        assert "ram = 48" not in (second / "bebox.cfg").read_text()
+        assert not (first / "run.log").exists()
+        assert local_config.read_text() == "headless = yes\nseconds = 0\n"
+
+        key(win, "Home", "F2")
+        naming = window("Rename Instance")
+        assert window("Blink603 Instances") == win
+        xdo("windowfocus", naming)
+        type_text("BeOS A renamed")
+        key(naming, "Return")
+        wait_for(lambda: (first / "name").read_text().strip() == "BeOS A renamed", "rename")
+        key(win, "Escape")
+        assert proc.wait(timeout=5) == 0
+
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        key(win, "Home", "Return")
+        guest = window("BeOS A renamed - Blink603")
+        duplicate = subprocess.run([binary, "-instance", str(first)], env=env, cwd=work,
+                                   capture_output=True, timeout=5)
+        assert duplicate.returncode != 0 and b"already running" in duplicate.stderr
+        def suspend(guest):
+            key(guest, "F4", "Down", "Down", "Down", "Down", "Return")
+            checkpoint = first / "bebox.sav"
+            wait_for(checkpoint.is_file, "suspend did not save in the instance")
+            wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
+                                      "^BeOS A renamed - Blink603$", check=False), "guest did not close")
+
+        suspend(guest)
+        assert not (second / "bebox.sav").exists()
+        key(win, "ctrl+e")
+        settings = window("Blink603 Instance Settings")
+        key(settings, "ctrl+Tab", "Down", "Down", "Left", "Down", "Return")
+        wait_for(lambda: "volume = 90" in (first / "bebox.cfg").read_text(), "suspended runtime save")
+        assert (first / "bebox.sav").is_file()
+        key(win, "Return")
+        guest = window("BeOS A renamed - Blink603")
+        wait_for(lambda: not (first / "bebox.sav").exists(), "resume did not consume its checkpoint")
+        suspend(guest)
+        log = (first / "run.log").read_text(errors="replace")
+        assert "resumed native checkpoint bebox.sav" in log
+        assert "ram 48 MB" in log
+        assert (first / "bebox_nvram.bin").is_file()
+        assert not (second / "bebox_nvram.bin").exists()
+        key(win, "Escape")
+        assert proc.wait(timeout=5) == 0
+
+    portable = root / "Portable Library"
+    portable.mkdir()
+    moved = portable / "BeOS R4.5.2"
+    first.rename(moved)
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        library_action(win, 514, 65)
+        picker = window("Choose Instance Library")
+        key(picker, "Home", "Return")
+        click(picker, 510, 370)
+        assert window("Blink603 Instances") == win
+        key(win, "Escape")
+        assert proc.wait(timeout=5) == 0
+
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        key(win, "Return")
+        guest = window("BeOS A renamed - Blink603")
+        wait_for(lambda: not (moved / "bebox.sav").exists(), "checkpoint did not resume after moving")
+        guest_pid = int(xdo("getwindowpid", guest))
+        proc.terminate()
+        assert proc.wait(timeout=8) == 0
+        assert not Path(f"/proc/{guest_pid}").exists()
+        assert "resumed native checkpoint bebox.sav" in (moved / "run.log").read_text(errors="replace")
+
+    env["BEBOX_INSTANCES_DIR"] = str(root)
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        key(win, "End", "Return")
+        guest = window("BeOS B - Blink603")
+        guest_pid = int(xdo("getwindowpid", guest))
+        delete_action(win)
+        assert not xdo("search", "--onlyvisible", "--name", "^Delete Instance$", check=False)
+        assert second.is_dir()
+        proc.terminate()
+        assert proc.wait(timeout=8) == 0
+        assert not Path(f"/proc/{guest_pid}").exists()
+
+    disposable = root / "delete-me"
+    disposable.mkdir()
+    (disposable / "name").write_text("Disposable VM\n")
+    external = work / "external media"
+    external.mkdir()
+    original = external / "disk.img"
+    original.write_bytes(b"keep external disk")
+    (disposable / "bebox.cfg").write_text(f'scsi0 = "{original}"\n')
+    (disposable / "bebox.sav").write_bytes(b"temporary checkpoint")
+    (disposable / "media").symlink_to(external, target_is_directory=True)
+    (disposable / "snapshots").mkdir()
+    (disposable / "snapshots" / "frame.bmp").write_bytes(b"temporary screenshot")
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        key(win, "End")
+        delete_action(win)
+        confirmation = window("Delete Instance")
+        key(confirmation, "Return")
+        assert (disposable / "bebox.sav").is_file()
+        with (disposable / ".run.lock").open("wb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            delete_action(win)
+            confirmation = window("Delete Instance")
+            key(confirmation, "Right", "Return")
+            wait_for(lambda: not xdo("search", "--onlyvisible", "--name", "^Delete Instance$", check=False),
+                     "locked deletion did not return to manager")
+            assert (disposable / "bebox.sav").is_file()
+        delete_action(win)
+        confirmation = window("Delete Instance")
+        key(confirmation, "Right", "Return")
+        wait_for(lambda: not disposable.exists(), "confirmed removal did not delete the instance")
+        assert not list(root.glob(".delete-*"))
+        assert original.read_bytes() == b"keep external disk"
+        assert disk_b.is_file()
+        assert (moved / "bebox.cfg").is_file()
+
+        firmware = work / "00-firmware"
+        firmware.mkdir()
+        (firmware / "bootnub.rom").write_bytes(bytes(0x4000))
+        (firmware / "bootmain.rom").write_bytes(b"setup test")
+        installer = work / "installer.iso"
+        installer.symlink_to(image)
+        key(win, "ctrl+n")
+        naming = window("New Instance")
+        xdo("windowfocus", naming)
+        type_text("S3 setup")
+        key(naming, "Return")
+        setup = window("New Blink603")
+        xdo("windowfocus", setup)
+        type_text(installer)
+        key(setup, *("Tab",) * 5, "Left", "Tab", "Left", "Return")
+        assert window("New Blink603") == setup
+        key(setup, "Tab", "Tab", "Return")
+        picker = window("Choose BeBox Firmware Folder")
+        assert window("Blink603 Instances") == win and window("New Blink603") == setup
+        key(picker, "Escape")
+        wait_for(lambda: xdo("getwindowfocus", check=False) == setup,
+                 "File picker did not restore focus to setup")
+        key(setup, "Return")
+        picker = window("Choose BeBox Firmware Folder")
+        key(picker, "Home", "Return")
+        click(picker, 510, 370)
+        key(setup, "Tab", "Tab", "Return")
+        created = wait_for(lambda: next((d for d in root.glob("instance-*")
+                                         if (d / "name").is_file() and
+                                         (d / "name").read_text().strip() == "S3 setup"), None),
+                           "S3 setup did not save the instance")
+        settings = (created / "bebox.cfg").read_text()
+        assert "s3 = yes\n" in settings and "bbvideo = no\n" in settings
+        assert "voodoo = yes\n" in settings and "voodoo1tmu = no\n" in settings
+        assert f'rom = "{firmware.resolve()}"\n' in settings
+
+        def browse_new_instance():
+            key(win, "ctrl+n")
+            naming = window("New Instance")
+            xdo("windowfocus", naming)
+            type_text("Cancelled setup")
+            key(naming, "Return")
+            setup = window("New Blink603")
+            key(setup, "Tab", "Return")
+            window("Choose an image")
+            return setup
+
+        setup = browse_new_instance()
+        request_window_close(env["DISPLAY"], setup)
+        wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
+                                 "^(New Blink603|Choose an image)$", check=False),
+                 "Closing setup left the file picker or setup open")
+        wait_for(lambda: xdo("getwindowfocus", check=False) == win,
+                 "Closing setup did not restore manager focus")
+        assert proc.poll() is None and window("Blink603 Instances") == win
+
+        browse_new_instance()
+        request_window_close(env["DISPLAY"], win)
+        assert proc.wait(timeout=5) == 0
+        assert not xdo("search", "--onlyvisible", "--name", "^(New Blink603|Choose an image)$", check=False)
+
+
+def interrupted(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    binary, image = (Path(value).resolve() for value in sys.argv[1:3])
+    if not image.is_file() or not all(shutil.which(tool) for tool in ("Xvfb", "xauth", "xdotool")):
+        sys.exit(77)
+    signal.signal(signal.SIGTERM, interrupted)
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        with virtual_display(work) as (display, authority):
+            os.environ["XAUTHORITY"] = str(authority)
+            opener = work / "xdg-open"
+            opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$BLINK603_TEST_OPENED"\n')
+            opener.chmod(0o700)
+            env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority),
+                       SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy",
+                       XDG_DATA_HOME=str(work / "data"),
+                       BLINK603_TEST_OPENED=str(work / "opened-folder"),
+                       PATH=f"{work}{os.pathsep}{os.environ['PATH']}")
+            env.pop("BEBOX_INSTANCES_DIR", None)
+            try:
+                exercise(binary, image, work, env)
+            except Exception:
+                logs = [work / "manager.log", *Path(env["XDG_DATA_HOME"]).rglob("run.log")]
+                for log in logs:
+                    if log.is_file():
+                        print(log.name, log.read_text(errors="replace")[-4000:], file=sys.stderr)
+                raise

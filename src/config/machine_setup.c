@@ -1,0 +1,387 @@
+#include "config/machine_setup.h"
+#include "config/bebox_cfg.h"
+#include "platform/net_nat.h"
+#include "platform/serial_backend.h"
+#include "platform/input_joystick.h"
+#include "disk/bfs.h"
+#include "hobbit/hobbit.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int failed(char *error, size_t size, const char *message)
+{
+    snprintf(error, size, "%s", message);
+    return -1;
+}
+
+static int save_config(const char *path, const char *settings)
+{
+    FILE *previous = fopen(path, "rb");
+    if (!previous) return -1;
+    char temp[4096];
+    const int length = snprintf(temp, sizeof temp, "%s.XXXXXX", path);
+    struct stat info;
+    if (length < 0 || (size_t)length >= sizeof temp ||
+        fstat(fileno(previous), &info) != 0 || !S_ISREG(info.st_mode)) {
+        fclose(previous);
+        return -1;
+    }
+    int fd = mkstemp(temp);
+    FILE *output = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (!output) {
+        if (fd >= 0) { close(fd); unlink(temp); }
+        fclose(previous);
+        return -1;
+    }
+    char data[4096];
+    size_t n;
+    int ok = fchmod(fd, info.st_mode & 0777) == 0;
+    while (ok && (n = fread(data, 1, sizeof data, previous)) != 0)
+        ok = fwrite(data, 1, n, output) == n;
+    if (ferror(previous)) ok = 0;
+    fclose(previous);
+    if (ok) ok = fputs(settings, output) != EOF && fflush(output) == 0 && fsync(fd) == 0;
+    if (fclose(output) != 0) ok = 0;
+    if (ok && rename(temp, path) == 0) return 0;
+    unlink(temp);
+    return -1;
+}
+
+static uint32_t read_be32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
+           (uint32_t)bytes[2] << 8 | bytes[3];
+}
+
+/* DR6 uses a version-2 Be file system volume that the boot ROM reads directly. */
+static int dr6_install_cd(bebox_disk *disk)
+{
+    enum { SECTOR_SIZE = 512 };
+    uint8_t header[SECTOR_SIZE];
+    if (disk->kind != BEBOX_MEDIA_CDROM ||
+        bebox_disk_read_at(disk, 0, header, sizeof header) != sizeof header ||
+        read_be32(header) != 0x00020000 || read_be32(header + 0x18) != SECTOR_SIZE)
+        return 0;
+
+    const uint32_t root_sector = read_be32(header + 0x10);
+    const uint32_t total_sectors = read_be32(header + 0x14);
+    return root_sector != 0 && root_sector < total_sectors &&
+           total_sectors <= bebox_disk_logical_size(disk) / SECTOR_SIZE;
+}
+
+static int validate_boot_image(const char *image, int hobbit, int s3,
+                               char *error, size_t error_size)
+{
+    struct stat info;
+    const size_t capacity = sizeof ((bebox_machine_setup *)0)->image;
+    if (!*image || strnlen(image, capacity) == capacity ||
+        strpbrk(image, "\r\n") || stat(image, &info) != 0 || !S_ISREG(info.st_mode) ||
+        (hobbit && bebox_path_is_cd(image)))
+        return failed(error, error_size, hobbit ? "Choose a readable raw Hobbit disk image."
+                                                : "Choose a readable BeOS image file.");
+    if (hobbit) return blink_hobbit_check_disk(image, error, error_size);
+    bebox_disk disk;
+    if (bebox_disk_open(&disk, image) != 0)
+        return failed(error, error_size, "The image could not be opened.");
+    if (dr6_install_cd(&disk)) {
+        bebox_disk_close(&disk);
+        if (!s3) return failed(error, error_size, "Choose S3 Vision864 and BeBox firmware for DR6.");
+        return 0;
+    }
+    bfs_volume volume;
+    bfs_inode kernel;
+    const int bootable = bfs_find_boot(&volume, &disk, &kernel) == BFS_OK;
+    bebox_disk_close(&disk);
+    if (!bootable) return failed(error, error_size, "No PowerPC BeOS boot volume was found in this image.");
+    return 0;
+}
+
+static int copy_installation_disk(const char *source, int target)
+{
+    const int input = open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (input < 0) return -1;
+    struct stat info;
+    int ok = fstat(input, &info) == 0 && S_ISREG(info.st_mode);
+    char buffer[65536];
+    while (ok) {
+        const ssize_t count = read(input, buffer, sizeof buffer);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { ok = count == 0; break; }
+        ssize_t offset = 0;
+        while (offset < count) {
+            const ssize_t written = write(target, buffer + offset, (size_t)(count - offset));
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) { ok = 0; break; }
+            offset += written;
+        }
+    }
+    close(input);
+    return ok && fsync(target) == 0 ? 0 : -1;
+}
+
+static int firmware_file(const char *directory, const char *name, off_t exact_size)
+{
+    char path[PATH_MAX];
+    const int length = snprintf(path, sizeof path, "%s/%s", directory, name);
+    if (length < 0 || (size_t)length >= sizeof path) return 0;
+    const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat info;
+    const int valid = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+                      (exact_size ? info.st_size == exact_size : info.st_size > 0);
+    close(fd);
+    return valid;
+}
+
+static const unsigned hobbit_ram_sizes[] = {4, 8, 16, 20, 32};
+enum { HOBBIT_RAM_COUNT = sizeof hobbit_ram_sizes / sizeof hobbit_ram_sizes[0] };
+
+int bebox_hardware_ram_valid(int hobbit, unsigned ram_mb)
+{
+    if (!hobbit) return ram_mb >= 16 && ram_mb <= 256 && ram_mb % 16 == 0;
+    for (unsigned i = 0; i < HOBBIT_RAM_COUNT; ++i)
+        if (hobbit_ram_sizes[i] == ram_mb) return 1;
+    return 0;
+}
+
+unsigned bebox_hardware_step_ram(int hobbit, unsigned ram_mb, int direction)
+{
+    if (!hobbit) {
+        if (direction < 0) return ram_mb > 16 ? ram_mb - 16 : 256;
+        return ram_mb < 256 ? ram_mb + 16 : 16;
+    }
+    for (unsigned i = 0; i < HOBBIT_RAM_COUNT; ++i) {
+        if (hobbit_ram_sizes[i] != ram_mb) continue;
+        const unsigned step = direction < 0 ? HOBBIT_RAM_COUNT - 1 : 1;
+        return hobbit_ram_sizes[(i + step) % HOBBIT_RAM_COUNT];
+    }
+    return 32;
+}
+
+static int apply_setup(const char *config, const bebox_machine_setup *setup, int managed,
+                       char *error, size_t error_size)
+{
+    const char *image = setup->image;
+    if (validate_boot_image(image, setup->hobbit, setup->display == BEBOX_DISPLAY_S3,
+                            error, error_size) != 0) return -1;
+    const int cd = bebox_path_is_cd(image);
+    if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
+        return failed(error, error_size, "Choose a supported memory size.");
+    if (cd && (setup->disk_mb < 512 || setup->disk_mb > 8192))
+        return failed(error, error_size, "Choose a disk size from 512 MB to 8 GB.");
+
+    const bebox_display_adapter display = setup->hobbit ? BEBOX_DISPLAY_CIRRUS : setup->display;
+    const unsigned voodoo = setup->hobbit ? 0 : setup->voodoo_tmu_count;
+    if ((unsigned)display >= BEBOX_DISPLAY_COUNT || voodoo >= BEBOX_VOODOO_MODE_COUNT)
+        return failed(error, error_size, "Choose a supported display adapter and Voodoo mode.");
+
+    char firmware_setting[sizeof setup->firmware + 24] = "";
+    if (display == BEBOX_DISPLAY_S3) {
+        char directory[PATH_MAX];
+        if (!*setup->firmware || strnlen(setup->firmware, sizeof setup->firmware) == sizeof setup->firmware ||
+            !realpath(setup->firmware, directory) || strlen(directory) >= sizeof setup->firmware ||
+            strpbrk(directory, "\r\n"))
+            return failed(error, error_size, "Choose the BeBox firmware folder for S3 Vision864.");
+        if (!firmware_file(directory, "bootnub.rom", 0x4000) || !firmware_file(directory, "bootmain.rom", 0))
+            return failed(error, error_size, "S3 needs a 16 KiB bootnub.rom and a readable bootmain.rom.");
+        snprintf(firmware_setting, sizeof firmware_setting, "rom = \"%s\"\n", directory);
+    }
+
+    char media_path[sizeof setup->image];
+    if (managed && cd && image[0] != '/') {
+        char cwd[PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd))
+            return failed(error, error_size, "Could not resolve the installation CD path.");
+        const int n = snprintf(media_path, sizeof media_path, "%s/%s", cwd, image);
+        if (n < 0 || (size_t)n >= sizeof media_path)
+            return failed(error, error_size, "The installation CD path is too long.");
+        image = media_path;
+    }
+    char disk_path[PATH_MAX] = "beos.img";
+    const int create_disk = cd || managed;
+    if (create_disk) {
+        const char *slash = managed ? strrchr(config, '/') : NULL;
+        if (slash) {
+            const size_t prefix = (size_t)(slash - config + 1);
+            if (prefix + sizeof "beos.img" > sizeof disk_path)
+                return failed(error, error_size, "The instance directory path is too long.");
+            memcpy(disk_path, config, prefix);
+            memcpy(disk_path + prefix, "beos.img", sizeof "beos.img");
+        }
+        const int fd = open(disk_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) return failed(error, error_size, "Could not create the instance disk image.");
+        const int result = cd ? ftruncate(fd, (off_t)setup->disk_mb * 1024 * 1024)
+                              : copy_installation_disk(image, fd);
+        const int closed = close(fd);
+        if (result != 0 || closed != 0) {
+            unlink(disk_path);
+            return failed(error, error_size, cd ? "Could not size the installation disk."
+                                                : "Could not copy the disk image.");
+        }
+    }
+
+    char settings[sizeof setup->image + sizeof firmware_setting + 192];
+    snprintf(settings, sizeof settings, "\nscsi0 = \"%s\"\nscsi3 = \"%s\"\n"
+             "ram = %u\ncpu = %s\nbbvideo = %s\ns3 = %s\nvoodoo = %s\nvoodoo1tmu = %s\n"
+             "nosound = %s\n%s",
+             create_disk ? "beos.img" : image, cd ? image : "",
+             setup->ram_mb, setup->hobbit ? "hobbit" : setup->cpu_603e ? "603e" : "603",
+             display == BEBOX_DISPLAY_BBVIDEO ? "yes" : "no", display == BEBOX_DISPLAY_S3 ? "yes" : "no",
+             voodoo ? "yes" : "no", voodoo == 1 ? "yes" : "no",
+             setup->nosound ? "yes" : "no", firmware_setting);
+    if (save_config(config, settings) != 0) {
+        if (create_disk) unlink(disk_path);
+        return failed(error, error_size, "Could not save the machine settings.");
+    }
+    return 0;
+}
+
+int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
+                      char *error, size_t error_size)
+{
+    return apply_setup(config, setup, 0, error, error_size);
+}
+
+int bebox_setup_apply_managed(const char *config, const bebox_machine_setup *setup,
+                              char *error, size_t error_size)
+{
+    return apply_setup(config, setup, 1, error, error_size);
+}
+
+int bebox_setup_replace_install_cd(const char *config, const char *image,
+                                   char *error, size_t error_size)
+{
+    if (!bebox_path_is_cd(image))
+        return failed(error, error_size, "Choose an ISO or CUE installation CD image.");
+    if (validate_boot_image(image, 0, 0, error, error_size) != 0) return -1;
+
+    char setting[sizeof ((bebox_machine_setup *)0)->image + 16];
+    snprintf(setting, sizeof setting, "\nscsi3 = \"%s\"\n", image);
+    if (save_config(config, setting) != 0)
+        return failed(error, error_size, "Could not save the installation CD setting.");
+    return 0;
+}
+
+int bebox_setup_save_live_settings(const char *config, const bebox_live_settings *settings)
+{
+    return bebox_setup_save_settings(config, NULL, settings);
+}
+
+static int append_path_setting(char *out, size_t capacity, size_t *used,
+                               const char *key, unsigned slot, const char *path, size_t size)
+{
+    if (!memchr(path, '\0', size) || strpbrk(path, "\r\n")) return -1;
+    const int length = snprintf(out + *used, capacity - *used,
+                                "%s%u = \"%s\"\n", key, slot, path);
+    if (length < 0 || (size_t)length >= capacity - *used) return -1;
+    *used += (size_t)length;
+    return 0;
+}
+
+static int format_hardware_settings(char *options, size_t capacity, const bebox_hardware_settings *settings)
+{
+    if (!bebox_hardware_ram_valid(settings->hobbit, settings->ram_mb) ||
+        (unsigned)settings->voodoo_tmu_count > 2 ||
+        settings->cdoffset > INT_MAX || settings->sharefree > 2047 ||
+        !memchr(settings->tap, '\0', sizeof settings->tap) || strpbrk(settings->tap, "\r\n") ||
+        !memchr(settings->netforward, '\0', sizeof settings->netforward) ||
+        plat_net_nat_validate_forwards(settings->netforward) != 0 ||
+        !memchr(settings->joystick, '\0', sizeof settings->joystick) ||
+        plat_joystick_validate(settings->joystick) != 0 ||
+        !memchr(settings->floppy, '\0', sizeof settings->floppy) || strpbrk(settings->floppy, "\r\n") ||
+        !memchr(settings->cdide, '\0', sizeof settings->cdide) || strpbrk(settings->cdide, "\r\n") ||
+        !memchr(settings->share, '\0', sizeof settings->share) || strpbrk(settings->share, "\r\n"))
+        return -1;
+    const int length = snprintf(options, capacity,
+        "\nram = %u\ncpu = %s\nbbvideo = %s\ns3 = %s\nvoodoo = %s\nvoodoo1tmu = %s\n"
+        "net = %s\nnat = %s\ntap = \"%s\"\nnetforward = \"%s\"\njoystick = \"%s\"\n"
+        "floppy = \"%s\"\ncdide = \"%s\"\ncdoffset = %u\nshare = \"%s\"\nsharefree = %u\n"
+        "slowide = %s\nstoponpanic = %s\n",
+        settings->ram_mb, settings->hobbit ? "hobbit" : settings->cpu_603e ? "603e" : "603",
+        settings->bbvideo ? "yes" : "no",
+        settings->s3 ? "yes" : "no",
+        settings->voodoo_tmu_count ? "yes" : "no", settings->voodoo_tmu_count == 1 ? "yes" : "no",
+        settings->net ? "yes" : "no", settings->nat ? "yes" : "no",
+        settings->nat ? "" : settings->tap, settings->netforward, settings->joystick,
+        settings->floppy, settings->cdide, settings->cdoffset, settings->share, settings->sharefree,
+        settings->slowide ? "yes" : "no", settings->stoponpanic ? "yes" : "no");
+    if (length < 0 || (size_t)length >= capacity) return -1;
+    size_t used = (size_t)length;
+    for (unsigned i = 0; i < sizeof settings->hd / sizeof settings->hd[0]; ++i)
+        if (append_path_setting(options, capacity, &used, "hd", i,
+                                settings->hd[i], sizeof settings->hd[i]) != 0) return -1;
+    for (unsigned i = 0; i < sizeof settings->scsi / sizeof settings->scsi[0]; ++i)
+        if (append_path_setting(options, capacity, &used, "scsi", i,
+                                settings->scsi[i], sizeof settings->scsi[i]) != 0) return -1;
+    for (unsigned i = 0; i < 4; ++i) {
+        const char *spec = settings->serial_port[i];
+        if (!memchr(spec, '\0', sizeof settings->serial_port[i]) ||
+            (*spec && strcmp(spec, "off") != 0 && plat_serial_validate(spec) != 0) ||
+            append_path_setting(options, capacity, &used, "serial", i + 1,
+                                spec, sizeof settings->serial_port[i]) != 0) return -1;
+    }
+    return (int)used;
+}
+
+int bebox_setup_save_settings(const char *config, const bebox_hardware_settings *hardware,
+                              const bebox_live_settings *runtime)
+{
+    if (!hardware && !runtime) return 0;
+    char options[sizeof(bebox_hardware_settings) + 1024];
+    int used = 0;
+    if (hardware) {
+        used = format_hardware_settings(options, sizeof options, hardware);
+        if (used < 0) return -1;
+    }
+    if (runtime) {
+        if (runtime->volume < 0 || runtime->volume > 100) return -1;
+        const size_t capacity = sizeof options - (size_t)used;
+        const int length = snprintf(options + used, capacity, "\nfast = %s\nnosound = %s\nvolume = %d\n",
+                                     runtime->fast ? "yes" : "no", runtime->sound ? "no" : "yes", runtime->volume);
+        if (length < 0 || (size_t)length >= capacity) return -1;
+    }
+    return save_config(config, options);
+}
+
+int bebox_setup_save_hardware_settings(const char *config, const bebox_hardware_settings *settings)
+{
+    return bebox_setup_save_settings(config, settings, NULL);
+}
+
+int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardware,
+                              bebox_live_settings *runtime)
+{
+    bebox_cfg cfg;
+    bebox_cfg_init(&cfg);
+    if (bebox_cfg_parse_file(&cfg, config) != 0) return -1;
+    *hardware = (bebox_hardware_settings){
+        .ram_mb = (unsigned)cfg.ram_mb, .cpu_603e = cfg.cpu_603e,
+        .hobbit = cfg.hobbit,
+        .bbvideo = cfg.bbvideo, .s3 = cfg.s3,
+        .voodoo_tmu_count = cfg.voodoo1tmu ? 1 : cfg.voodoo ? 2 : 0,
+        .net = cfg.net || cfg.tap[0] || cfg.nat, .nat = cfg.nat,
+        .cdoffset = cfg.cdoffset > 0 ? (unsigned)cfg.cdoffset : 0,
+        .sharefree = cfg.sharefree > 0 && cfg.sharefree <= 2047 ? (unsigned)cfg.sharefree : 0,
+        .slowide = cfg.slowide, .stoponpanic = cfg.stoponpanic,
+    };
+    memcpy(hardware->hd, cfg.hd, sizeof hardware->hd);
+    memcpy(hardware->scsi, cfg.scsi, sizeof hardware->scsi);
+    memcpy(hardware->tap, cfg.tap, sizeof hardware->tap);
+    memcpy(hardware->netforward, cfg.netforward, sizeof hardware->netforward);
+    memcpy(hardware->joystick, cfg.joystick, sizeof hardware->joystick);
+    memcpy(hardware->serial_port, cfg.serial_port, sizeof hardware->serial_port);
+    memcpy(hardware->cdide, cfg.cdide, sizeof hardware->cdide);
+    memcpy(hardware->floppy, cfg.floppy, sizeof hardware->floppy);
+    memcpy(hardware->share, cfg.share, sizeof hardware->share);
+    *runtime = (bebox_live_settings){.fast = cfg.fast, .sound = !cfg.nosound,
+                                    .volume = cfg.volume < 0 ? 0 : cfg.volume > 100 ? 100 : cfg.volume};
+    return 0;
+}

@@ -1,0 +1,352 @@
+#include "platform/plat.h"
+#include "platform/host_ui.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
+
+#define CHECK_EQ(got, want)                                                  \
+    do {                                                                     \
+        long long g_ = (long long)(got);                                     \
+        long long w_ = (long long)(want);                                    \
+        if (g_ != w_) {                                                      \
+            fprintf(stderr, "FAIL %s:%d: got %lld want %lld\n",             \
+                    __FILE__, __LINE__, g_, w_);                             \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
+
+static void test_ticks(void)
+{
+    uint64_t a = plat_ticks_ns();
+    plat_sleep_ms(5);
+    uint64_t b = plat_ticks_ns();
+
+    CHECK(b > a);
+    /* Allow for scheduling delays on CI hosts. */
+    CHECK(b - a >= 4000000ull);
+    CHECK(b - a < 500000000ull);
+
+    uint32_t ma = plat_ticks_ms();
+    plat_sleep_ms(3);
+    uint32_t mb = plat_ticks_ms();
+    CHECK(mb >= ma + 2);
+}
+
+static void test_video(void)
+{
+    plat_video_mode m = { 640, 480, 32, 52, 0 };
+    CHECK(plat_video_open(&m) == 0);
+
+    int stride = 0;
+    uint32_t *px = plat_video_lock(&stride);
+    CHECK(px != NULL);
+    CHECK(stride == 640);       /* The original caps the width at 0x280. */
+
+    /* The host surface reserves 0x34 extra rows for the original toolbar layout. */
+    px[0] = 0xdeadbeef;
+    plat_video_unlock();
+    plat_video_present();
+    plat_video_close();
+
+    CHECK(plat_video_lock(&stride) == NULL);
+}
+
+static void test_toolbar(void)
+{
+    enum { WIDTH = HOST_UI_MIN_WIDTH, STRIDE = WIDTH + 3, HEIGHT = 120 };
+    uint32_t frame[HOST_UI_ROWS + HEIGHT][STRIDE] = {{0}};
+    host_ui_status status = {
+        .display = "Cirrus", .width = 640, .height = 480, .bpp = 32,
+        .audio_enabled = 1, .settings_enabled = 1, .cd_enabled = 1,
+        .activity = {[HOST_ACTIVITY_IDE] = HOST_ACTIVITY_IDLE},
+    };
+    CHECK_EQ(HOST_UI_TOP, 30);
+    CHECK_EQ(HOST_UI_BOTTOM, 24);
+    CHECK_EQ(host_ui_hit(WIDTH, 18, 15), HOST_UI_POWER);
+    CHECK_EQ(host_ui_hit(WIDTH, 48, 15), HOST_UI_PAUSE);
+    CHECK_EQ(host_ui_hit(WIDTH, 78, 15), HOST_UI_RESET);
+    CHECK_EQ(host_ui_hit(WIDTH, 120, 15), HOST_UI_CD);
+    CHECK_EQ(host_ui_hit(WIDTH, 150, 15), HOST_UI_SCREENSHOT);
+    CHECK_EQ(host_ui_hit(WIDTH, 180, 15), HOST_UI_MENU);
+    CHECK_EQ(host_ui_hit(WIDTH, WIDTH - 18, 15), HOST_UI_FULLSCREEN);
+    CHECK_EQ(host_ui_hit(WIDTH, 100, 15), HOST_UI_NONE);
+    CHECK_EQ(host_ui_hit(WIDTH, WIDTH - 18, 35), HOST_UI_NONE);
+    CHECK_EQ(host_ui_menu_hit(180, 45), HOST_UI_SETTINGS);
+    CHECK_EQ(host_ui_menu_hit(180, 67), HOST_UI_HARDWARE);
+    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_NONE);
+    frame[HOST_UI_TOP][0] = 0xff123456u;
+    frame[HOST_UI_TOP + HEIGHT - 1][WIDTH - 1] = 0xffabcdefu;
+    host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
+    const unsigned status_row = HOST_UI_TOP + HEIGHT + 11;
+    unsigned activity = WIDTH / 2;
+    while (activity < WIDTH - 1 && frame[status_row][activity] != 0xff657b91u)
+        ++activity;
+    CHECK_EQ(frame[status_row][activity], 0xff657b91u);
+    const uint32_t idle = frame[2][34];
+    status.hover = HOST_UI_PAUSE;
+    status.activity[HOST_ACTIVITY_IDE] = HOST_ACTIVITY_WRITE;
+    status.panel_leds = 0x93;
+    host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
+    CHECK_EQ(frame[status_row][activity], 0xffff8b93u);
+    const unsigned bottom = HOST_UI_TOP + HEIGHT;
+    unsigned led0 = 0, led1 = 0;
+    for (unsigned x = 0; x < WIDTH; ++x) {
+        led0 += frame[bottom + 8][x] == 0xff86a196u;
+        led1 += frame[bottom + 14][x] == 0xff86a196u;
+    }
+    CHECK_EQ(led0, 9);
+    CHECK_EQ(led1, 3);
+    CHECK(frame[2][34] != idle);
+    CHECK_EQ(frame[HOST_UI_TOP][0], 0xff123456u);
+    CHECK_EQ(frame[HOST_UI_TOP + HEIGHT - 1][WIDTH - 1], 0xffabcdefu);
+    for (unsigned y = 0; y < HOST_UI_ROWS + HEIGHT; ++y)
+        for (unsigned x = WIDTH; x < STRIDE; ++x)
+            CHECK_EQ(frame[y][x], 0);
+
+    status.powered_off = 1;
+    host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
+    CHECK(frame[HOST_UI_TOP][0] != 0xff123456u);
+}
+
+static void test_hidpi_toolbar(void)
+{
+    enum { WIDTH = HOST_UI_MIN_WIDTH + 1, HEIGHT = 120, STRIDE = WIDTH * 2 + 3 };
+    static uint32_t pixels[(HOST_UI_ROWS + HEIGHT) * 2][STRIDE];
+    static uint32_t baseline[HOST_UI_ROWS + HEIGHT][WIDTH];
+    const host_ui_status status = {.display = "Cirrus", .width = 640, .height = 480,
+                                   .bpp = 32, .audio_enabled = 1, .settings_enabled = 1};
+    pixels[HOST_UI_TOP * 2 + 1][1] = 0xffaabbccu;
+    host_ui_draw((host_ui_canvas){&baseline[0][0], WIDTH, 1}, WIDTH, HEIGHT, &status);
+    host_ui_draw((host_ui_canvas){&pixels[0][0], STRIDE, 2}, WIDTH, HEIGHT, &status);
+    CHECK_EQ(pixels[HOST_UI_TOP * 2 + 1][1], 0xffaabbccu);
+    unsigned accent_mismatches = 0;
+    for (unsigned y = 0; y < 4; ++y) {
+        for (unsigned x = 0; x < WIDTH * 2; ++x) {
+            const uint32_t color = x < 2 * (WIDTH / 2) ? 0xff528ff1u : 0xffcf4652u;
+            accent_mismatches += pixels[y][x] != color;
+            accent_mismatches += baseline[y / 2][x / 2] != color;
+        }
+    }
+    CHECK_EQ(accent_mismatches, 0);
+    unsigned native_icon_pixels = 0;
+    for (unsigned y = 16; y < 44; ++y)
+        for (unsigned x = 332; x < 360; ++x)
+            native_icon_pixels += pixels[y][x] != baseline[y / 2][x / 2];
+    CHECK(native_icon_pixels > 10);
+    for (unsigned y = 0; y < (HOST_UI_ROWS + HEIGHT) * 2; ++y)
+        CHECK_EQ(pixels[y][WIDTH * 2], 0u);
+}
+
+static void test_video_reopen(void)
+{
+    plat_video_mode a = { 640, 480, 32, 52, 0 };
+    plat_video_mode b = { 800, 600, 32, 52, 0 };
+    CHECK(plat_video_open(&a) == 0);
+    CHECK(plat_video_open(&a) == 0);
+    plat_video_present(); /* Establish a texture before switching modes. */
+    CHECK(plat_video_open(&b) == 0);
+    int stride = 0;
+    uint32_t *px = plat_video_lock(&stride);
+    CHECK(px != NULL);
+    CHECK(stride == 800);
+
+    /*
+     * Presenting a frame must leave the pixel buffer intact. SDL_UpdateTexture
+     * uploads it without writing back.
+     */
+    px[0]           = 0xA1B2C3D4u;
+    px[1]           = 0x11223344u;
+    px[stride * 3]  = 0x55667788u;
+    plat_video_unlock();
+    plat_video_present();
+
+    int stride2 = 0;
+    uint32_t *px2 = plat_video_lock(&stride2);
+    CHECK(px2 == px);
+    CHECK_EQ(px2[0], 0xA1B2C3D4u);
+    CHECK_EQ(px2[1], 0x11223344u);
+    CHECK_EQ(px2[stride2 * 3], 0x55667788u);
+    plat_video_unlock();
+    plat_video_close();
+}
+
+static int audio_calls;
+static int audio_bytes;
+static int audio_nonzero;
+
+static void audio_cb(int16_t *s, int len)
+{
+    audio_calls++;
+    audio_bytes += len;
+    int ns = len / 2;                /* Count 16-bit samples across both channels. */
+    for (int i = 0; i < ns; i++) {
+        s[i] = (int16_t)((i & 1) ? 12000 : -12000);
+        if (s[i]) audio_nonzero++;
+    }
+}
+
+static void test_audio(void)
+{
+#ifdef BEBOX_HAVE_SDL2
+    CHECK(plat_audio_open(audio_cb) == 0);
+#else
+    CHECK(plat_audio_open(audio_cb) != 0);
+#endif
+    plat_audio_pause(0);
+    plat_audio_pause(1);
+    plat_audio_close();
+
+    CHECK(plat_audio_open(NULL) != 0);
+    plat_audio_close();
+}
+
+/*
+ * When SDL2 is built in, unpausing must fetch audio in whole 1024-frame stereo
+ * blocks.
+ */
+static void test_audio_stream(void)
+{
+#ifdef BEBOX_HAVE_SDL2
+    audio_calls = audio_bytes = audio_nonzero = 0;
+    CHECK(plat_audio_open(audio_cb) == 0);
+    plat_audio_pause(0);
+    plat_sleep_ms(400);
+    plat_audio_pause(1);
+    plat_sleep_ms(60);
+    plat_audio_close();
+
+    CHECK(audio_calls > 0);
+    CHECK(audio_bytes > 0);
+    CHECK_EQ(audio_bytes % (PLAT_AUDIO_SAMPLES * 4), 0);  /* 1024*2ch*2B */
+    CHECK(audio_nonzero > 0);
+#endif
+}
+
+static void test_mutex(void)
+{
+    plat_mutex *m = plat_mutex_new();
+    CHECK(m != NULL);
+    plat_mutex_lock(m);
+    plat_mutex_unlock(m);
+    plat_mutex_free(m);
+
+    plat_cond *c = plat_cond_new();
+    CHECK(c != NULL);
+    plat_mutex *m2 = plat_mutex_new();
+    plat_cond_signal(c);
+    plat_cond_broadcast(c);
+    plat_cond_free(c);
+    plat_mutex_free(m2);
+}
+
+struct targ { int value; int done; };
+
+static int thread_fn(void *p)
+{
+    struct targ *t = p;
+    t->value = 42;
+    t->done = 1;
+    return 7;
+}
+
+static void test_thread(void)
+{
+    struct targ t = { 0, 0 };
+    plat_thread *th = plat_thread_start(thread_fn, &t);
+    CHECK(th != NULL);
+    plat_thread_join(th);
+    CHECK(t.done == 1);
+    CHECK(t.value == 42);
+}
+
+static void test_dirs(void)
+{
+    char buf[1024];
+
+    CHECK(plat_user_dir(buf, sizeof(buf), "BeBox") == 0);
+    CHECK(strstr(buf, "BeBox") != NULL);
+
+    CHECK(plat_app_dir(buf, sizeof(buf)) == 0);
+    CHECK(buf[0] == '/');
+
+    /*
+     * Use the absolute application directory so enumeration works when CTest runs
+     * from the build directory.
+     */
+    char appdir[1024];
+    CHECK(plat_app_dir(appdir, sizeof(appdir)) == 0);
+
+    plat_dir *d = plat_dir_open(appdir);
+    CHECK(d != NULL);
+    if (d) {
+        char name[256];
+        int is_dir = -1;
+        int n = 0;
+        int saw_dot = 0, saw_dotdot = 0;
+
+        while (plat_dir_next(d, name, sizeof(name), &is_dir)) {
+            n++;
+            CHECK(is_dir == 0 || is_dir == 1);
+            if (strcmp(name, ".") == 0)  { saw_dot = 1;    CHECK_EQ(is_dir, 1); }
+            if (strcmp(name, "..") == 0) { saw_dotdot = 1; CHECK_EQ(is_dir, 1); }
+            if (n > 1000) break;
+        }
+        plat_dir_close(d);
+
+        /* Include "." and ".." to match Win32 enumeration. */
+        CHECK_EQ(saw_dot, 1);
+        CHECK_EQ(saw_dotdot, 1);
+        CHECK(n >= 2);
+    }
+
+    CHECK(plat_dir_open("/nope") == NULL);
+    CHECK(plat_dir_open(NULL) == NULL);
+    plat_dir_close(NULL);
+    CHECK_EQ(plat_dir_next(NULL, buf, sizeof(buf), NULL), 0);
+
+    /* Mount points are NUL-separated and start with "/". */
+    char drives[2048];
+    int r = plat_list_drives(drives, sizeof(drives));
+    CHECK(r > 1);
+    if (r > 1) {
+        CHECK(drives[0] == '/');
+        CHECK_EQ(drives[1], '\0');
+    }
+    CHECK_EQ(plat_list_drives(drives, 1), 0);
+    CHECK_EQ(plat_list_drives(NULL, sizeof(drives)), 0);
+
+    /* A missing network backend is rejected. */
+    CHECK(plat_net_open(NULL) == NULL);
+}
+
+int main(void)
+{
+    test_toolbar();
+    test_hidpi_toolbar();
+    test_ticks();
+    test_video();
+    test_video_reopen();
+    test_audio();
+    test_audio_stream();
+    test_mutex();
+    test_thread();
+    test_dirs();
+
+    if (failures) {
+        fprintf(stderr, "test_plat: %d failure(s)\n", failures);
+        return 1;
+    }
+    printf("test_plat: all checks passed\n");
+    return 0;
+}

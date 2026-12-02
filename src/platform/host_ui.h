@@ -1,0 +1,212 @@
+#ifndef BEBOX_HOST_UI_H
+#define BEBOX_HOST_UI_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "config/machine_setup.h"
+#include "config/instances.h"
+#include "plat.h"
+
+enum { HOST_UI_TOP = 30, HOST_UI_BOTTOM = 24, HOST_UI_ROWS = HOST_UI_TOP + HOST_UI_BOTTOM, HOST_UI_MIN_WIDTH = 480 };
+enum { HOST_UI_IDLE_RGB = 0x10151d };
+enum {
+    HOST_UI_MENU_X = 166, HOST_UI_MENU_Y = HOST_UI_TOP, HOST_UI_MENU_WIDTH = 196,
+    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 6, HOST_UI_MENU_PAD = 4,
+    HOST_UI_MENU_HEIGHT = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * HOST_UI_MENU_COUNT
+};
+
+typedef enum {
+    HOST_UI_NONE,
+    HOST_UI_PAUSE,
+    HOST_UI_MUTE,
+    HOST_UI_SUSPEND,
+    HOST_UI_SETTINGS,
+    HOST_UI_CD,
+    HOST_UI_RESET,
+    HOST_UI_CTRL_ALT_DELETE,
+    HOST_UI_POWER,
+    HOST_UI_SPEED,
+    HOST_UI_SCREENSHOT,
+    HOST_UI_FULLSCREEN,
+    HOST_UI_MENU,
+    HOST_UI_HARDWARE,
+    HOST_UI_FLOPPY,
+    HOST_UI_ABOUT,
+    HOST_UI_ACTION_COUNT
+} host_ui_action;
+
+enum {
+    HOST_ACTIVITY_FLOPPY, HOST_ACTIVITY_IDE, HOST_ACTIVITY_SCSI, HOST_ACTIVITY_CD, HOST_ACTIVITY_NET,
+    HOST_ACTIVITY_AUDIO, HOST_ACTIVITY_COUNT
+};
+typedef enum {
+    HOST_ACTIVITY_ABSENT, HOST_ACTIVITY_IDLE, HOST_ACTIVITY_READ, HOST_ACTIVITY_WRITE
+} host_ui_activity;
+
+typedef struct {
+    const char *display;
+    int hobbit;
+    unsigned width, height, bpp;
+    int paused, muted, audio_enabled;
+    int settings_enabled;
+    int cd_enabled;
+    int powered_off;
+    int fast, mouse_captured, fullscreen;
+    host_ui_action hover;
+    const char *notice;
+    uint8_t panel_leds;
+    host_ui_activity activity[HOST_ACTIVITY_COUNT];
+} host_ui_status;
+
+void plat_video_present_ui(const host_ui_status *status);
+
+/* Pixel storage and stride are physical. The layout is in logical pixels. */
+typedef struct {
+    uint32_t *pixels;
+    unsigned stride, scale;
+} host_ui_canvas;
+
+void host_ui_draw_chrome(host_ui_canvas top, host_ui_canvas bottom, unsigned width,
+                         const host_ui_status *status);
+void host_ui_draw_idle_view(host_ui_canvas canvas, unsigned width, unsigned height,
+                            int powered_off);
+/* Draw the chrome around the guest, leaving guest pixels untouched. */
+void host_ui_draw(host_ui_canvas canvas, unsigned width, unsigned guest_height,
+                  const host_ui_status *status);
+host_ui_action host_ui_hit(unsigned width, int x, int y);
+int host_ui_action_enabled(host_ui_action action, const host_ui_status *status);
+host_ui_action host_ui_menu_action(unsigned row);
+host_ui_action host_ui_menu_hit(int x, int y);
+void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected);
+void plat_input_set_host_action(void *user, void (*handler)(void *, host_ui_action));
+
+enum { HOST_SETUP_WIDTH = 640, HOST_SETUP_HEIGHT = 392, HOST_RECOVERY_HEIGHT = 164 };
+enum {
+    HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_DISK, HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR,
+    HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND, HOST_SETUP_FIRMWARE,
+    HOST_SETUP_CANCEL, HOST_SETUP_START, HOST_SETUP_ROWS
+};
+enum { HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE, HOST_RECOVERY_CANCEL, HOST_RECOVERY_RETRY, HOST_RECOVERY_ROWS };
+typedef struct {
+    size_t caret;   /* byte offset at a UTF-8 character boundary */
+    int all_selected;
+} host_path_edit;
+size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
+void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
+                     unsigned selected, host_path_edit edit, const char *error, int managed);
+
+enum {
+    HOST_MANAGER_WIDTH = 870, HOST_MANAGER_HEIGHT = 514,
+    HOST_MANAGER_MIN_WIDTH = 760, HOST_MANAGER_MIN_HEIGHT = 448,
+    HOST_MANAGER_NAME_WIDTH = 452, HOST_MANAGER_NAME_HEIGHT = 154,
+    HOST_MANAGER_LIST = 1, HOST_MANAGER_NEW, HOST_MANAGER_RENAME,
+    HOST_MANAGER_START, HOST_MANAGER_SAVE, HOST_MANAGER_CANCEL, HOST_MANAGER_NAME,
+    HOST_MANAGER_SETTINGS, HOST_MANAGER_LIBRARY, HOST_MANAGER_FOLDER, HOST_MANAGER_SEARCH,
+    HOST_MANAGER_LIBRARY_MENU, HOST_MANAGER_DELETE, HOST_MANAGER_ABOUT,
+    HOST_MANAGER_LIBRARY_ACTIONS = 2
+};
+typedef struct {
+    const uint32_t *pixels;
+    unsigned width, height, stride;
+} host_manager_preview;
+typedef struct {
+    const bebox_instance *const *items;
+    size_t total, count, offset, selected;
+    const char *running, *running_name, *message, *library, *instance_path, *query;
+    host_path_edit search_edit;
+    int searching, library_menu, library_focus;
+    const bebox_hardware_settings *hardware;
+    const bebox_live_settings *runtime;
+    host_manager_preview preview;
+} host_manager_view;
+unsigned host_manager_visible(unsigned height);
+int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row);
+int host_manager_name_hit(int x, int y);
+int host_manager_library_hit(unsigned height, int x, int y);
+int host_manager_library_action(unsigned row);
+int host_manager_library_enabled(int action, int running, int has_instance);
+void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
+                       const host_manager_view *view);
+void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,
+                            host_path_edit edit, const char *message);
+enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
+       HOST_ABOUT_ICON_Y = 24, HOST_ABOUT_ICON_SIZE = 64 };
+void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);
+int host_about_close_hit(int x, int y);
+/* direction is -1 or +1 on a hardware stepper, and 0 elsewhere. */
+int host_setup_hit(int x, int y, int *direction);
+int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup);
+int host_recovery_hit(int x, int y);
+void host_recovery_draw(host_ui_canvas canvas, const char *image,
+                        unsigned selected, host_path_edit edit, const char *error);
+
+enum { HOST_SETTINGS_WIDTH = 400 };
+enum { HOST_LIVE_SETTINGS_HEIGHT = 150 };
+enum {
+    HOST_LIVE_SPEED, HOST_LIVE_SOUND, HOST_LIVE_VOLUME,
+    HOST_LIVE_CANCEL, HOST_LIVE_APPLY, HOST_LIVE_ROWS
+};
+int host_settings_hit(int x, int y, int *value);
+int host_settings_volume_at(int x);
+void host_settings_draw(host_ui_canvas canvas, const bebox_live_settings *settings,
+                        unsigned selected, int persist, const char *error);
+
+enum { HOST_HARDWARE_WIDTH = 600 };
+typedef enum {
+    HOST_HARDWARE_MACHINE, HOST_HARDWARE_DISKS, HOST_HARDWARE_NETWORK,
+    HOST_HARDWARE_SERIAL, HOST_HARDWARE_INPUT, HOST_HARDWARE_ADVANCED,
+    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_PAGES
+} host_hardware_page;
+typedef enum {
+    HOST_SETTINGS_RUNNING, HOST_SETTINGS_STOPPED, HOST_SETTINGS_SUSPENDED
+} host_settings_mode;
+enum {
+    HOST_MACHINE_RAM, HOST_MACHINE_CPU, HOST_MACHINE_DISPLAY, HOST_MACHINE_VOODOO, HOST_MACHINE_ROWS
+};
+enum { HOST_CPU_603, HOST_CPU_603E, HOST_CPU_HOBBIT, HOST_CPU_COUNT };
+enum {
+    HOST_ADV_CDIDE, HOST_ADV_CDOFFSET, HOST_ADV_SHARE, HOST_ADV_SHAREFREE,
+    HOST_ADV_SLOWIDE, HOST_ADV_STOPONPANIC, HOST_ADV_FLOPPY, HOST_ADV_ROWS
+};
+struct bebox_hardware_settings;
+/* On each page, Apply and Cancel follow the editable rows in the focus order. */
+unsigned host_hardware_rows(host_hardware_page page);
+unsigned host_hardware_height(host_hardware_page page);
+int host_hardware_tab_hit(int x, int y, host_settings_mode mode);
+int host_hardware_row_enabled(host_hardware_page page, unsigned row, int hobbit);
+int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, int hobbit,
+                              int x, int y, int *choice);
+int host_hardware_field_has_browser(host_hardware_page page, unsigned row);
+size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const char *value,
+                                  host_path_edit edit, int x);
+void host_hardware_draw(host_ui_canvas canvas, const struct bebox_hardware_settings *settings,
+                        const bebox_live_settings *runtime, host_settings_mode mode,
+                        host_hardware_page page, unsigned selected, host_path_edit edit, const char *error);
+
+enum { HOST_CD_WIDTH = 480, HOST_CD_HEIGHT = 221, HOST_OFFER_WIDTH = 480, HOST_OFFER_HEIGHT = 164 };
+enum {
+    HOST_CD_DRIVE, HOST_CD_PATH, HOST_CD_BROWSE, HOST_CD_EJECT, HOST_CD_CANCEL, HOST_CD_MOUNT, HOST_CD_ROWS
+};
+int host_cd_hit(int x, int y, unsigned count, unsigned *drive);
+void host_cd_draw(host_ui_canvas canvas, const plat_cd_slot *slots,
+                  unsigned count, unsigned drive, unsigned selected, const char *path,
+                  host_path_edit edit, const char *error, int floppy);
+void host_offer_draw(host_ui_canvas canvas, const char *message,
+                     const char *const *choices, unsigned count, unsigned selected, unsigned primary);
+int host_offer_hit(int x, int y, unsigned count);
+
+enum { HOST_FILE_WIDTH = 600, HOST_FILE_HEIGHT = 400, HOST_FILE_VISIBLE = 10 };
+enum {
+    HOST_FILE_PARENT, HOST_FILE_HOME, HOST_FILE_LIST, HOST_FILE_CANCEL, HOST_FILE_OPEN, HOST_FILE_FOCUS_COUNT,
+    HOST_FILE_SCROLL_UP, HOST_FILE_SCROLL_DOWN
+};
+typedef struct {
+    char *name;
+    int directory;
+} host_file_entry;
+int host_file_hit(int x, int y, unsigned *row);
+void host_file_draw(host_ui_canvas canvas, const char *directory,
+                    const host_file_entry *entries, size_t count, size_t offset, size_t selected,
+                    int focus, const char *error, int choose_folder);
+
+#endif

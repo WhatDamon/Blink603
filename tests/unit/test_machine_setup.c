@@ -1,0 +1,273 @@
+#include "config/bebox_cfg.h"
+#include "config/machine_setup.h"
+#include "config/instances.h"
+#include "disk/bfs.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+enum { BLOCK_SIZE = 2048, BLOCKS = 16 };
+
+static void write_be(uint8_t *dest, uint64_t value, unsigned bytes)
+{
+    while (bytes) {
+        dest[--bytes] = (uint8_t)value;
+        value >>= 8;
+    }
+}
+
+static void directory(uint8_t *image, unsigned block, const char *key, unsigned child)
+{
+    uint8_t *inode = image + block * BLOCK_SIZE;
+    write_be(inode, BFS_INODE_MAGIC, 4);
+    write_be(inode + 0x14, 0040755, 4);
+    write_be(inode + 0x4c, block + 1, 2);
+    write_be(inode + 0x4e, 1, 2);
+    write_be(inode + 0xd0, BLOCK_SIZE, 8);
+
+    uint8_t *tree = inode + BLOCK_SIZE;
+    write_be(tree, BFS_BTREE_MAGIC, 4);
+    write_be(tree + 4, 1024, 4);
+    write_be(tree + 8, 1, 4);
+    write_be(tree + 16, 1024, 8);
+    write_be(tree + 24, UINT64_MAX, 8);
+    write_be(tree + 32, BLOCK_SIZE, 8);
+    uint8_t *leaf = tree + 1024;
+    memset(leaf, 0xff, 24);
+    const size_t length = strlen(key);
+    const size_t offsets = (28 + length + 7) & ~(size_t)7;
+    write_be(leaf + 24, 1, 2);
+    write_be(leaf + 26, length, 2);
+    memcpy(leaf + 28, key, length);
+    write_be(leaf + offsets, length, 2);
+    write_be(leaf + offsets + 2, child, 8);
+}
+
+/* Supply just enough BFS metadata for the setup wizard's boot-volume check. */
+static int create_boot_image(const char *path)
+{
+    uint8_t image[BLOCKS * BLOCK_SIZE] = {0};
+    memcpy(image, "Setup test", sizeof "Setup test");
+    write_be(image + 0x20, BFS_SUPER_MAGIC_BE, 4);
+    write_be(image + 0x24, BFS_BYTE_ORDER_BE, 4);
+    write_be(image + 0x28, BLOCK_SIZE, 4);
+    write_be(image + 0x2c, 11, 4);
+    write_be(image + 0x30, BLOCKS, 8);
+    write_be(image + 0x40, BLOCK_SIZE, 4);
+    write_be(image + 0x44, BFS_MAGIC2, 4);
+    write_be(image + 0x4c, 4, 4);
+    write_be(image + 0x70, BFS_MAGIC3, 4);
+    write_be(image + 0x78, 1, 2);
+    write_be(image + 0x7a, 1, 2);
+    directory(image, 1, "beos", 3);
+    directory(image, 3, "system", 5);
+    directory(image, 5, "kernel_joe", 7);
+    uint8_t *kernel = image + 7 * BLOCK_SIZE;
+    write_be(kernel, BFS_INODE_MAGIC, 4);
+    write_be(kernel + 0x14, 0100644, 4);
+    write_be(kernel + 0x4c, 8, 2);
+    write_be(kernel + 0x4e, 1, 2);
+    write_be(kernel + 0xd0, 4, 8);
+    memcpy(image + 8 * BLOCK_SIZE, "Joy!", 4);
+
+    FILE *file = fopen(path, "wb");
+    if (!file) return -1;
+    const int written = fwrite(image, 1, sizeof image, file) == sizeof image;
+    const int closed = fclose(file) == 0;
+    return written && closed ? 0 : -1;
+}
+
+int main(void)
+{
+    char directory[] = "/tmp/bebox-setup.XXXXXX";
+    CHECK(mkdtemp(directory) && chdir(directory) == 0);
+    CHECK(bebox_cfg_create_default("bebox.cfg") == 0);
+    CHECK(create_boot_image("installer.iso") == 0);
+    CHECK(create_boot_image("existing.img") == 0);
+    bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 64, .cpu_603e = 1, .nosound = 1,
+                                 .display = BEBOX_DISPLAY_BBVIDEO, .voodoo_tmu_count = 1};
+    char error[128];
+    strcpy(setup.image, "missing.iso");
+    CHECK(bebox_setup_apply("bebox.cfg", &setup, error, sizeof error) != 0);
+    CHECK(access("beos.img", F_OK) != 0);
+    strcpy(setup.image, "installer.iso");
+    CHECK(bebox_setup_apply("missing.cfg", &setup, error, sizeof error) != 0);
+    CHECK(access("beos.img", F_OK) != 0);
+    const int applied = bebox_setup_apply("bebox.cfg", &setup, error, sizeof error);
+    if (applied != 0) fprintf(stderr, "%s\n", error);
+    CHECK(applied == 0);
+    struct stat disk;
+    CHECK(stat("beos.img", &disk) == 0 && disk.st_size == 512 * 1024 * 1024);
+    CHECK(disk.st_blocks < 2048);
+    CHECK(bebox_setup_apply("bebox.cfg", &setup, error, sizeof error) != 0);
+    bebox_cfg cfg;
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "bebox.cfg") == 0);
+    CHECK(!strcmp(cfg.scsi[0], "beos.img") && !strcmp(cfg.scsi[3], "installer.iso"));
+    CHECK(cfg.ram_mb == 64 && cfg.cpu_603e && cfg.bbvideo && cfg.voodoo && cfg.nosound);
+    CHECK(!cfg.s3 && cfg.voodoo1tmu && !*cfg.rom);
+
+    static const char previous[] = "# Keep this comment\r\nSCsi3 = old.iso\r\n"
+                                   "scsi0 = beos.img\r\nram = 128\r\nfast = yes";
+    FILE *settings = fopen("recovery.cfg", "wb");
+    CHECK(settings && fputs(previous, settings) >= 0 && fclose(settings) == 0);
+    CHECK(bebox_setup_replace_install_cd("recovery.cfg", "missing.iso", error, sizeof error) != 0);
+    CHECK(bebox_setup_replace_install_cd("recovery.cfg", "beos.img", error, sizeof error) != 0);
+    char contents[256] = {0};
+    settings = fopen("recovery.cfg", "rb");
+    CHECK(settings && fread(contents, 1, sizeof contents, settings) == strlen(previous));
+    CHECK(fclose(settings) == 0 && strcmp(contents, previous) == 0);
+    CHECK(bebox_setup_replace_install_cd("missing.cfg", "installer.iso", error, sizeof error) != 0);
+    CHECK(bebox_setup_replace_install_cd("recovery.cfg", "installer.iso", error, sizeof error) == 0);
+    settings = fopen("recovery.cfg", "rb");
+    CHECK(settings && fread(contents, 1, sizeof contents, settings) < sizeof contents);
+    CHECK(fclose(settings) == 0 && !strncmp(contents, previous, strlen(previous)));
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "recovery.cfg") == 0);
+    CHECK(!strcmp(cfg.scsi[3], "installer.iso") && !strcmp(cfg.scsi[0], "beos.img"));
+    CHECK(cfg.ram_mb == 128 && cfg.fast);
+    const bebox_live_settings live = {.fast = 0, .sound = 0, .volume = 30};
+    CHECK(bebox_setup_save_live_settings("recovery.cfg", &live) == 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "recovery.cfg") == 0);
+    CHECK(!cfg.fast && cfg.nosound && cfg.volume == 30 && cfg.ram_mb == 128);
+    CHECK(!strcmp(cfg.scsi[3], "installer.iso"));
+    bebox_hardware_settings hardware = {.ram_mb = 48, .s3 = 1, .voodoo_tmu_count = 1, .net = 1,
+        .cdoffset = 24, .sharefree = 96, .slowide = 1, .stoponpanic = 1};
+    strcpy(hardware.hd[1], "disk image.img");
+    strcpy(hardware.scsi[0], "beos.img");
+    strcpy(hardware.tap, "127.0.0.1:50777");
+    strcpy(hardware.cdide, "other CD.cue");
+    strcpy(hardware.share, "Shared files");
+    strcpy(hardware.netforward, "tcp:2323:23");
+    strcpy(hardware.joystick, "0,1,-,-");
+    strcpy(hardware.serial_port[0], "file:serial1.log");
+    strcpy(hardware.serial_port[1], "pty");
+    strcpy(hardware.serial_port[2], "tcp-listen:127.0.0.1:2323");
+    strcpy(hardware.serial_port[3], "off");
+    CHECK(bebox_setup_save_hardware_settings("recovery.cfg", &hardware) == 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "recovery.cfg") == 0);
+    CHECK(cfg.ram_mb == 48 && !cfg.cpu_603e && !cfg.bbvideo && cfg.s3 && cfg.voodoo && cfg.voodoo1tmu);
+    CHECK(!strcmp(cfg.scsi[0], "beos.img") && !cfg.scsi[3][0] && !strcmp(cfg.hd[1], "disk image.img"));
+    CHECK(cfg.net && !strcmp(cfg.tap, "127.0.0.1:50777") && cfg.nosound && cfg.volume == 30);
+    CHECK(!strcmp(cfg.cdide, "other CD.cue") && cfg.cdoffset == 24);
+    CHECK(!strcmp(cfg.share, "Shared files") && cfg.sharefree == 96);
+    CHECK(cfg.slowide && cfg.stoponpanic);
+    CHECK(!strcmp(cfg.netforward, hardware.netforward) && !strcmp(cfg.joystick, hardware.joystick));
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(!strcmp(cfg.serial_port[i], hardware.serial_port[i]));
+    bebox_hardware_settings loaded;
+    bebox_live_settings runtime;
+    CHECK(bebox_setup_load_settings("recovery.cfg", &loaded, &runtime) == 0);
+    CHECK(loaded.s3 && !loaded.bbvideo);
+    CHECK(!strcmp(loaded.netforward, hardware.netforward) && !strcmp(loaded.joystick, hardware.joystick));
+    CHECK(!strcmp(loaded.serial_port[3], "off"));
+    strcpy(hardware.scsi[0], "beos.img\nram = 16");
+    CHECK(bebox_setup_save_hardware_settings("recovery.cfg", &hardware) != 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "recovery.cfg") == 0 && cfg.ram_mb == 48);
+    struct stat after;
+    CHECK(stat("beos.img", &after) == 0 && after.st_ino == disk.st_ino &&
+          after.st_size == disk.st_size && after.st_blocks == disk.st_blocks);
+    CHECK(unlink("recovery.cfg") == 0);
+
+    CHECK(bebox_cfg_create_default("existing.cfg") == 0);
+    strcpy(setup.image, "existing.img");
+    CHECK(bebox_setup_apply("existing.cfg", &setup, error, sizeof error) == 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "existing.cfg") == 0);
+    CHECK(!strcmp(cfg.scsi[0], "existing.img") && !cfg.scsi[3][0]);
+    CHECK(mkdir("instances", 0700) == 0);
+    char id[BEBOX_INSTANCE_ID_SIZE], instance[PATH_MAX];
+    strcpy(setup.image, "installer.iso");
+    setup.display = BEBOX_DISPLAY_S3;
+    setup.voodoo_tmu_count = 2;
+    strcpy(setup.firmware, "Test Firmware");
+    CHECK(mkdir(setup.firmware, 0700) == 0);
+    error[0] = 0;
+    CHECK(bebox_instance_create("instances", "Installer", &setup, id, error, sizeof error) != 0);
+    CHECK(strstr(error, "bootnub.rom") != NULL);
+    FILE *nub = fopen("Test Firmware/bootnub.rom", "wb");
+    FILE *main_rom = fopen("Test Firmware/bootmain.rom", "wb");
+    CHECK(nub && ftruncate(fileno(nub), 0x4000) == 0 && fclose(nub) == 0);
+    CHECK(main_rom && fputs("test", main_rom) >= 0 && fclose(main_rom) == 0);
+    error[0] = 0;
+    CHECK(bebox_instance_create("instances", "Installer", &setup, id, error, sizeof error) == 0);
+    CHECK(bebox_instance_path(instance, sizeof instance, "instances", id) == 0);
+    char config[PATH_MAX + 16], managed_disk[PATH_MAX + 16], name_file[PATH_MAX + 16];
+    snprintf(config, sizeof config, "%s/bebox.cfg", instance);
+    snprintf(managed_disk, sizeof managed_disk, "%s/beos.img", instance);
+    snprintf(name_file, sizeof name_file, "%s/name", instance);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, config) == 0 && !strcmp(cfg.scsi[0], "beos.img") &&
+          cfg.scsi[3][0] == '/' && strstr(cfg.scsi[3], "/installer.iso"));
+    char firmware_path[PATH_MAX];
+    CHECK(realpath(setup.firmware, firmware_path) && strcmp(cfg.rom, firmware_path) == 0);
+    CHECK(cfg.s3 && !cfg.bbvideo && cfg.voodoo && !cfg.voodoo1tmu);
+    CHECK(stat(managed_disk, &after) == 0 && after.st_size == 512 * 1024 * 1024 &&
+          after.st_blocks < 2048 && after.st_ino != disk.st_ino);
+
+    /* DR6 uses a version-2 Be volume with 512-byte allocation blocks. */
+    unsigned char dr6_header[4096] = {0};
+    write_be(dr6_header, 0x00020000, 4);
+    write_be(dr6_header + 0x10, 4, 4);
+    write_be(dr6_header + 0x14, sizeof dr6_header / 512, 4);
+    write_be(dr6_header + 0x18, 512, 4);
+    memcpy(dr6_header + 0x2c, "BeOS 1.1d6", sizeof "BeOS 1.1d6");
+    FILE *dr6 = fopen("dr6.iso", "wb");
+    CHECK(dr6 != NULL);
+    CHECK(fwrite(dr6_header, 1, sizeof dr6_header, dr6) == sizeof dr6_header);
+    CHECK(fclose(dr6) == 0);
+
+    char dr6_id[BEBOX_INSTANCE_ID_SIZE], dr6_path[PATH_MAX];
+    strcpy(setup.image, "dr6.iso");
+    setup.display = BEBOX_DISPLAY_CIRRUS;
+    CHECK(bebox_instance_create("instances", "DR6 without firmware", &setup,
+                                dr6_id, error, sizeof error) != 0);
+    CHECK(strstr(error, "Choose S3 Vision864") != NULL);
+    setup.display = BEBOX_DISPLAY_S3;
+    setup.firmware[0] = '\0';
+    CHECK(bebox_instance_create("instances", "DR6 without firmware", &setup,
+                                dr6_id, error, sizeof error) != 0);
+    CHECK(strstr(error, "Choose the BeBox firmware folder") != NULL);
+    strcpy(setup.firmware, "Test Firmware");
+    const int dr6_created = bebox_instance_create("instances", "DR6", &setup,
+                                                  dr6_id, error, sizeof error);
+    if (dr6_created != 0) fprintf(stderr, "%s\n", error);
+    CHECK(dr6_created == 0);
+    CHECK(bebox_instance_path(dr6_path, sizeof dr6_path, "instances", dr6_id) == 0);
+    char dr6_config[PATH_MAX + 16], dr6_disk[PATH_MAX + 16];
+    snprintf(dr6_config, sizeof dr6_config, "%s/bebox.cfg", dr6_path);
+    snprintf(dr6_disk, sizeof dr6_disk, "%s/beos.img", dr6_path);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, dr6_config) == 0 && cfg.s3 &&
+          strcmp(cfg.rom, firmware_path) == 0 && strcmp(cfg.scsi[0], "beos.img") == 0 &&
+          cfg.scsi[3][0] == '/' && strstr(cfg.scsi[3], "/dr6.iso"));
+    CHECK(stat(dr6_disk, &after) == 0 && after.st_size == 512 * 1024 * 1024 &&
+          after.st_blocks < 2048);
+    char dr6_name[PATH_MAX + 16];
+    snprintf(dr6_name, sizeof dr6_name, "%s/name", dr6_path);
+    CHECK(unlink(dr6_config) == 0 && unlink(dr6_disk) == 0 && unlink(dr6_name) == 0 &&
+          rmdir(dr6_path) == 0 && unlink("dr6.iso") == 0);
+
+    strcpy(setup.image, "installer.iso");
+    setup.hobbit = 1;
+    setup.ram_mb = 20;
+    error[0] = 0;
+    CHECK(bebox_instance_create("instances", "Hobbit ISO", &setup, id, error, sizeof error) != 0);
+    CHECK(strstr(error, "raw Hobbit disk image") != NULL);
+
+    CHECK(unlink(config) == 0 && unlink(managed_disk) == 0 && unlink(name_file) == 0 &&
+          rmdir(instance) == 0 && rmdir("instances") == 0);
+    CHECK(unlink("Test Firmware/bootnub.rom") == 0 && unlink("Test Firmware/bootmain.rom") == 0 &&
+          rmdir(setup.firmware) == 0);
+    CHECK(unlink("beos.img") == 0 && unlink("installer.iso") == 0 && unlink("bebox.cfg") == 0);
+    CHECK(unlink("existing.cfg") == 0 && unlink("existing.img") == 0 && chdir("/") == 0 && rmdir(directory) == 0);
+    return 0;
+}

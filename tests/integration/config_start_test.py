@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Exercise configuration lookup and startup through the executable entry point."""
+
+import argparse
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from _integration import entrypoint, log_tail, require, run_guest
+
+
+def run_checks(binary, work):
+    def run(*args, log="run.log", cwd=work, expect_failure=False):
+        run_guest(binary, cwd, args, log=log, env=dict(os.environ, SDL_VIDEODRIVER="dummy"),
+                  expect_failure=expect_failure)
+        return (cwd / log).read_text(errors="replace")
+
+    def check(output, *patterns, absent=None):
+        for pattern in patterns:
+            require(re.search(pattern, output, re.MULTILINE) is not None,
+                    f"missing log pattern {pattern!r}\n{output[-4096:]}")
+        if absent:
+            require(re.search(absent, output, re.MULTILINE) is None,
+                    f"unexpected log pattern {absent!r}\n{output[-4096:]}")
+
+    config = work / "bebox.cfg"
+    check(run("-local", log="first.log"), r"^bebox\.cfg did not exist:")
+    require(config.is_file() and config.stat().st_size > 0,
+            f"startup did not create bebox.cfg\n{log_tail(work / 'first.log')}")
+    require(all(not line or line.startswith("#") for line in config.read_text().splitlines()),
+            "generated bebox.cfg contains active settings")
+
+    # nop followed by an illegal opcode, so interactive startup terminates.
+    (work / "probe.rom").write_bytes(bytes(256) + bytes.fromhex("60000000 04000000"))
+    settings = "romdump = probe.rom\nram = 64\nnosound = yes\nlog = configured.log\n"
+    config.write_text(settings)
+    configured_log = work / "configured.log"
+    ran_one = r"^bebox: ran 1 instructions\b"
+    check(run("-local", log="configured.stdout"), r"^settings from bebox\.cfg$")
+    check(configured_log.read_text(), r"^bebox: welcome prompt unavailable$",
+          r"^bebox: ram 64 MB", r"^pci: 0: mpc105 ", ran_one)
+    require(config.read_bytes() == settings.encode(), "startup changed bebox.cfg")
+
+    recovery = work / "recovery"
+    recovery.mkdir()
+    recovery_settings = b"# Preserve this configuration\nscsi0 = target.img\nscsi3 = missing.cue\n"
+    (recovery / "bebox.cfg").write_bytes(recovery_settings)
+    (recovery / "target.img").write_bytes(bytes(512))
+    for mode in ("-local", "-headless", "-noui"):
+        check(run(mode, cwd=recovery, expect_failure=True), r"^hle: cannot boot$")
+    require((recovery / "bebox.cfg").read_bytes() == recovery_settings
+            and (recovery / "target.img").read_bytes() == bytes(512),
+            "failed recovery changed its configuration or disk image")
+
+    run("-nosplash", "-log", "cli-nosplash.log")
+    check((work / "cli-nosplash.log").read_text(), ran_one, absent="welcome prompt")
+    config.write_text(settings + "nosplash = yes\n")
+    run("-local")
+    check(configured_log.read_text(), ran_one, absent="welcome prompt")
+    config.write_text(settings)
+    run("-noui", "-log", "noui.log")
+    check((work / "noui.log").read_text(), absent="welcome prompt")
+    run("-headless", "-seconds", "0", "-ram", "32", "-log", "override.log")
+    check((work / "override.log").read_text(), r"^bebox: ram 32 MB")
+
+    (work / "retired.cfg").write_text("lang = fr\n")
+    check(run("-config", "retired.cfg", "-seconds", "0", expect_failure=True),
+          r"(?i)unknown option.*lang")
+    check(run("-noconfig", "-lang", "fr", expect_failure=True), r"(?i)unknown option.*-lang")
+    check(run("-config", "explicit-missing.cfg", "-seconds", "0", expect_failure=True),
+          r"cannot open the settings file explicit-missing\.cfg")
+    require(not (work / "explicit-missing.cfg").exists(), "startup created an explicit missing config")
+    isolated = work / "isolated"
+    isolated.mkdir()
+    run("-noconfig", "-headless", "-nosound", "-romdump", "../probe.rom", "-seconds", "0", cwd=isolated)
+    require(not (isolated / "bebox.cfg").exists(), "-noconfig created bebox.cfg")
+
+    (work / "overrides.cfg").write_text(
+        "romdump = probe.rom\n603e = yes\nheadless = yes\nnosound = yes\nbbvideo = yes\n"
+        "voodoo = yes\nvoodoo1tmu = yes\nnet = yes\nfast = yes\n"
+    )
+    overrides = ("-config", "overrides.cfg", "-seconds", "0")
+    disabled = "bbvideo enabled|ne2000 enabled"
+    check(run(*overrides, "-no603e", "-nobbvideo", "-novoodoo", "-nonet", "-nofast"),
+          "Dual603-66", "1 TMU configuration", absent=disabled)
+    check(run(*overrides, "-novoodoo1tmu", "-nonet", "-nobbvideo"),
+          "2 TMU configuration", absent=disabled)
+    check(run(*overrides, "-novoodoo", "-novoodoo1tmu", "-nonet", "-nobbvideo", "-bbvideo"),
+          "bbvideo enabled", absent="Voodoo PCI function enabled|ne2000 enabled")
+    check(run(*overrides, "-nofrobnicate", expect_failure=True), "unknown option -nofrobnicate")
+
+    (work / "idle.rom").write_bytes(bytes(256) + bytes.fromhex("48000000"))
+    (work / "timed.cfg").write_text(
+        "romdump = idle.rom\nheadless = yes\nnosound = yes\nseconds = 0.02\n"
+    )
+    timed = ("-config", "timed.cfg")
+    check(run(*timed), r"1333333 instructions in 0\.02 emulated s")
+    check(run(*timed, "-seconds", "0.03"), r"1999999 instructions in 0\.03 emulated s")
+    check(run(*timed, "-seconds", "nan", expect_failure=True), "invalid duration for -seconds")
+
+    # Emit PANIC across two UARTs, then a newline and a self branch.
+    (work / "panic.rom").write_bytes(bytes(256) + bytes.fromhex(
+        "3c608000 38800050 988303f8 38800041 98830388 3880004e 988303f8 "
+        "38800049 98830388 38800043 988303f8 3880000a 98830388 48000000"
+    ))
+    check(run("-noconfig", "-headless", "-nosound", "-romdump", "panic.rom", "-seconds", "1",
+              "-stoponpanic"),
+          "^kernel panic seen on the serial port: PANIC$", absent=r"1\.00 emulated s")
+    (work / "panic.cfg").write_text(
+        "romdump = panic.rom\nheadless = yes\nnosound = yes\nstoponpanic = yes\n"
+    )
+    check(run("-config", "panic.cfg", "-seconds", "1", "-nostoponpanic"), r"1\.00 emulated s")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="blink-config-") as temp:
+        run_checks(args.executable.resolve(), Path(temp))
+
+
+if __name__ == "__main__":
+    entrypoint(main)

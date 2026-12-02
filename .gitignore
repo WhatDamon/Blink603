@@ -1,0 +1,21 @@
+# Local builds and configuration
+/build/
+/build-*/
+/CMakeUserPresets.json
+/compile_commands.json
+/.cache/
+
+# Local media, private scripts, and runtime data
+/.local/
+/bebox.cfg
+/bebox.sav
+/bebox_nvram.bin
+/hobbit_nvram.bin
+/*.img
+/*.log
+/*.ppm
+
+# Editor and interpreter artifacts
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,9 @@
+# Fallback include path for editors before a CMake build is configured.
+CompileFlags:
+  CompilationDatabase: build
+  Add:
+    - -Isrc
+    - -std=gnu11
+    - -Wall
+    - -Wextra
+  Compiler: clang

@@ -1,0 +1,2970 @@
+#include "plat.h"
+#include "host_ui.h"
+#include "platform/net_nat.h"
+#include "platform/serial_backend.h"
+#include "platform/input_joystick.h"
+#include "config/instances.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <math.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+/* UDP and Linux TAP networking. */
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+
+#if defined(__linux__)
+#include <linux/if_tun.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#endif
+
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#include <libproc.h>
+#endif
+
+#if defined(BEBOX_HAVE_SDL2)
+#include <SDL2/SDL.h>
+#if defined(__APPLE__)
+void *plat_settings_drag_begin(SDL_Window *window);
+void plat_settings_drag_end(void *handle);
+void plat_apply_dark_appearance_macos(void);
+void plat_dialog_prepare_macos(SDL_Window *window, SDL_Window *owner);
+void plat_install_about_menu_macos(void);
+#endif
+#endif
+
+#if defined(BEBOX_HAVE_SDL2)
+#if defined(__APPLE__)
+static Uint32 about_event_type;
+
+void plat_request_about_macos(void)
+{
+    if (about_event_type && about_event_type != (Uint32)-1) {
+        SDL_Event event = {.type = about_event_type};
+        SDL_PushEvent(&event);
+    }
+}
+#endif
+
+static int ui_about_requested(const SDL_Event *event)
+{
+#if defined(__APPLE__)
+    return about_event_type && event->type == about_event_type;
+#else
+    return 0;
+#endif
+}
+
+static SDL_Surface *ui_load_app_icon(void)
+{
+    static const unsigned char icon[] = {
+#include "blink603_window_icon.inc"
+    };
+    SDL_RWops *source = SDL_RWFromConstMem(icon, sizeof icon);
+    return source ? SDL_LoadBMP_RW(source, 1) : NULL;
+}
+
+static SDL_Window *ui_create_window(const char *title, int x, int y, int width, int height, Uint32 flags)
+{
+#if defined(__APPLE__)
+    const char *driver = SDL_GetCurrentVideoDriver();
+    const int cocoa = driver && !strcmp(driver, "cocoa");
+    if (cocoa) plat_apply_dark_appearance_macos();
+#endif
+    SDL_Window *window = SDL_CreateWindow(title, x, y, width, height, flags);
+    if (!window) return NULL;
+#if defined(__APPLE__)
+    if (cocoa) {
+        if (!about_event_type) about_event_type = SDL_RegisterEvents(1);
+        if (about_event_type != (Uint32)-1) plat_install_about_menu_macos();
+    }
+#else
+    SDL_Surface *surface = ui_load_app_icon();
+    if (surface) {
+        SDL_SetWindowIcon(window, surface);
+        SDL_FreeSurface(surface);
+    }
+#endif
+    return window;
+}
+
+struct ui_raster {
+    SDL_Texture *texture;
+    uint32_t *pixels;
+    unsigned width, height, scale;
+};
+
+static void ui_raster_free(struct ui_raster *raster)
+{
+    if (raster->texture) SDL_DestroyTexture(raster->texture);
+    free(raster->pixels);
+    *raster = (struct ui_raster){0};
+}
+
+static unsigned ui_output_scale(SDL_Renderer *renderer, unsigned width, unsigned height)
+{
+    int output_width, output_height;
+    if (SDL_GetRendererOutputSize(renderer, &output_width, &output_height) != 0)
+        return 1;
+    return output_width > (int)width && output_height > (int)height ? 2u : 1u;
+}
+
+static host_ui_canvas ui_raster_begin(struct ui_raster *raster, SDL_Renderer *renderer,
+                                     unsigned width, unsigned height, unsigned scale)
+{
+    if (!width || !height || (scale != 1 && scale != 2) ||
+        width > INT_MAX / (sizeof(uint32_t) * scale) || height > (unsigned)INT_MAX / scale ||
+        (size_t)height * scale > SIZE_MAX / ((size_t)width * scale * sizeof(uint32_t)))
+        return (host_ui_canvas){0};
+    if (!raster->texture || raster->width != width || raster->height != height || raster->scale != scale) {
+        ui_raster_free(raster);
+        raster->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                            (int)(width * scale), (int)(height * scale));
+        if (raster->texture) raster->pixels = malloc((size_t)width * height * scale * scale * sizeof(uint32_t));
+        if (!raster->pixels) {
+            ui_raster_free(raster);
+            return (host_ui_canvas){0};
+        }
+        raster->width = width;
+        raster->height = height;
+        raster->scale = scale;
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        SDL_SetTextureScaleMode(raster->texture, SDL_ScaleModeLinear);
+#endif
+    }
+    return (host_ui_canvas){raster->pixels, width * scale, scale};
+}
+
+static int ui_raster_upload(const struct ui_raster *raster)
+{
+    return SDL_UpdateTexture(raster->texture, NULL, raster->pixels,
+                             (int)(raster->width * raster->scale * sizeof(uint32_t)));
+}
+
+struct ui_dialog {
+    struct ui_raster raster;
+    SDL_Renderer *renderer;
+    unsigned width, height;
+    SDL_Window *window, *owner;
+    struct ui_dialog *previous;
+    SDL_Event pending_close;
+};
+
+static struct ui_dialog ui_dialog_open(SDL_Window *window, unsigned width, unsigned height)
+{
+    SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    if (renderer && SDL_RenderSetLogicalSize(renderer, (int)width, (int)height) != 0) {
+        SDL_DestroyRenderer(renderer);
+        renderer = NULL;
+    }
+    return (struct ui_dialog){.renderer = renderer, .width = width, .height = height};
+}
+
+static host_ui_canvas ui_dialog_begin(struct ui_dialog *dialog)
+{
+    return ui_raster_begin(&dialog->raster, dialog->renderer, dialog->width, dialog->height,
+                           ui_output_scale(dialog->renderer, dialog->width, dialog->height));
+}
+
+static int ui_dialog_present_cached(const struct ui_dialog *dialog)
+{
+    if (SDL_RenderCopy(dialog->renderer, dialog->raster.texture, NULL, NULL) != 0)
+        return -1;
+    SDL_RenderPresent(dialog->renderer);
+    return 0;
+}
+
+static int ui_dialog_present(const struct ui_dialog *dialog)
+{
+    if (ui_raster_upload(&dialog->raster) != 0) return -1;
+    return ui_dialog_present_cached(dialog);
+}
+
+static void ui_dialog_close(struct ui_dialog *dialog)
+{
+    ui_raster_free(&dialog->raster);
+    if (dialog->renderer) SDL_DestroyRenderer(dialog->renderer);
+}
+
+enum { UI_DIALOG_IDLE, UI_DIALOG_EVENT, UI_DIALOG_DISMISSED, UI_DIALOG_ABORTED };
+static struct ui_dialog *active_dialog;
+static SDL_Window *about_window;
+static const char dialog_cache_key[] = "blink603.dialog-cache";
+static void repaint_dialog_owner(SDL_Window *window);
+static int ui_run_about(SDL_Window *owner, int (*interrupted)(void));
+
+static void ui_modal_focus(SDL_Window *window)
+{
+    SDL_RaiseWindow(window);
+    if (SDL_GetKeyboardFocus() != window) SDL_SetWindowInputFocus(window);
+}
+
+static int ui_modal_open(struct ui_dialog *dialog, SDL_Window *owner, const char *title,
+                         unsigned width, unsigned height)
+{
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!driver || !strcmp(driver, "dummy") || !strcmp(driver, "offscreen")) return 0;
+    const int display = owner ? SDL_GetWindowDisplayIndex(owner) : 0;
+    const int center = SDL_WINDOWPOS_CENTERED_DISPLAY(display < 0 ? 0 : display);
+    SDL_Window *window = ui_create_window(title, center, center, width, height,
+                                         SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI);
+    if (!window) return 0;
+    *dialog = ui_dialog_open(window, width, height);
+    if (!dialog->renderer) {
+        SDL_DestroyWindow(window);
+        return 0;
+    }
+    dialog->window = window;
+    dialog->owner = owner;
+    dialog->previous = active_dialog;
+    active_dialog = dialog;
+    SDL_SetWindowData(window, dialog_cache_key, dialog);
+#if defined(__APPLE__)
+    plat_dialog_prepare_macos(window, owner);
+#endif
+    /* The innermost event loop owns input while these windows remain independently movable. */
+    SDL_ShowWindow(window);
+    ui_modal_focus(window);
+    return 1;
+}
+
+static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*interrupted)(void))
+{
+    const Uint32 id = SDL_GetWindowID(dialog->window);
+    if (dialog->pending_close.type)
+        return dialog->pending_close.type == SDL_WINDOWEVENT &&
+               dialog->pending_close.window.windowID == id ? UI_DIALOG_DISMISSED : UI_DIALOG_ABORTED;
+    if (!SDL_WaitEventTimeout(event, 100)) return UI_DIALOG_IDLE;
+    if (ui_about_requested(event)) {
+        ui_run_about(dialog->window, interrupted);
+        return UI_DIALOG_IDLE;
+    }
+    if (event->type == SDL_QUIT) {
+        dialog->pending_close = *event;
+        return UI_DIALOG_ABORTED;
+    }
+    if (event->type == SDL_WINDOWEVENT) {
+        if (event->window.windowID == id) {
+            if (event->window.event == SDL_WINDOWEVENT_CLOSE) return UI_DIALOG_DISMISSED;
+        } else {
+            for (struct ui_dialog *child = dialog; child && child->owner; child = child->previous) {
+                if (event->window.windowID != SDL_GetWindowID(child->owner)) continue;
+                if (event->window.event == SDL_WINDOWEVENT_CLOSE) {
+                    dialog->pending_close = *event;
+                    return UI_DIALOG_ABORTED;
+                }
+                if (event->window.event == SDL_WINDOWEVENT_EXPOSED ||
+                    event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                    event->window.event == SDL_WINDOWEVENT_RESTORED)
+                    repaint_dialog_owner(child->owner);
+                break;
+            }
+            return UI_DIALOG_IDLE;
+        }
+    }
+    if ((event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP) &&
+        event->button.windowID != id) {
+        if (event->type == SDL_MOUSEBUTTONDOWN) ui_modal_focus(dialog->window);
+        return UI_DIALOG_IDLE;
+    }
+    return UI_DIALOG_EVENT;
+}
+
+static int ui_modal_close(struct ui_dialog *dialog, int result)
+{
+    active_dialog = dialog->previous;
+    SDL_SetWindowData(dialog->window, dialog_cache_key, NULL);
+    ui_dialog_close(dialog);
+    SDL_DestroyWindow(dialog->window);
+    if (result == -2 && dialog->pending_close.type && dialog->previous) {
+        dialog->previous->pending_close = dialog->pending_close;
+        return 0;
+    }
+    if (dialog->owner && result != -2 &&
+        !(SDL_GetWindowFlags(dialog->owner) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)))
+        ui_modal_focus(dialog->owner);
+    return result;
+}
+
+static SDL_Texture *ui_about_icon(SDL_Renderer *renderer)
+{
+    SDL_Surface *surface = ui_load_app_icon();
+    if (!surface) return NULL;
+    SDL_Texture *icon = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_FreeSurface(surface);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    if (icon) SDL_SetTextureScaleMode(icon, SDL_ScaleModeLinear);
+#endif
+    return icon;
+}
+
+static int ui_run_about(SDL_Window *owner, int (*interrupted)(void))
+{
+    if (about_window) {
+        ui_modal_focus(about_window);
+        return 0;
+    }
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, owner, "About Blink603", HOST_ABOUT_WIDTH, HOST_ABOUT_HEIGHT)) return -1;
+    about_window = dialog.window;
+    SDL_Texture *icon = ui_about_icon(dialog.renderer);
+    const SDL_Rect logo = {HOST_ABOUT_ICON_X, HOST_ABOUT_ICON_Y, HOST_ABOUT_ICON_SIZE, HOST_ABOUT_ICON_SIZE};
+    SDL_version version;
+    SDL_GetVersion(&version);
+    char sdl[24];
+    snprintf(sdl, sizeof sdl, "%u.%u.%u", version.major, version.minor, version.patch);
+#if defined(__APPLE__)
+    const char *host = "macOS";
+#else
+    const char *host = SDL_GetPlatform();
+#endif
+    int result = -1, redraw = 1, pressed = 0;
+    for (;;) {
+        if (interrupted && interrupted()) { result = -2; break; }
+        if (redraw) {
+            host_ui_canvas canvas = ui_dialog_begin(&dialog);
+            if (!canvas.pixels) break;
+            host_about_draw(canvas, "Build " BLINK603_BUILD_NUMBER, host, sdl);
+            if (ui_raster_upload(&dialog.raster) != 0 ||
+                SDL_RenderCopy(dialog.renderer, dialog.raster.texture, NULL, NULL) != 0 ||
+                (icon && SDL_RenderCopy(dialog.renderer, icon, NULL, &logo) != 0))
+                break;
+            SDL_RenderPresent(dialog.renderer);
+            redraw = 0;
+        }
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+        if (event.type == SDL_KEYDOWN && event.key.windowID == SDL_GetWindowID(about_window)) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            if (!event.key.repeat && (key == SDLK_ESCAPE || key == SDLK_RETURN ||
+                key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
+                result = 0;
+                break;
+            }
+        } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+            pressed = host_about_close_hit(event.button.x, event.button.y);
+        } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+            if (pressed && host_about_close_hit(event.button.x, event.button.y)) { result = 0; break; }
+            pressed = 0;
+        } else if (event.type == SDL_WINDOWEVENT) {
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = 0;
+            else if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                     event.window.event == SDL_WINDOWEVENT_RESTORED ||
+                     event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+                redraw = 1;
+        } else if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_RENDER_DEVICE_RESET) {
+                ui_raster_free(&dialog.raster);
+                if (icon) SDL_DestroyTexture(icon);
+                icon = ui_about_icon(dialog.renderer);
+            }
+            redraw = 1;
+        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            SDL_free(event.drop.file);
+        }
+    }
+    if (icon) SDL_DestroyTexture(icon);
+    about_window = NULL;
+    return ui_modal_close(&dialog, result);
+}
+#endif
+
+/* Video */
+
+static struct {
+    int       open;
+    int       width, height, ui_rows, ui_top;
+    uint32_t *pixels;
+
+#if defined(BEBOX_HAVE_SDL2)
+    SDL_Window   *win;
+    SDL_Renderer *ren;
+    SDL_Texture  *tex;
+    struct ui_raster host_raster, menu_raster;
+    unsigned enabled_actions;
+    int menu_open;
+    host_ui_action menu_selected;
+    int           sdl_inited;
+    int           present_errors;
+#endif
+} g_video;
+
+#if defined(BEBOX_HAVE_SDL2)
+static char g_instance_title[BEBOX_INSTANCE_NAME_SIZE + sizeof " - Blink603"] = "Blink603";
+static int g_managed_instance;
+#endif
+
+void plat_set_instance_title(const char *name)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    snprintf(g_instance_title, sizeof g_instance_title, "%s - Blink603", name);
+    g_managed_instance = 1;
+#endif
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+enum { CHROME_IDLE_HEIGHT = 120, CHROME_MIN_HEIGHT = HOST_UI_ROWS + HOST_UI_MENU_HEIGHT };
+static void video_hover(host_ui_status *status, int width, int height);
+
+
+static int fixed_chrome(int top, int rows)
+{
+    return top == HOST_UI_TOP && rows == HOST_UI_ROWS;
+}
+
+static int video_window_width(int guest_width, int fixed)
+{
+    return fixed && guest_width < HOST_UI_MIN_WIDTH ? HOST_UI_MIN_WIDTH : guest_width;
+}
+
+static int video_window_height(int frame_height, int fixed)
+{
+    return fixed && frame_height < CHROME_MIN_HEIGHT ? CHROME_MIN_HEIGHT : frame_height;
+}
+
+static SDL_Rect video_guest_view(int width, int height)
+{
+    const int available = height - HOST_UI_ROWS;
+    if (width <= 0 || available <= 0) return (SDL_Rect){0};
+    const int guest_height = g_video.height - g_video.ui_rows;
+    int w = width, h = available;
+    if ((int64_t)w * guest_height <= (int64_t)h * g_video.width)
+        h = (int)((int64_t)w * guest_height / g_video.width);
+    else
+        w = (int)((int64_t)h * g_video.width / guest_height);
+    return (SDL_Rect){(width - w) / 2, HOST_UI_TOP + (available - h) / 2, w, h};
+}
+#endif
+
+int plat_video_open(const plat_video_mode *mode)
+{
+    if (!mode || mode->width <= 0 || mode->width > INT_MAX / 4 ||
+        mode->height <= 0 || mode->ui_rows < 0 || mode->ui_top < 0 ||
+        mode->ui_top > mode->ui_rows || mode->height > INT_MAX - mode->ui_rows)
+        return -1;
+
+    int w = mode->width;
+    int h = mode->height + mode->ui_rows;
+    const size_t row_bytes = (size_t)w * sizeof(uint32_t);
+    if ((size_t)h > SIZE_MAX / row_bytes) return -1;
+    const int resized = !g_video.pixels || g_video.width != w || g_video.height != h;
+    if (resized) {
+        uint32_t *pixels = calloc((size_t)h, row_bytes);
+        if (!pixels) {
+            fputs("plat: not enough memory for the video buffer\n", stderr);
+            return -1;
+        }
+        free(g_video.pixels);
+        g_video.pixels = pixels;
+    }
+#if defined(BEBOX_HAVE_SDL2)
+    if (resized || g_video.ui_top != mode->ui_top || g_video.ui_rows != mode->ui_rows) {
+        if (g_video.tex) {
+            SDL_DestroyTexture(g_video.tex);
+            g_video.tex = NULL;
+        }
+        if (g_video.win && !(SDL_GetWindowFlags(g_video.win) & SDL_WINDOW_FULLSCREEN)) {
+            int window_w, window_h;
+            SDL_GetWindowSize(g_video.win, &window_w, &window_h);
+            const int old_fixed = fixed_chrome(g_video.ui_top, g_video.ui_rows);
+            if (!mode->ui_top || (window_w == video_window_width(g_video.width, old_fixed) &&
+                                  window_h == video_window_height(g_video.height, old_fixed))) {
+                const int fixed = fixed_chrome(mode->ui_top, mode->ui_rows);
+                SDL_SetWindowSize(g_video.win, video_window_width(w, fixed), video_window_height(h, fixed));
+            }
+        }
+    }
+#endif
+    g_video.open     = 1;
+    g_video.width    = w;
+    g_video.height   = h;
+    g_video.ui_rows  = mode->ui_rows;
+    g_video.ui_top   = mode->ui_top;
+    return 0;
+}
+
+uint32_t *plat_video_lock(int *stride_px)
+{
+    if (!g_video.open) {
+        if (stride_px) *stride_px = 0;
+        return NULL;
+    }
+    if (stride_px) *stride_px = g_video.width;
+    return g_video.pixels;
+}
+
+void plat_video_unlock(void)
+{
+    /* The backing buffer lives in host memory and needs no unlock. */
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+static SDL_Rect video_output_rect(SDL_Rect area, int width, int height, int output_w, int output_h)
+{
+    const int left = (int)((int64_t)area.x * output_w / width);
+    const int top = (int)((int64_t)area.y * output_h / height);
+    const int right = (int)((int64_t)(area.x + area.w) * output_w / width);
+    const int bottom = (int)((int64_t)(area.y + area.h) * output_h / height);
+    return (SDL_Rect){left, top, right - left, bottom - top};
+}
+
+static int video_update_chrome(const host_ui_status *status, int w, unsigned scale)
+{
+    const int idle = status->powered_off || !status->display;
+    const int idle_height = idle ? CHROME_IDLE_HEIGHT : 0;
+    const unsigned width = w < HOST_UI_MIN_WIDTH ? HOST_UI_MIN_WIDTH : (unsigned)w;
+    host_ui_canvas top = ui_raster_begin(&g_video.host_raster, g_video.ren, width,
+                                         HOST_UI_ROWS + idle_height, scale);
+    if (!top.pixels) return -1;
+    host_ui_canvas bottom = top;
+    bottom.pixels += (size_t)HOST_UI_TOP * scale * top.stride;
+    host_ui_draw_chrome(top, bottom, width, status);
+    if (idle) {
+        host_ui_canvas message = top;
+        message.pixels += (size_t)HOST_UI_ROWS * scale * top.stride;
+        host_ui_draw_idle_view(message, width, (unsigned)idle_height, status->powered_off);
+    }
+    return ui_raster_upload(&g_video.host_raster);
+}
+
+static int video_copy_chrome(int w, int h, int output_w, int output_h)
+{
+    const struct ui_raster *raster = &g_video.host_raster;
+    const unsigned scale = raster->scale;
+    const int idle_height = (int)raster->height - HOST_UI_ROWS;
+    const SDL_Rect top_src = {0, 0, (int)(raster->width * scale), (int)(HOST_UI_TOP * scale)};
+    const SDL_Rect bottom_src = {0, top_src.h, top_src.w, (int)(HOST_UI_BOTTOM * scale)};
+    const SDL_Rect top_dst = video_output_rect((SDL_Rect){0, 0, w, HOST_UI_TOP}, w, h, output_w, output_h);
+    const SDL_Rect bottom_dst = video_output_rect((SDL_Rect){0, h - HOST_UI_BOTTOM, w, HOST_UI_BOTTOM},
+                                                  w, h, output_w, output_h);
+    SDL_Texture *texture = g_video.host_raster.texture;
+    if (idle_height > 0) {
+        const int middle_height = h - HOST_UI_ROWS;
+        const int visible = middle_height < idle_height ? middle_height : idle_height;
+        const SDL_Rect message_src = {0, (int)((HOST_UI_ROWS + (idle_height - visible) / 2) * scale),
+                                      top_src.w, (int)(visible * scale)};
+        const SDL_Rect message_dst = video_output_rect(
+            (SDL_Rect){0, HOST_UI_TOP + (middle_height - visible) / 2, w, visible}, w, h, output_w, output_h);
+        if (SDL_RenderCopy(g_video.ren, texture, &message_src, &message_dst) != 0)
+            return -1;
+    }
+    if (SDL_RenderCopy(g_video.ren, texture, &top_src, &top_dst) != 0 ||
+        SDL_RenderCopy(g_video.ren, texture, &bottom_src, &bottom_dst) != 0)
+        return -1;
+    return 0;
+}
+
+static int video_present_fixed(const host_ui_status *status, int cached)
+{
+    int width, height, output_w, output_h;
+    SDL_GetWindowSize(g_video.win, &width, &height);
+    if (width <= 0 || height <= HOST_UI_ROWS ||
+        SDL_GetRendererOutputSize(g_video.ren, &output_w, &output_h) != 0 ||
+        output_w <= 0 || output_h <= 0)
+        return 0;
+
+    const int idle = cached ? g_video.host_raster.height > HOST_UI_ROWS :
+                              status && (status->powered_off || !status->display);
+    const unsigned background = idle ? HOST_UI_IDLE_RGB : 0;
+    if (SDL_SetRenderDrawColor(g_video.ren, (Uint8)(background >> 16), (Uint8)(background >> 8),
+                              (Uint8)background, SDL_ALPHA_OPAQUE) != 0 ||
+        SDL_RenderClear(g_video.ren) != 0)
+        return -1;
+    if (!idle) {
+        const SDL_Rect src = {0, HOST_UI_TOP, g_video.width, g_video.height - HOST_UI_ROWS};
+        const SDL_Rect dst = video_output_rect(video_guest_view(width, height), width, height, output_w, output_h);
+        const uint32_t *pixels = g_video.pixels + (size_t)HOST_UI_TOP * g_video.width;
+        if ((!cached && SDL_UpdateTexture(g_video.tex, &src, pixels, g_video.width * 4) != 0) ||
+            SDL_RenderCopy(g_video.ren, g_video.tex, &src, &dst) != 0)
+            return -1;
+    }
+    if (status) {
+        host_ui_status chrome = *status;
+        video_hover(&chrome, width, height);
+        if (g_video.menu_open) chrome.hover = HOST_UI_MENU;
+        const unsigned scale = output_w > width && output_h > height ? 2u : 1u;
+        if (video_update_chrome(&chrome, width, scale) != 0 ||
+            video_copy_chrome(width, height, output_w, output_h) != 0) return -1;
+        if (g_video.menu_open) {
+            SDL_Rect area = {HOST_UI_MENU_X, HOST_UI_MENU_Y, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT};
+            const unsigned scale = output_w > width && output_h > height ? 2u : 1u;
+            const host_ui_canvas canvas = ui_raster_begin(&g_video.menu_raster, g_video.ren,
+                                                          area.w, area.h, scale);
+            if (!canvas.pixels) return -1;
+            host_ui_draw_menu(canvas, status, g_video.menu_selected);
+            area = video_output_rect(area, width, height, output_w, output_h);
+            if (ui_raster_upload(&g_video.menu_raster) != 0 ||
+                SDL_RenderCopy(g_video.ren, g_video.menu_raster.texture, NULL, &area) != 0)
+                return -1;
+        }
+    }
+    if (cached && g_video.host_raster.texture &&
+        video_copy_chrome(width, height, output_w, output_h) != 0) return -1;
+    SDL_RenderPresent(g_video.ren);
+    return 0;
+}
+
+static void repaint_dialog_owner(SDL_Window *window)
+{
+    const struct ui_dialog *owner = SDL_GetWindowData(window, dialog_cache_key);
+    if (owner && owner->raster.texture) {
+        ui_dialog_present_cached(owner);
+    } else if (window == g_video.win && g_video.tex) {
+        if (fixed_chrome(g_video.ui_top, g_video.ui_rows)) {
+            video_present_fixed(NULL, 1);
+        } else {
+            SDL_RenderClear(g_video.ren);
+            SDL_RenderCopy(g_video.ren, g_video.tex, NULL, NULL);
+            SDL_RenderPresent(g_video.ren);
+        }
+    }
+}
+#endif
+
+void plat_video_present_ui(const host_ui_status *status)
+{
+    if (!g_video.open || !g_video.pixels) return;
+
+#if defined(BEBOX_HAVE_SDL2)
+    const int fixed = fixed_chrome(g_video.ui_top, g_video.ui_rows);
+    /* Defer window creation so headless capture can use the same buffer. */
+    if (!g_video.win) {
+        if (!g_video.sdl_inited) {
+            if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+                fprintf(stderr, "plat: no video (%s)\n", SDL_GetError());
+                g_video.sdl_inited = -1;
+                return;
+            }
+            g_video.sdl_inited = 1;
+        }
+        if (g_video.sdl_inited < 0) return;
+
+        g_video.win = ui_create_window(g_instance_title,
+                                       SDL_WINDOWPOS_UNDEFINED,
+                                       SDL_WINDOWPOS_UNDEFINED,
+                                       video_window_width(g_video.width, fixed),
+                                       video_window_height(g_video.height, fixed),
+                                       SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI |
+                                       (g_video.ui_top ? SDL_WINDOW_RESIZABLE : 0));
+        if (!g_video.win) {
+            fprintf(stderr, "plat: cannot create the window (%s)\n", SDL_GetError());
+            g_video.sdl_inited = -1;
+            return;
+        }
+        g_video.ren = SDL_CreateRenderer(g_video.win, -1,
+                                         SDL_RENDERER_ACCELERATED);
+        if (!g_video.ren) {
+            g_video.ren = SDL_CreateRenderer(g_video.win, -1, 0);
+        }
+        if (!g_video.ren) {
+            fprintf(stderr, "plat: cannot create the renderer (%s)\n", SDL_GetError());
+            SDL_DestroyWindow(g_video.win);
+            g_video.win = NULL;
+            g_video.sdl_inited = -1;
+            return;
+        }
+    }
+    if (!g_video.tex) {
+        if (SDL_RenderSetLogicalSize(g_video.ren, fixed ? 0 : g_video.width, fixed ? 0 : g_video.height) != 0)
+            return;
+        SDL_SetWindowMinimumSize(g_video.win, fixed ? HOST_UI_MIN_WIDTH : 1, fixed ? CHROME_MIN_HEIGHT : 1);
+        SDL_SetRenderDrawColor(g_video.ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
+        g_video.tex = SDL_CreateTexture(g_video.ren, SDL_PIXELFORMAT_ARGB8888,
+                                        SDL_TEXTUREACCESS_STREAMING,
+                                        g_video.width, g_video.height);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+        if (g_video.tex) SDL_SetTextureScaleMode(g_video.tex, SDL_ScaleModeNearest);
+#endif
+        if (!g_video.tex) {
+            if (g_video.present_errors++ < 4)
+                fprintf(stderr, "plat: cannot create the texture (%s)\n", SDL_GetError());
+            return;
+        }
+    }
+
+    if (fixed) {
+        g_video.enabled_actions = 0;
+        for (host_ui_action action = HOST_UI_NONE + 1; status && action < HOST_UI_ACTION_COUNT; ++action)
+            if (host_ui_action_enabled(action, status)) g_video.enabled_actions |= 1u << action;
+        if (!(g_video.enabled_actions & (1u << HOST_UI_MENU))) g_video.menu_open = 0;
+        if (video_present_fixed(status, 0) != 0 && g_video.present_errors++ < 4)
+            fprintf(stderr, "plat: cannot present the frame (%s)\n", SDL_GetError());
+        return;
+    }
+
+    if (SDL_UpdateTexture(g_video.tex, NULL, g_video.pixels,
+                          g_video.width * 4) != 0) {
+        if (g_video.present_errors++ < 4)
+            fprintf(stderr, "plat: update texture: %s\n", SDL_GetError());
+        return;
+    }
+    SDL_RenderClear(g_video.ren);
+    SDL_RenderCopy(g_video.ren, g_video.tex, NULL, NULL);
+    SDL_RenderPresent(g_video.ren);
+
+#else
+    /* The frame stays in the host buffer in builds without SDL. */
+#endif
+}
+
+void plat_video_present(void)
+{
+    plat_video_present_ui(NULL);
+}
+
+void plat_video_close(void)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    ui_raster_free(&g_video.menu_raster);
+    ui_raster_free(&g_video.host_raster);
+    if (g_video.tex) { SDL_DestroyTexture(g_video.tex);  g_video.tex = NULL; }
+    if (g_video.ren) { SDL_DestroyRenderer(g_video.ren); g_video.ren = NULL; }
+    if (g_video.win) { SDL_DestroyWindow(g_video.win);   g_video.win = NULL; }
+    if (g_video.sdl_inited == 1) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    g_video.sdl_inited = 0;
+#endif
+    free(g_video.pixels);
+    memset(&g_video, 0, sizeof(g_video));
+}
+
+int plat_video_is_fullscreen(void)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    return g_video.win && (SDL_GetWindowFlags(g_video.win) & SDL_WINDOW_FULLSCREEN);
+#else
+    return 0;
+#endif
+}
+
+int plat_video_toggle_fullscreen(void)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (!g_video.win) return -1;
+    return SDL_SetWindowFullscreen(g_video.win,
+                                   plat_video_is_fullscreen() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+#else
+    return -1;
+#endif
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+static int paint_offer(SDL_Window *owner, const char *title, const char *message,
+                       const SDL_MessageBoxButtonData *buttons, unsigned count, int (*interrupted)(void))
+{
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, owner, title, HOST_OFFER_WIDTH, HOST_OFFER_HEIGHT)) return -1;
+    const Uint32 id = SDL_GetWindowID(dialog.window);
+    const char *choices[3];
+    unsigned primary = 0;
+    int dismiss = -1;
+    for (unsigned i = 0; i < count; ++i) {
+        choices[i] = buttons[i].text;
+        if (buttons[i].buttonid == 1) primary = i;
+        if (buttons[i].flags & SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT) dismiss = (int)i;
+    }
+    unsigned chosen = dismiss >= 0 ? (unsigned)dismiss : primary;
+    int pressed = -1;
+    int result = -1;
+    while (dialog.renderer) {
+        if (interrupted && interrupted()) { result = 0; break; }
+        host_ui_canvas canvas = ui_dialog_begin(&dialog);
+        if (!canvas.pixels) break;
+        host_offer_draw(canvas, message, choices, count,
+                        chosen, primary);
+        if (ui_dialog_present(&dialog) != 0) break;
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            if (key == SDLK_ESCAPE) { result = 0; break; }
+            if (key == SDLK_TAB || key == SDLK_RIGHT || key == SDLK_LEFT) {
+                const int previous = key == SDLK_LEFT ||
+                    (key == SDLK_TAB && (event.key.keysym.mod & KMOD_SHIFT));
+                chosen = (chosen + (previous ? count - 1 : 1)) % count;
+            }
+            if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
+                result = buttons[chosen].buttonid;
+                break;
+            }
+        }
+        if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.windowID == id &&
+            event.button.button == SDL_BUTTON_LEFT) {
+            const int hit = host_offer_hit(event.button.x, event.button.y, count);
+            if (event.type == SDL_MOUSEBUTTONDOWN) {
+                pressed = hit;
+                if (hit >= 0) chosen = (unsigned)hit;
+            } else {
+                if (hit >= 0 && hit == pressed) { result = buttons[hit].buttonid; break; }
+                pressed = -1;
+            }
+        }
+        if (event.type == SDL_WINDOWEVENT && event.window.windowID == id &&
+            event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = -1;
+        if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) SDL_free(event.drop.file);
+    }
+    if (result == -2 && dialog.pending_close.type && owner == g_video.win) {
+        SDL_Event quit = {.type = SDL_QUIT};
+        SDL_PushEvent(&quit);
+    }
+    return ui_modal_close(&dialog, result);
+}
+#endif
+
+int plat_video_write_bmp(FILE *file, uint32_t *pixels, int width, int height)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    SDL_Surface *surface = SDL_CreateRGBSurfaceFrom(pixels, width, height, 32,
+                                                   width * (int)sizeof *pixels,
+                                                   0xff0000, 0xff00, 0xff, 0);
+    if (!surface) return -1;
+    SDL_RWops *output = SDL_RWFromFP(file, SDL_FALSE);
+    const int result = output ? SDL_SaveBMP_RW(surface, output, 1) : -1;
+    SDL_FreeSurface(surface);
+    return result;
+#else
+    return -1;
+#endif
+}
+
+int plat_video_offer(const char *title, const char *message,
+                       const char *accept, const char *dismiss, const char *disable)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!g_video.win || !driver || strcmp(driver, "dummy") == 0 ||
+        strcmp(driver, "offscreen") == 0) return -1;
+    SDL_MessageBoxButtonData buttons[3];
+    unsigned count = 0;
+    if (dismiss)
+        buttons[count++] = (SDL_MessageBoxButtonData){
+            SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, dismiss};
+    if (disable) buttons[count++] = (SDL_MessageBoxButtonData){0, 2, disable};
+    buttons[count++] = (SDL_MessageBoxButtonData){dismiss ? 0 : SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,
+                                                  1, accept};
+    const int result = paint_offer(g_video.win, title, message, buttons, count, NULL);
+    return result == -2 ? 0 : result;
+#else
+    return -1;
+#endif
+}
+
+int plat_video_about(int (*interrupted)(void))
+{
+#if defined(BEBOX_HAVE_SDL2)
+    return g_video.win ? ui_run_about(g_video.win, interrupted) : -1;
+#else
+    return -1;
+#endif
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+#include "file_picker.inc"
+
+static void media_path_insert(char *path, size_t capacity, host_path_edit *edit,
+                              const char *text, int replace, char *error, size_t error_size)
+{
+    if (!text) return;
+    const size_t used = strlen(path);
+    const size_t from = replace || edit->all_selected ? 0 : edit->caret;
+    const size_t to = replace || edit->all_selected ? used : edit->caret;
+    const size_t length = strlen(text);
+    if (length >= capacity - (used - (to - from)) || strpbrk(text, "\r\n")) {
+        snprintf(error, error_size, "%s", "The image path is too long or contains a line break.");
+        return;
+    }
+    memmove(path + from + length, path + to, used - to + 1);
+    memcpy(path + from, text, length);
+    edit->caret = from + length;
+    edit->all_selected = 0;
+    error[0] = 0;
+}
+
+static size_t media_path_previous(const char *path, size_t caret)
+{
+    if (caret)
+        do { --caret; } while (caret && ((unsigned char)path[caret] & 0xc0) == 0x80);
+    return caret;
+}
+
+static size_t media_path_next(const char *path, size_t caret)
+{
+    if (path[caret])
+        do { ++caret; } while (((unsigned char)path[caret] & 0xc0) == 0x80);
+    return caret;
+}
+
+/* Returns whether this key belongs to the editor instead of dialog navigation. */
+static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
+                          SDL_Keycode key, unsigned mods, char *error, size_t error_size)
+{
+    const size_t end = strlen(path);
+    if (mods & (KMOD_CTRL | KMOD_GUI)) {
+        if (key == SDLK_a) {
+            edit->all_selected = end != 0;
+            return 1;
+        }
+        if (key == SDLK_v) {
+            char *paste = SDL_GetClipboardText();
+            if (paste && *paste)
+                media_path_insert(path, capacity, edit, paste, 0, error, error_size);
+            SDL_free(paste);
+            return 1;
+        }
+        if (key == SDLK_c || key == SDLK_x) {
+            if (edit->all_selected && SDL_SetClipboardText(path) == 0 && key == SDLK_x)
+                media_path_insert(path, capacity, edit, "", 1, error, error_size);
+            return 1;
+        }
+    }
+
+    switch (key) {
+    case SDLK_HOME: edit->caret = 0; break;
+    case SDLK_END: edit->caret = end; break;
+    case SDLK_LEFT: edit->caret = edit->all_selected ? 0 : media_path_previous(path, edit->caret); break;
+    case SDLK_RIGHT: edit->caret = edit->all_selected ? end : media_path_next(path, edit->caret); break;
+    case SDLK_BACKSPACE:
+    case SDLK_DELETE:
+        if (edit->all_selected) {
+            media_path_insert(path, capacity, edit, "", 1, error, error_size);
+        } else {
+            const size_t from = key == SDLK_BACKSPACE ? media_path_previous(path, edit->caret) : edit->caret;
+            const size_t to = key == SDLK_DELETE ? media_path_next(path, edit->caret) : edit->caret;
+            if (from != to) {
+                memmove(path + from, path + to, end - to + 1);
+                edit->caret = from;
+                error[0] = 0;
+            }
+        }
+        break;
+    default: return 0;
+    }
+    edit->all_selected = 0;
+    return 1;
+}
+
+static void setup_change(bebox_machine_setup *setup, unsigned row, int direction, int managed)
+{
+    if (!host_setup_row_enabled(row, setup)) return;
+    switch (row) {
+    case HOST_SETUP_DISK:
+        if (direction > 0) setup->disk_mb = setup->disk_mb < 8192 ? setup->disk_mb * 2 : 512;
+        else setup->disk_mb = setup->disk_mb > 512 ? setup->disk_mb / 2 : 8192;
+        break;
+    case HOST_SETUP_MEMORY:
+        if (setup->hobbit) setup->ram_mb = bebox_hardware_step_ram(1, setup->ram_mb, direction);
+        else if (direction > 0) setup->ram_mb = setup->ram_mb < 256 ? setup->ram_mb * 2 : 16;
+        else setup->ram_mb = setup->ram_mb > 16 ? setup->ram_mb / 2 : 256;
+        break;
+    case HOST_SETUP_PROCESSOR: {
+        if (!managed) {
+            setup->cpu_603e ^= 1;
+            break;
+        }
+        int current = HOST_CPU_603;
+        if (setup->hobbit) current = HOST_CPU_HOBBIT;
+        else if (setup->cpu_603e) current = HOST_CPU_603E;
+        const int step = direction > 0 ? 1 : HOST_CPU_COUNT - 1;
+        const int cpu = (current + step) % HOST_CPU_COUNT;
+        setup->hobbit = cpu == HOST_CPU_HOBBIT;
+        setup->cpu_603e = cpu == HOST_CPU_603E;
+        if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
+            setup->ram_mb = setup->hobbit ? 32 : 16;
+        break;
+    }
+    case HOST_SETUP_GRAPHICS: {
+        const unsigned step = direction > 0 ? 1 : BEBOX_DISPLAY_COUNT - 1;
+        setup->display = (setup->display + step) % BEBOX_DISPLAY_COUNT;
+        break;
+    }
+    case HOST_SETUP_VOODOO: {
+        const unsigned step = direction > 0 ? 1 : BEBOX_VOODOO_MODE_COUNT - 1;
+        setup->voodoo_tmu_count = (setup->voodoo_tmu_count + step) % BEBOX_VOODOO_MODE_COUNT;
+        break;
+    }
+    case HOST_SETUP_SOUND: setup->nosound ^= 1; break;
+    }
+}
+
+static int run_setup(SDL_Window *owner, const char *config_path, char *replacement, size_t replacement_size,
+                     const char *instance_root, const char *instance_name, char *instance_id,
+                     int (*interrupted)(void))
+{
+    const int recovery = replacement != NULL;
+    const int managed = instance_root != NULL;
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, owner, recovery ? "Blink603 Installation CD" : "New Blink603",
+                       HOST_SETUP_WIDTH, recovery ? HOST_RECOVERY_HEIGHT : HOST_SETUP_HEIGHT)) return -1;
+    const Uint32 id = SDL_GetWindowID(dialog.window);
+    const Uint8 drop_state = SDL_EventState(SDL_DROPFILE, SDL_QUERY);
+    const SDL_bool text_was_active = SDL_IsTextInputActive();
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+    if (!text_was_active) SDL_StartTextInput();
+    bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
+    host_path_edit edit = {0};
+    char error[128] = "";
+    if (recovery) {
+        media_path_insert(setup.image, sizeof setup.image, &edit, replacement, 1, error, sizeof error);
+        edit.all_selected = *setup.image != 0;
+    }
+
+    const unsigned rows = recovery ? HOST_RECOVERY_ROWS : HOST_SETUP_ROWS;
+    const unsigned cancel = recovery ? HOST_RECOVERY_CANCEL : HOST_SETUP_CANCEL;
+    const unsigned primary = recovery ? HOST_RECOVERY_RETRY : HOST_SETUP_START;
+    const unsigned browse = recovery ? HOST_RECOVERY_BROWSE : HOST_SETUP_BROWSE;
+    unsigned selected = 0;
+    int pressed = -1, pressed_direction = 0;
+    int result = 0;
+    for (;;) {
+        if (interrupted && interrupted()) break;
+        host_ui_canvas canvas = ui_dialog_begin(&dialog);
+        if (!canvas.pixels) { result = -1; break; }
+        if (recovery) host_recovery_draw(canvas, setup.image, selected, edit, error);
+        else host_setup_draw(canvas, &setup, selected, edit, error, managed);
+        if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+
+        int submit = 0, choose_file = 0;
+        if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            if (event.drop.windowID == id && event.type == SDL_DROPFILE) {
+                media_path_insert(setup.image, sizeof setup.image, &edit, event.drop.file, 1,
+                                  error, sizeof error);
+                selected = 0;
+            }
+            SDL_free(event.drop.file);
+        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id && selected == 0) {
+            media_path_insert(setup.image, sizeof setup.image, &edit, event.text.text, 0,
+                              error, sizeof error);
+        } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == id &&
+                   event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            pressed = -1;
+        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+                   event.button.windowID == id &&
+                   event.button.button == SDL_BUTTON_LEFT) {
+            int direction = 0;
+            const int hit = recovery ? host_recovery_hit(event.button.x, event.button.y)
+                                     : host_setup_hit(event.button.x, event.button.y, &direction);
+            if (event.type == SDL_MOUSEBUTTONDOWN) {
+                pressed = hit;
+                pressed_direction = direction;
+                continue;
+            }
+            const int clicked = hit >= 0 && hit == pressed && direction == pressed_direction;
+            pressed = -1;
+            if (!clicked || (!recovery && !host_setup_row_enabled((unsigned)hit, &setup))) continue;
+            selected = (unsigned)hit;
+            if (selected == cancel) break;
+            if (selected == primary) submit = 1;
+            else if (selected == browse || (!recovery && selected == HOST_SETUP_FIRMWARE)) choose_file = 1;
+            else if (direction) {
+                setup_change(&setup, selected, direction, managed);
+                error[0] = 0;
+            } else if (selected == 0) {
+                edit.caret = host_path_caret_at(setup.image, edit, HOST_SETUP_WIDTH, event.button.x);
+                edit.all_selected = 0;
+            }
+        } else if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            const unsigned mods = event.key.keysym.mod;
+            if (key == SDLK_ESCAPE) break;
+            if (selected == 0 &&
+                media_path_key(setup.image, sizeof setup.image, &edit, key, mods, error, sizeof error))
+                continue;
+            if (key == SDLK_TAB || key == SDLK_UP || key == SDLK_DOWN) {
+                const int previous = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
+                do {
+                    selected = (selected + (previous ? rows - 1 : 1)) % rows;
+                } while (!recovery && !host_setup_row_enabled(selected, &setup));
+            } else if (!recovery && selected >= HOST_SETUP_DISK && selected <= HOST_SETUP_SOUND &&
+                       (key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_SPACE)) {
+                setup_change(&setup, selected, key == SDLK_LEFT ? -1 : 1, managed);
+                error[0] = 0;
+            } else if (key == SDLK_LEFT && selected == primary) selected = cancel;
+            else if (key == SDLK_RIGHT && selected == cancel) selected = primary;
+            else if (!event.key.repeat &&
+                     (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
+                      (key == SDLK_SPACE && (selected == cancel || selected == primary || selected == browse ||
+                                             (!recovery && selected == HOST_SETUP_FIRMWARE))))) {
+                if (selected == cancel) break;
+                choose_file = selected == browse || (!recovery && selected == HOST_SETUP_FIRMWARE);
+                submit = !choose_file;
+            }
+        }
+        if (choose_file) {
+            const int firmware = !recovery && selected == HOST_SETUP_FIRMWARE;
+            const enum file_picker_kind kind = firmware ? FILE_PICK_FIRMWARE : recovery ? FILE_PICK_CD
+                                               : setup.hobbit ? FILE_PICK_DISK : FILE_PICK_IMAGE;
+            const char *current = firmware && *setup.firmware ? setup.firmware : setup.image;
+            char *output = firmware ? setup.firmware : setup.image;
+            const size_t capacity = firmware ? sizeof setup.firmware : sizeof setup.image;
+            const int choice = run_file_picker(dialog.window, current, kind, output, capacity, interrupted);
+            if (choice == -2) { result = -2; break; }
+            if (choice > 0) {
+                error[0] = 0;
+                if (!firmware) {
+                    edit = (host_path_edit){.caret = strlen(setup.image)};
+                    selected = HOST_SETUP_IMAGE;
+                }
+            } else if (choice < 0) {
+                snprintf(error, sizeof error, "%s", "Could not open the file picker.");
+            }
+        }
+        if (!submit) continue;
+
+        if (recovery) {
+            const size_t length = strlen(setup.image) + 1;
+            if (length > replacement_size) {
+                snprintf(error, sizeof error, "%s", "The image path is too long.");
+                continue;
+            }
+            if (bebox_setup_replace_install_cd(config_path, setup.image, error, sizeof error) != 0)
+                continue;
+            memcpy(replacement, setup.image, length);
+        } else if (instance_root) {
+            error[0] = 0;
+            if (bebox_instance_create(instance_root, instance_name, &setup, instance_id,
+                                      error, sizeof error) != 0) continue;
+        } else if (bebox_setup_apply(config_path, &setup, error, sizeof error) != 0) continue;
+        result = 1;
+        break;
+    }
+    if (!text_was_active) SDL_StopTextInput();
+    SDL_EventState(SDL_DROPFILE, drop_state);
+    return ui_modal_close(&dialog, result);
+}
+#endif
+
+int plat_run_setup(const char *config_path)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return -1;
+    const int result = run_setup(NULL, config_path, NULL, 0, NULL, NULL, NULL, NULL);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return result;
+#else
+    return -1;
+#endif
+}
+
+int plat_recover_install_cd(const char *config_path, char *image, size_t image_size)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return -1;
+    const int result = run_setup(g_video.win, config_path, image, image_size, NULL, NULL, NULL, NULL);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return result;
+#else
+    return -1;
+#endif
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+
+static void change_live_setting(bebox_live_settings *settings, unsigned row, int direction)
+{
+    if (row == HOST_LIVE_SPEED) settings->fast = direction > 0;
+    if (row == HOST_LIVE_SOUND) settings->sound = direction > 0;
+    if (row == HOST_LIVE_VOLUME) {
+        const int volume = settings->volume + direction * 5;
+        settings->volume = volume < 0 ? 0 : volume > 100 ? 100 : volume;
+    }
+}
+#endif
+
+int plat_run_live_settings(const char *config_path, bebox_live_settings *settings,
+                           int (*interrupted)(void))
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (!g_video.win) return -1;
+    const int width = HOST_SETTINGS_WIDTH, height = HOST_LIVE_SETTINGS_HEIGHT;
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, g_video.win, "Blink603 Settings", width, height)) return -1;
+    const Uint32 window_id = SDL_GetWindowID(dialog.window);
+    bebox_live_settings candidate = *settings;
+    unsigned selected = HOST_LIVE_SPEED;
+    int pressed = -1;
+    int pressed_value = -1;
+    const char *error = "";
+    int result = -1;
+    while (dialog.renderer) {
+        if (interrupted && interrupted()) { result = -2; break; }
+        host_ui_canvas canvas = ui_dialog_begin(&dialog);
+        if (!canvas.pixels) break;
+        host_settings_draw(canvas, &candidate,
+                            selected, config_path != NULL, error);
+        if (ui_dialog_present(&dialog) != 0) break;
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+
+        int activate = 0;
+        if (event.type == SDL_KEYDOWN && event.key.windowID == window_id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            if (key == SDLK_ESCAPE) { result = 0; break; }
+            if (key == SDLK_UP || (key == SDLK_TAB && (event.key.keysym.mod & KMOD_SHIFT)))
+                selected = (selected + HOST_LIVE_ROWS - 1) % HOST_LIVE_ROWS;
+            else if (key == SDLK_DOWN || key == SDLK_TAB) selected = (selected + 1) % HOST_LIVE_ROWS;
+            if (key == SDLK_LEFT || key == SDLK_RIGHT)
+                change_live_setting(&candidate, selected, key == SDLK_RIGHT ? 1 : -1);
+            activate = key == SDLK_RETURN || key == SDLK_KP_ENTER;
+        }
+        if (event.type == SDL_WINDOWEVENT && event.window.windowID == window_id &&
+            event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+            pressed = -1;
+        if (event.type == SDL_MOUSEMOTION && event.motion.windowID == window_id &&
+            pressed == HOST_LIVE_VOLUME && (event.motion.state & SDL_BUTTON_LMASK)) {
+            candidate.volume = host_settings_volume_at(event.motion.x);
+        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.windowID == window_id && event.button.button == SDL_BUTTON_LEFT) {
+            int value;
+            const int hit = host_settings_hit(event.button.x, event.button.y, &value);
+            if (event.type == SDL_MOUSEBUTTONDOWN) {
+                pressed = hit;
+                pressed_value = value;
+                if (hit == HOST_LIVE_VOLUME) {
+                    selected = HOST_LIVE_VOLUME;
+                    candidate.volume = value;
+                }
+                continue;
+            }
+            if (pressed == HOST_LIVE_VOLUME) {
+                candidate.volume = host_settings_volume_at(event.button.x);
+            } else if (hit >= 0 && hit == pressed && value == pressed_value) {
+                selected = (unsigned)hit;
+                activate = selected >= HOST_LIVE_CANCEL;
+                if (value >= 0) change_live_setting(&candidate, selected, value ? 1 : -1);
+            }
+            pressed = -1;
+        }
+        if (!activate) continue;
+        if (selected == HOST_LIVE_CANCEL) { result = 0; break; }
+        if (config_path && bebox_setup_save_live_settings(config_path, &candidate) != 0) {
+            error = "Could not save settings.";
+            continue;
+        }
+        *settings = candidate;
+        result = 1;
+        break;
+    }
+    return ui_modal_close(&dialog, result);
+#else
+    return -1;
+#endif
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+static unsigned step_hardware_number(unsigned value, unsigned maximum, unsigned step, int direction)
+{
+    if (value > maximum) value = maximum;
+    if (direction < 0) return value < step ? 0 : value - step;
+    return maximum - value < step ? maximum : value + step;
+}
+
+static int hardware_binary_choice(int current, int direction, int choice)
+{
+    if (choice >= 0) return choice != 0;
+    if (direction) return direction > 0;
+    return !current;
+}
+
+static void change_hardware_setting(bebox_hardware_settings *settings, host_settings_mode mode,
+                                    host_hardware_page page, unsigned row, int direction, int coarse, int choice)
+{
+    if (page == HOST_HARDWARE_NETWORK && row == 0) {
+        settings->net = hardware_binary_choice(settings->net, direction, choice);
+        if (!settings->net) {
+            settings->tap[0] = '\0';
+            settings->nat = 0;
+        }
+    }
+    if (page == HOST_HARDWARE_NETWORK && row == 2) {
+        settings->nat = hardware_binary_choice(settings->nat, direction, choice);
+        if (settings->nat) {
+            settings->net = 1;
+            settings->tap[0] = '\0';
+        }
+    }
+    if (page == HOST_HARDWARE_ADVANCED) {
+        switch (row) {
+        case HOST_ADV_CDOFFSET:
+            settings->cdoffset = step_hardware_number(settings->cdoffset, INT_MAX,
+                                                     coarse ? 2048 : 1, direction);
+            break;
+        case HOST_ADV_SHAREFREE:
+            /* At 2048 MB the free area alone exceeds the FAT16 cluster limit. */
+            settings->sharefree = step_hardware_number(settings->sharefree, 2047,
+                                                       coarse ? 16 : 1, direction);
+            break;
+        case HOST_ADV_SLOWIDE:
+            settings->slowide = hardware_binary_choice(settings->slowide, direction, choice);
+            break;
+        case HOST_ADV_STOPONPANIC:
+            settings->stoponpanic = hardware_binary_choice(settings->stoponpanic, direction, choice);
+            break;
+        }
+        return;
+    }
+    if (page != HOST_HARDWARE_MACHINE || !host_hardware_row_enabled(page, row, settings->hobbit)) return;
+    switch (row) {
+    case HOST_MACHINE_RAM:
+        settings->ram_mb = bebox_hardware_step_ram(settings->hobbit, settings->ram_mb, direction);
+        break;
+    case HOST_MACHINE_CPU: {
+        if (mode != HOST_SETTINGS_STOPPED) {
+            settings->cpu_603e = hardware_binary_choice(settings->cpu_603e, direction, choice);
+            break;
+        }
+        const int current = settings->hobbit ? HOST_CPU_HOBBIT : settings->cpu_603e ? HOST_CPU_603E : HOST_CPU_603;
+        const int cpu = choice >= 0 ? choice : (current + (direction < 0 ? HOST_CPU_COUNT - 1 : 1)) % HOST_CPU_COUNT;
+        settings->hobbit = cpu == HOST_CPU_HOBBIT;
+        settings->cpu_603e = cpu == HOST_CPU_603E;
+        if (!bebox_hardware_ram_valid(settings->hobbit, settings->ram_mb))
+            settings->ram_mb = settings->hobbit ? 32 : 16;
+        break;
+    }
+    case HOST_MACHINE_DISPLAY: {
+        const int current = settings->s3 ? 2 : settings->bbvideo != 0;
+        const int display = choice >= 0 ? choice : (current + (direction < 0 ? 2 : 1)) % 3;
+        settings->s3 = display == 2;
+        settings->bbvideo = display == 1;
+        break;
+    }
+    case HOST_MACHINE_VOODOO:
+        settings->voodoo_tmu_count = choice >= 0 ? choice :
+            (settings->voodoo_tmu_count + (direction < 0 ? 2 : 1)) % 3;
+        break;
+    }
+}
+
+static char *hardware_text_field(bebox_hardware_settings *settings, host_hardware_page page,
+                                 unsigned row, size_t *capacity)
+{
+    if (page == HOST_HARDWARE_NETWORK && row == 1) {
+        *capacity = sizeof settings->tap;
+        return settings->tap;
+    }
+    if (page == HOST_HARDWARE_NETWORK && row == 3) {
+        *capacity = sizeof settings->netforward;
+        return settings->netforward;
+    }
+    if (page == HOST_HARDWARE_SERIAL && row < 4) {
+        *capacity = sizeof settings->serial_port[row];
+        return settings->serial_port[row];
+    }
+    if (page == HOST_HARDWARE_INPUT && row == 0) {
+        *capacity = sizeof settings->joystick;
+        return settings->joystick;
+    }
+    if (page == HOST_HARDWARE_DISKS && row < host_hardware_rows(page)) {
+        *capacity = sizeof settings->hd[0]; /* IDE and SCSI paths have the same capacity. */
+        return row < 2 ? settings->hd[row] : settings->scsi[row - 2];
+    }
+    if (page == HOST_HARDWARE_ADVANCED) {
+        if (row == HOST_ADV_FLOPPY) {
+            *capacity = sizeof settings->floppy;
+            return settings->floppy;
+        }
+        if (row == HOST_ADV_CDIDE) {
+            *capacity = sizeof settings->cdide;
+            return settings->cdide;
+        }
+        if (row == HOST_ADV_SHARE) {
+            *capacity = sizeof settings->share;
+            return settings->share;
+        }
+    }
+    return NULL;
+}
+
+static host_path_edit hardware_path_focus(bebox_hardware_settings *settings, host_hardware_page page,
+                                          unsigned row)
+{
+    size_t capacity;
+    const char *field = hardware_text_field(settings, page, row, &capacity);
+    return (host_path_edit){field ? strlen(field) : 0, 0};
+}
+
+static int hardware_settings_in_range(bebox_hardware_settings *settings)
+{
+    if (!bebox_hardware_ram_valid(settings->hobbit, settings->ram_mb) ||
+        settings->voodoo_tmu_count < 0 || settings->voodoo_tmu_count > 2)
+        return 0;
+    for (unsigned i = 0; i < host_hardware_rows(HOST_HARDWARE_DISKS); i++) {
+        size_t capacity;
+        const char *field = hardware_text_field(settings, HOST_HARDWARE_DISKS, i, &capacity);
+        if (!field || !memchr(field, 0, capacity)) return 0;
+    }
+    return memchr(settings->tap, 0, sizeof settings->tap) &&
+           memchr(settings->cdide, 0, sizeof settings->cdide) &&
+           memchr(settings->floppy, 0, sizeof settings->floppy) &&
+           memchr(settings->share, 0, sizeof settings->share);
+}
+static void change_instance_settings(bebox_hardware_settings *hardware, bebox_live_settings *runtime,
+                                     host_settings_mode mode, host_hardware_page page, unsigned row, int direction,
+                                     int coarse, int choice)
+{
+    if (page != HOST_HARDWARE_RUNTIME) {
+        change_hardware_setting(hardware, mode, page, row, direction, coarse, choice);
+    } else if (row == HOST_LIVE_SPEED) {
+        runtime->fast = hardware_binary_choice(runtime->fast, direction, choice);
+    } else if (row == HOST_LIVE_SOUND) {
+        runtime->sound = hardware_binary_choice(runtime->sound, direction, choice);
+    } else if (direction) {
+        change_live_setting(runtime, row, direction);
+    }
+}
+
+static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *settings,
+                                 bebox_live_settings *runtime, host_settings_mode mode,
+                                 const char *directory, const char *config, int (*interrupted)(void))
+{
+    if (!owner || !settings || (mode == HOST_SETTINGS_RUNNING && settings->hobbit)) return -1;
+    if (interrupted && interrupted()) return -2;
+    bebox_hardware_settings candidate = *settings;
+    if (mode != HOST_SETTINGS_SUSPENDED && !hardware_settings_in_range(&candidate)) return -1;
+    bebox_live_settings candidate_runtime = runtime ? *runtime : (bebox_live_settings){0};
+
+    const int width = HOST_HARDWARE_WIDTH;
+    host_hardware_page page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_MACHINE;
+    const unsigned page_count = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    const int height = (int)host_hardware_height(page);
+    const char *title = mode == HOST_SETTINGS_RUNNING ? "Blink603 Hardware Settings" : "Blink603 Instance Settings";
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, owner, title, width, height)) return -1;
+    SDL_Window *window = dialog.window;
+    const Uint32 id = SDL_GetWindowID(window);
+    const SDL_bool text_was_active = SDL_IsTextInputActive();
+    unsigned selected = 0;
+    host_path_edit edit = {0};
+    const char *error = "";
+    int pressed_page = -1, pressed_row = -1, pressed_choice = -1;
+    int redraw = 1, present = 0;
+    int result = -1;
+
+#if defined(__APPLE__)
+    void *drag = plat_settings_drag_begin(window);
+#endif
+    if (!text_was_active) SDL_StartTextInput();
+    while (dialog.renderer) {
+        if (interrupted && interrupted()) { result = -2; break; }
+        if (redraw || present) {
+            const unsigned page_height = host_hardware_height(page);
+            if (dialog.height != page_height) {
+                SDL_SetWindowSize(window, width, (int)page_height);
+                if (SDL_RenderSetLogicalSize(dialog.renderer, width, (int)page_height) != 0) break;
+                dialog.height = page_height;
+            }
+            const unsigned scale = ui_output_scale(dialog.renderer, width, dialog.height);
+            if (redraw || scale != dialog.raster.scale) {
+                host_ui_canvas canvas = ui_raster_begin(&dialog.raster, dialog.renderer,
+                                                        width, dialog.height, scale);
+                if (!canvas.pixels) break;
+                host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error);
+                if (ui_dialog_present(&dialog) != 0) break;
+            } else if (ui_dialog_present_cached(&dialog) != 0) {
+                break;
+            }
+            redraw = present = 0;
+        }
+
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+
+        if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
+            redraw = 1;
+            continue;
+        }
+        if (event.type == SDL_WINDOWEVENT) {
+            if (event.window.windowID != id) continue;
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+                pressed_page = pressed_row = pressed_choice = -1;
+            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                event.window.event == SDL_WINDOWEVENT_RESTORED ||
+                event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                || event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED
+#endif
+            ) present = 1;
+            continue;
+        }
+
+        const unsigned rows = host_hardware_rows(page);
+        const unsigned focus_count = rows + 2;
+        size_t capacity = 0;
+        char *field = hardware_text_field(&candidate, page, selected, &capacity);
+        char edit_error[96] = "";
+        int activate = 0;
+        int moved_focus = 0;
+        int browse = 0;
+        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            const unsigned mods = event.key.keysym.mod;
+            pressed_page = pressed_row = pressed_choice = -1;
+            if (key == SDLK_ESCAPE) { result = 0; break; }
+            redraw = 1;
+            if (key == SDLK_TAB && (mods & KMOD_CTRL)) {
+                if (mode != HOST_SETTINGS_SUSPENDED) {
+                    const unsigned step = (mods & KMOD_SHIFT) ? page_count - 1 : 1;
+                    page = (host_hardware_page)((page + step) % page_count);
+                    selected = 0;
+                    moved_focus = 1;
+                }
+            } else if (key == SDLK_TAB || key == SDLK_UP || key == SDLK_DOWN) {
+                const int backwards = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
+                do {
+                    selected = (selected + (backwards ? focus_count - 1 : 1)) % focus_count;
+                } while (!host_hardware_row_enabled(page, selected, candidate.hobbit));
+                moved_focus = 1;
+            } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                if (selected >= rows) activate = 1;
+                else if (field) { selected++; moved_focus = 1; }
+                else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, 0,
+                                               (mods & KMOD_SHIFT) != 0, -1);
+            } else if (field) {
+                if (!event.key.repeat && key == SDLK_o && (mods & (KMOD_CTRL | KMOD_GUI)))
+                    browse = host_hardware_field_has_browser(page, selected);
+                else if (media_path_key(field, capacity, &edit, key, mods, edit_error, sizeof edit_error))
+                    error = "";
+            } else if (selected < rows && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+                change_instance_settings(&candidate, &candidate_runtime, mode, page, selected,
+                                         key == SDLK_RIGHT ? 1 : -1, (mods & KMOD_SHIFT) != 0, -1);
+            }
+        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id && field) {
+            media_path_insert(field, capacity, &edit, event.text.text, 0, edit_error, sizeof edit_error);
+            error = "";
+            redraw = 1;
+        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            SDL_free(event.drop.file);
+        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+                   event.button.windowID == id &&
+                   event.button.button == SDL_BUTTON_LEFT) {
+            const int tab = host_hardware_tab_hit(event.button.x, event.button.y, mode);
+            int choice;
+            const int hit = host_hardware_control_hit(page, mode, candidate.hobbit,
+                                                      event.button.x, event.button.y, &choice);
+            if (event.type == SDL_MOUSEBUTTONDOWN) {
+                pressed_page = tab;
+                pressed_row = hit;
+                pressed_choice = choice;
+                continue;
+            }
+            if (tab >= 0 && tab == pressed_page) {
+                page = (host_hardware_page)tab;
+                selected = 0;
+                moved_focus = 1;
+                redraw = 1;
+            } else if (hit >= 0 && hit == pressed_row && choice == pressed_choice) {
+                redraw = 1;
+                if (selected != (unsigned)hit)
+                    edit = hardware_path_focus(&candidate, page, (unsigned)hit);
+                selected = (unsigned)hit;
+                error = "";
+                activate = selected >= rows;
+                field = hardware_text_field(&candidate, page, selected, &capacity);
+                if (field) {
+                    if (choice == 2) {
+                        browse = 1;
+                    } else if (choice == 1 && *field) {
+                        field[0] = 0;
+                        edit = (host_path_edit){0};
+                    } else {
+                        edit.caret = host_hardware_path_caret_at(page, selected, field, edit, event.button.x);
+                        edit.all_selected = 0;
+                    }
+                } else if (!activate && choice >= 0) {
+                    change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, choice ? 1 : -1,
+                                             (SDL_GetModState() & KMOD_SHIFT) != 0, choice);
+                }
+            }
+            pressed_page = pressed_row = pressed_choice = -1;
+        }
+        if (edit_error[0]) error = "The value is too long or contains a line break.";
+        if (moved_focus) {
+            edit = hardware_path_focus(&candidate, page, selected);
+            error = "";
+        }
+        if (browse) {
+            const char *current = field;
+            char path[PATH_MAX];
+            if (directory && field[0] != '/') {
+                if (!file_picker_join(path, sizeof path, directory, field)) {
+                    error = "The image path is too long.";
+                    continue;
+                }
+                current = path;
+            }
+            const enum file_picker_kind kind = page == HOST_HARDWARE_ADVANCED && selected == HOST_ADV_CDIDE ? FILE_PICK_CD : FILE_PICK_IMAGE;
+            const int choice = run_file_picker(window, current, kind,
+                                               field, capacity, interrupted);
+            if (choice == -2) { result = -2; break; }
+            if (choice > 0) {
+                if (directory) bebox_instance_relativize_path(directory, field);
+                edit = (host_path_edit){.caret = strlen(field)};
+                error = "";
+            } else if (choice < 0) {
+                error = "Could not open the file picker.";
+            }
+            continue;
+        }
+        if (activate) {
+            if (selected == rows) {
+                if (candidate.nat || candidate.tap[0]) candidate.net = 1;
+                if (candidate.nat && candidate.tap[0]) {
+                    error = "Clear the TAP/UDP endpoint when using NAT.";
+                    continue;
+                }
+                if (plat_net_nat_validate_forwards(candidate.netforward) != 0) {
+                    error = "Port rules must use tcp:HOST:GUEST or udp:HOST:GUEST.";
+                    continue;
+                }
+                if (plat_joystick_validate(candidate.joystick) != 0) {
+                    error = "Use comma-separated device indices or -.";
+                    continue;
+                }
+                unsigned serial_slot = 0;
+                while (serial_slot < 4 && plat_serial_validate(candidate.serial_port[serial_slot]) == 0)
+                    ++serial_slot;
+                if (serial_slot < 4) {
+                    error = "Check the Serial tab for an invalid backend.";
+                    continue;
+                }
+                if (directory && mode != HOST_SETTINGS_SUSPENDED) {
+                    for (unsigned i = 0; i < sizeof candidate.hd / sizeof candidate.hd[0]; ++i)
+                        bebox_instance_relativize_path(directory, candidate.hd[i]);
+                    for (unsigned i = 0; i < sizeof candidate.scsi / sizeof candidate.scsi[0]; ++i)
+                        bebox_instance_relativize_path(directory, candidate.scsi[i]);
+                    bebox_instance_relativize_path(directory, candidate.cdide);
+                    bebox_instance_relativize_path(directory, candidate.floppy);
+                    bebox_instance_relativize_path(directory, candidate.share);
+                    for (unsigned i = 0; i < 4; ++i)
+                        if (!strncmp(candidate.serial_port[i], "file:", 5))
+                            bebox_instance_relativize_path(directory, candidate.serial_port[i] + 5);
+                }
+                if (config && bebox_setup_save_settings(config,
+                        mode == HOST_SETTINGS_SUSPENDED ? NULL : &candidate, &candidate_runtime) != 0) {
+                    error = "Could not save instance settings.";
+                    continue;
+                }
+                if (!config) *settings = candidate;
+                result = 1;
+            }
+            else result = 0;
+            break;
+        }
+    }
+    if (!text_was_active) SDL_StopTextInput();
+#if defined(__APPLE__)
+    plat_settings_drag_end(drag);
+#endif
+    return ui_modal_close(&dialog, result);
+}
+#endif
+
+int plat_run_hardware_settings(bebox_hardware_settings *settings, int (*interrupted)(void))
+{
+#if defined(BEBOX_HAVE_SDL2)
+    return run_instance_settings(g_video.win, settings, NULL, HOST_SETTINGS_RUNNING,
+                                 g_managed_instance ? "." : NULL, NULL, interrupted);
+#else
+    return -1;
+#endif
+}
+
+#include "instance_manager.inc"
+
+int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
+                       int (*apply)(void *, unsigned, const char *, char *, size_t),
+                       void *user, int (*interrupted)(void), int floppy)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (!g_video.win || !slots || !count || !apply) return -1;
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!driver || !strcmp(driver, "dummy") || !strcmp(driver, "offscreen")) return -1;
+    const int width = HOST_CD_WIDTH, height = HOST_CD_HEIGHT;
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, g_video.win, floppy ? "Blink603 Floppy Drive" : "Blink603 CD Drive",
+                       width, height)) return -1;
+    SDL_Window *window = dialog.window;
+    const Uint32 id = SDL_GetWindowID(window);
+    const Uint8 drop_state = SDL_EventState(SDL_DROPFILE, SDL_QUERY);
+    const SDL_bool text_was_active = SDL_IsTextInputActive();
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+    if (!text_was_active) SDL_StartTextInput();
+
+    char path[sizeof ((bebox_machine_setup *)0)->image] = "";
+    host_path_edit edit = {0};
+    char error[128] = "";
+    unsigned drive = 0, selected = HOST_CD_PATH;
+    int pressed = -1;
+    unsigned pressed_drive = 0;
+    int result = -1;
+    while (dialog.renderer) {
+        if (interrupted && interrupted()) { result = -2; break; }
+        host_ui_canvas canvas = ui_dialog_begin(&dialog);
+        if (!canvas.pixels) break;
+        host_cd_draw(canvas, slots, count, drive, selected,
+                     path, edit, error, floppy);
+        if (ui_dialog_present(&dialog) != 0) break;
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+
+        int action = -1;
+        if (event.type == SDL_TEXTINPUT && event.text.windowID == id && selected == HOST_CD_PATH) {
+            media_path_insert(path, sizeof path, &edit, event.text.text, 0, error, sizeof error);
+        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            if (event.drop.windowID == id && event.type == SDL_DROPFILE) {
+                media_path_insert(path, sizeof path, &edit, event.drop.file, 1, error, sizeof error);
+                selected = HOST_CD_PATH;
+            }
+            SDL_free(event.drop.file);
+        } else if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            const unsigned mods = event.key.keysym.mod;
+            if (key == SDLK_ESCAPE) { result = 0; break; }
+            if (selected == HOST_CD_PATH &&
+                media_path_key(path, sizeof path, &edit, key, mods, error, sizeof error))
+                continue;
+            if (key == SDLK_TAB) {
+                const unsigned step = (mods & KMOD_SHIFT) ? HOST_CD_ROWS - 1 : 1;
+                do { selected = (selected + step) % HOST_CD_ROWS; }
+                while (selected == HOST_CD_EJECT && !slots[drive].mounted);
+            } else if (selected == HOST_CD_DRIVE && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
+                drive = (drive + (key == SDLK_LEFT ? count - 1 : 1)) % count;
+                error[0] = 0;
+            } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER)) {
+                if (selected == HOST_CD_DRIVE) selected = HOST_CD_PATH;
+                else action = selected == HOST_CD_PATH ? HOST_CD_MOUNT : (int)selected;
+            } else if (!event.key.repeat && key == SDLK_SPACE && selected >= HOST_CD_BROWSE) {
+                action = (int)selected;
+            }
+        } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == id &&
+                   event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            pressed = -1;
+        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+                   event.button.windowID == id &&
+                   event.button.button == SDL_BUTTON_LEFT) {
+            unsigned hit_drive = drive;
+            const int hit = host_cd_hit(event.button.x, event.button.y, count, &hit_drive);
+            if (event.type == SDL_MOUSEBUTTONDOWN) {
+                pressed = hit;
+                pressed_drive = hit_drive;
+                continue;
+            }
+            const int clicked = hit >= 0 && hit == pressed && hit_drive == pressed_drive;
+            pressed = -1;
+            if (!clicked || (hit == HOST_CD_EJECT && !slots[drive].mounted)) continue;
+            selected = (unsigned)hit;
+            if (hit == HOST_CD_PATH) {
+                edit.caret = host_path_caret_at(path, edit, HOST_CD_WIDTH, event.button.x);
+                edit.all_selected = 0;
+            } else if (hit == HOST_CD_DRIVE) {
+                drive = hit_drive;
+                error[0] = 0;
+            } else {
+                action = hit;
+            }
+        }
+        if (action == HOST_CD_CANCEL) { result = 0; break; }
+        if (action == HOST_CD_BROWSE) {
+            const char *current = *path ? path : slots[drive].mounted;
+            const int choice = run_file_picker(window, current, floppy ? FILE_PICK_IMAGE : FILE_PICK_CD,
+                                               path, sizeof path, interrupted);
+            if (choice == -2) { result = -2; break; }
+            if (choice > 0) {
+                edit = (host_path_edit){.caret = strlen(path)};
+                error[0] = 0;
+                selected = HOST_CD_PATH;
+            } else if (choice < 0) {
+                snprintf(error, sizeof error, "%s", "Could not open the file picker.");
+            }
+            continue;
+        }
+        if (action == HOST_CD_MOUNT && !*path) {
+            snprintf(error, sizeof error, "%s", floppy ? "Enter the path to a floppy image."
+                                                        : "Enter the path to an ISO or CUE file.");
+            selected = HOST_CD_PATH;
+            continue;
+        }
+        const int eject = action == HOST_CD_EJECT && slots[drive].mounted;
+        if (action == HOST_CD_MOUNT || eject) {
+            error[0] = 0;
+            if (apply(user, slots[drive].id, eject ? NULL : path, error, sizeof error) == 0) {
+                result = 1;
+                break;
+            }
+        }
+    }
+    if (!text_was_active) SDL_StopTextInput();
+    SDL_EventState(SDL_DROPFILE, drop_state);
+    return ui_modal_close(&dialog, result);
+#else
+    return -1;
+#endif
+}
+
+/* Audio */
+
+#if defined(BEBOX_HAVE_SDL2)
+static SDL_AudioDeviceID audio_device;
+static void (*audio_callback)(int16_t *, int);
+static int audio_init_owned;
+
+static void plat_sdl2_audio_cb(void *userdata, Uint8 *stream, int len)
+{
+    (void)userdata;
+    if (len > 0) audio_callback((int16_t *)stream, len);
+}
+#endif
+
+int plat_audio_open(void (*cb)(int16_t *stream, int len))
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (!cb || audio_device) return -1;
+    if (!SDL_WasInit(SDL_INIT_AUDIO)) {
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+            fprintf(stderr, "plat: no audio (%s)\n", SDL_GetError());
+            return -1;
+        }
+        audio_init_owned = 1;
+    }
+
+    /* SDL opens the device paused. The caller starts it after initializing
+     * the callback's guest and recording state. */
+    SDL_AudioSpec want = {0};
+    want.freq = PLAT_AUDIO_RATE;
+    want.format = AUDIO_S16SYS;
+    want.channels = PLAT_AUDIO_CHANNELS;
+    want.samples = PLAT_AUDIO_SAMPLES;
+    want.callback = plat_sdl2_audio_cb;
+    audio_device = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+    if (!audio_device) {
+        fprintf(stderr, "plat: no audio (%s)\n", SDL_GetError());
+        plat_audio_close();
+        return -1;
+    }
+    audio_callback = cb;
+    return 0;
+#else
+    (void)cb;
+    return -1;
+#endif
+}
+
+void plat_audio_pause(int pause_on)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (audio_device) SDL_PauseAudioDevice(audio_device, !!pause_on);
+#else
+    (void)pause_on;
+#endif
+}
+
+void plat_audio_close(void)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (audio_device) SDL_CloseAudioDevice(audio_device);
+    audio_device = 0;
+    audio_callback = NULL;
+    if (audio_init_owned) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    audio_init_owned = 0;
+#endif
+}
+
+/* Input */
+
+typedef struct {
+    double at;      /* Guest seconds. */
+    unsigned code;
+    double hold;
+    unsigned state;
+} plat_key_event;
+
+static plat_key_event *g_keys;
+static size_t          g_key_count;
+
+int plat_input_script_load(const char *spec)
+{
+    if (!spec) return -1;
+
+    free(g_keys);
+    g_keys      = NULL;
+    g_key_count = 0;
+
+    if (*spec == '\0') return 0;
+
+    size_t cap = 0;
+    const char *p = spec;
+
+    while (*p) {
+        char *end = NULL;
+        double at = strtod(p, &end);
+
+        if (end == p || *end != ':' || !isfinite(at) || at < 0) {
+            free(g_keys);
+            g_keys = NULL;
+            g_key_count = 0;
+            return -1;
+        }
+        p = end + 1;
+
+        unsigned long code = strtoul(p, &end, 16);
+        if (end == p || code == 0 || code > 0xff) {
+            free(g_keys);
+            g_keys = NULL;
+            g_key_count = 0;
+            return -1;
+        }
+        p = end;
+
+        double hold = 0.0;
+        if (*p == ':') {
+            p++;
+            double h = strtod(p, &end);
+            if (end == p || !isfinite(h) || h < 0 || !isfinite(at + h)) {
+                free(g_keys);
+                g_keys = NULL;
+                g_key_count = 0;
+                return -1;
+            }
+            hold = h;
+            p = end;
+        }
+
+        if (g_key_count == cap) {
+            size_t ncap = cap ? cap * 2 : 8;
+            plat_key_event *n = realloc(g_keys, ncap * sizeof(*n));
+            if (!n) {
+                free(g_keys);
+                g_keys = NULL;
+                g_key_count = 0;
+                return -1;
+            }
+            g_keys = n;
+            cap = ncap;
+        }
+        g_keys[g_key_count].at   = at;
+        g_keys[g_key_count].code = code;
+        g_keys[g_key_count].hold = hold;
+        g_keys[g_key_count].state = code & 0x80 ? 1 : 0;
+        g_key_count++;
+
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p != '\0') {
+            free(g_keys);
+            g_keys = NULL;
+            g_key_count = 0;
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+/* Map SDL scancodes to PS/2 set 1. Zero entries are not forwarded. */
+enum { PS2_EXTENDED = 0x100, PS2_EXTENDED_PREFIX = 0xe0 };
+static const uint16_t k_scancode_map[SDL_NUM_SCANCODES] = {
+    [SDL_SCANCODE_ESCAPE]       = 0x01,
+    [SDL_SCANCODE_1]            = 0x02,
+    [SDL_SCANCODE_2]            = 0x03,
+    [SDL_SCANCODE_3]            = 0x04,
+    [SDL_SCANCODE_4]            = 0x05,
+    [SDL_SCANCODE_5]            = 0x06,
+    [SDL_SCANCODE_6]            = 0x07,
+    [SDL_SCANCODE_7]            = 0x08,
+    [SDL_SCANCODE_8]            = 0x09,
+    [SDL_SCANCODE_9]            = 0x0a,
+    [SDL_SCANCODE_0]            = 0x0b,
+    [SDL_SCANCODE_MINUS]        = 0x0c,
+    [SDL_SCANCODE_EQUALS]       = 0x0d,
+    [SDL_SCANCODE_BACKSPACE]    = 0x0e,
+    [SDL_SCANCODE_TAB]          = 0x0f,
+    [SDL_SCANCODE_Q]            = 0x10,
+    [SDL_SCANCODE_W]            = 0x11,
+    [SDL_SCANCODE_E]            = 0x12,
+    [SDL_SCANCODE_R]            = 0x13,
+    [SDL_SCANCODE_T]            = 0x14,
+    [SDL_SCANCODE_Y]            = 0x15,
+    [SDL_SCANCODE_U]            = 0x16,
+    [SDL_SCANCODE_I]            = 0x17,
+    [SDL_SCANCODE_O]            = 0x18,
+    [SDL_SCANCODE_P]            = 0x19,
+    [SDL_SCANCODE_LEFTBRACKET]  = 0x1a,
+    [SDL_SCANCODE_RIGHTBRACKET] = 0x1b,
+    [SDL_SCANCODE_RETURN]       = 0x1c,
+    [SDL_SCANCODE_LCTRL]        = 0x1d,
+    [SDL_SCANCODE_A]            = 0x1e,
+    [SDL_SCANCODE_S]            = 0x1f,
+    [SDL_SCANCODE_D]            = 0x20,
+    [SDL_SCANCODE_F]            = 0x21,
+    [SDL_SCANCODE_G]            = 0x22,
+    [SDL_SCANCODE_H]            = 0x23,
+    [SDL_SCANCODE_J]            = 0x24,
+    [SDL_SCANCODE_K]            = 0x25,
+    [SDL_SCANCODE_L]            = 0x26,
+    [SDL_SCANCODE_SEMICOLON]    = 0x27,
+    [SDL_SCANCODE_APOSTROPHE]   = 0x28,
+    [SDL_SCANCODE_GRAVE]        = 0x29,
+    [SDL_SCANCODE_LSHIFT]       = 0x2a,
+    [SDL_SCANCODE_BACKSLASH]    = 0x2b,
+    [SDL_SCANCODE_Z]            = 0x2c,
+    [SDL_SCANCODE_X]            = 0x2d,
+    [SDL_SCANCODE_C]            = 0x2e,
+    [SDL_SCANCODE_V]            = 0x2f,
+    [SDL_SCANCODE_B]            = 0x30,
+    [SDL_SCANCODE_N]            = 0x31,
+    [SDL_SCANCODE_M]            = 0x32,
+    [SDL_SCANCODE_COMMA]        = 0x33,
+    [SDL_SCANCODE_PERIOD]       = 0x34,
+    [SDL_SCANCODE_SLASH]        = 0x35,
+    [SDL_SCANCODE_RSHIFT]       = 0x36,
+    [SDL_SCANCODE_KP_MULTIPLY]  = 0x37,
+    [SDL_SCANCODE_LALT]         = 0x38,
+    [SDL_SCANCODE_SPACE]        = 0x39,
+    [SDL_SCANCODE_CAPSLOCK]     = 0x3a,
+    [SDL_SCANCODE_F1]           = 0x3b,
+    [SDL_SCANCODE_F2]           = 0x3c,
+    [SDL_SCANCODE_F3]           = 0x3d,
+    [SDL_SCANCODE_F4]           = 0x3e,
+    [SDL_SCANCODE_F5]           = 0x3f,
+    [SDL_SCANCODE_F6]           = 0x40,
+    [SDL_SCANCODE_F7]           = 0x41,
+    [SDL_SCANCODE_F8]           = 0x42,
+    [SDL_SCANCODE_F9]           = 0x43,
+    [SDL_SCANCODE_F10]          = 0x44,
+    [SDL_SCANCODE_NUMLOCKCLEAR] = 0x45,
+    [SDL_SCANCODE_SCROLLLOCK]   = 0x46,
+    [SDL_SCANCODE_KP_7]         = 0x47,
+    [SDL_SCANCODE_KP_8]         = 0x48,
+    [SDL_SCANCODE_KP_9]         = 0x49,
+    [SDL_SCANCODE_KP_MINUS]     = 0x4a,
+    [SDL_SCANCODE_KP_4]         = 0x4b,
+    [SDL_SCANCODE_KP_5]         = 0x4c,
+    [SDL_SCANCODE_KP_6]         = 0x4d,
+    [SDL_SCANCODE_KP_PLUS]      = 0x4e,
+    [SDL_SCANCODE_KP_1]         = 0x4f,
+    [SDL_SCANCODE_KP_2]         = 0x50,
+    [SDL_SCANCODE_KP_3]         = 0x51,
+    [SDL_SCANCODE_KP_0]         = 0x52,
+    [SDL_SCANCODE_KP_PERIOD]    = 0x53,
+    [SDL_SCANCODE_F11]          = 0x57,
+    [SDL_SCANCODE_F12]          = 0x58,
+    [SDL_SCANCODE_NONUSBACKSLASH] = 0x56,
+    [SDL_SCANCODE_KP_ENTER]     = PS2_EXTENDED | 0x1c,
+    [SDL_SCANCODE_RCTRL]        = PS2_EXTENDED | 0x1d,
+    [SDL_SCANCODE_KP_DIVIDE]    = PS2_EXTENDED | 0x35,
+    [SDL_SCANCODE_RALT]         = PS2_EXTENDED | 0x38,
+    [SDL_SCANCODE_HOME]         = PS2_EXTENDED | 0x47,
+    [SDL_SCANCODE_UP]           = PS2_EXTENDED | 0x48,
+    [SDL_SCANCODE_PAGEUP]       = PS2_EXTENDED | 0x49,
+    [SDL_SCANCODE_LEFT]         = PS2_EXTENDED | 0x4b,
+    [SDL_SCANCODE_RIGHT]        = PS2_EXTENDED | 0x4d,
+    [SDL_SCANCODE_END]          = PS2_EXTENDED | 0x4f,
+    [SDL_SCANCODE_DOWN]         = PS2_EXTENDED | 0x50,
+    [SDL_SCANCODE_PAGEDOWN]     = PS2_EXTENDED | 0x51,
+    [SDL_SCANCODE_INSERT]       = PS2_EXTENDED | 0x52,
+    [SDL_SCANCODE_DELETE]       = PS2_EXTENDED | 0x53,
+    [SDL_SCANCODE_LGUI]         = PS2_EXTENDED | 0x5b,
+    [SDL_SCANCODE_RGUI]         = PS2_EXTENDED | 0x5c,
+    [SDL_SCANCODE_APPLICATION]  = PS2_EXTENDED | 0x5d,
+};
+
+#define PS2_BREAK_PREFIX 0xf0u
+#endif /* BEBOX_HAVE_SDL2 */
+
+typedef int (*plat_key_sink)(void *user, uint8_t scancode);
+
+static plat_key_sink g_key_sink;
+static void         *g_key_sink_user;
+static int           g_mouse_x, g_mouse_y, g_mouse_buttons;
+static int (*g_mouse_sink)(void *, int, int, unsigned);
+static void *g_mouse_sink_user;
+static void (*g_host_action)(void *, host_ui_action);
+static void *g_host_action_user;
+#if defined(BEBOX_HAVE_SDL2)
+static int g_host_press;
+static host_ui_action g_host_press_action;
+static Uint8 g_menu_key_down[SDL_NUM_SCANCODES];
+#endif
+static int (*g_host_key)(void *, plat_host_key);
+static void *g_host_key_user;
+static unsigned g_consumed_host_keys;
+static int g_release_key_down;
+#if defined(BEBOX_HAVE_SDL2)
+static int g_mouse_grabbed, g_mouse_capture_unavailable;
+#endif
+
+void plat_input_set_host_key(void *user, int (*handler)(void *, plat_host_key))
+{
+    g_host_key = handler;
+    g_host_key_user = user;
+    g_consumed_host_keys = 0;
+}
+
+void plat_input_set_host_action(void *user, void (*handler)(void *, host_ui_action))
+{
+    g_host_action = handler;
+    g_host_action_user = user;
+#if defined(BEBOX_HAVE_SDL2)
+    g_host_press = 0;
+    g_host_press_action = HOST_UI_NONE;
+    g_video.menu_open = 0;
+#endif
+}
+
+void plat_input_set_sink(void *user, int (*sink)(void *, uint8_t))
+{
+    g_key_sink_user = user;
+    g_key_sink      = sink;
+}
+
+void plat_input_set_mouse_sink(void *user, int (*sink)(void *, int, int, unsigned))
+{
+    g_mouse_sink_user = user;
+    g_mouse_sink = sink;
+}
+
+#if defined(BEBOX_HAVE_SDL2)
+static void video_pointer_size(int *width, int *height)
+{
+    *width = g_video.width;
+    *height = g_video.height;
+    if (g_video.win && fixed_chrome(g_video.ui_top, g_video.ui_rows))
+        SDL_GetWindowSize(g_video.win, width, height);
+}
+
+static int host_chrome_y(int x, int y, int width, int height)
+{
+    if (!g_video.open || x < 0 || x >= width || y < 0 || y >= height)
+        return -1;
+    if (y < g_video.ui_top) return y;
+    return y >= height - (g_video.ui_rows - g_video.ui_top) ? y - (height - g_video.ui_rows) : -1;
+}
+
+static int video_guest_contains(int x, int y, int width, int height)
+{
+    SDL_Rect area = {0, 0, width, height};
+    if (fixed_chrome(g_video.ui_top, g_video.ui_rows))
+        area = video_guest_view(width, height);
+    return SDL_PointInRect(&(SDL_Point){x, y}, &area);
+}
+
+static void forward_mouse(int dx, int dy)
+{
+    if (!g_mouse_sink) return;
+    /* SDL uses down-positive Y and left/middle/right button order. */
+    const unsigned buttons = (g_mouse_buttons & 1) |
+                             ((g_mouse_buttons & 2) << 1) |
+                             ((g_mouse_buttons & 4) >> 1);
+    do {
+        const int x = dx < -127 ? -127 : dx > 127 ? 127 : dx;
+        const int y = dy < -127 ? -127 : dy > 127 ? 127 : dy;
+        if (!g_mouse_sink(g_mouse_sink_user, x, -y, buttons)) break;
+        dx -= x;
+        dy -= y;
+    } while (dx || dy);
+}
+
+static void release_mouse_capture(void)
+{
+    if (!g_mouse_grabbed) return;
+    g_mouse_grabbed = 0;
+    SDL_SetRelativeMouseMode(SDL_FALSE);
+    if (g_mouse_buttons) {
+        g_mouse_buttons = 0;
+        forward_mouse(0, 0);
+    }
+}
+#endif
+
+#if defined(BEBOX_HAVE_SDL2)
+static void video_hover(host_ui_status *status, int width, int height)
+{
+    status->mouse_captured = g_mouse_grabbed;
+    if (!g_mouse_grabbed && SDL_GetMouseFocus() == g_video.win) {
+        const int y = host_chrome_y(g_mouse_x, g_mouse_y, width, height);
+        const host_ui_action action = host_ui_hit((unsigned)width, g_mouse_x, y);
+        status->hover = host_ui_action_enabled(action, status) ? action : HOST_UI_NONE;
+    }
+}
+
+static int action_enabled(host_ui_action action)
+{
+    return (g_video.enabled_actions & (1u << action)) != 0;
+}
+
+static void dispatch_host_action(host_ui_action action)
+{
+    if (!action_enabled(action)) return;
+    g_video.menu_open = action == HOST_UI_MENU && !g_video.menu_open;
+    if (g_video.menu_open) {
+        g_video.menu_selected = HOST_UI_NONE;
+    } else if (action != HOST_UI_MENU && g_host_action) {
+        g_host_action(g_host_action_user, action);
+    }
+}
+
+static void menu_step(int direction)
+{
+    int row = direction > 0 ? -1 : HOST_UI_MENU_COUNT;
+    for (unsigned i = 0; i < HOST_UI_MENU_COUNT; ++i)
+        if (host_ui_menu_action(i) == g_video.menu_selected) row = (int)i;
+    for (unsigned i = 0; i < HOST_UI_MENU_COUNT; ++i) {
+        row = (row + direction + HOST_UI_MENU_COUNT) % HOST_UI_MENU_COUNT;
+        const host_ui_action action = host_ui_menu_action((unsigned)row);
+        if (action_enabled(action)) {
+            g_video.menu_selected = action;
+            return;
+        }
+    }
+}
+
+static int handle_menu_key(SDL_Scancode key, int down, int repeat)
+{
+    if (!down && g_menu_key_down[key]) {
+        g_menu_key_down[key] = 0;
+        return 1;
+    }
+    if (!g_video.menu_open) {
+        if (down && !repeat && !g_mouse_grabbed && key == SDL_SCANCODE_F4 &&
+            g_video.win && SDL_GetKeyboardFocus() == g_video.win && action_enabled(HOST_UI_MENU)) {
+            g_menu_key_down[key] = 1;
+            dispatch_host_action(HOST_UI_MENU);
+            menu_step(1);
+            return 1;
+        }
+        return down && g_menu_key_down[key];
+    }
+    /* Guest-owned keys keep their original owner until release. */
+    if (!down) return 0;
+    if (repeat && !g_menu_key_down[key]) return 1;
+    g_menu_key_down[key] = 1;
+    switch (key) {
+    case SDL_SCANCODE_ESCAPE:
+    case SDL_SCANCODE_F4:
+        if (!repeat) g_video.menu_open = 0;
+        break;
+    case SDL_SCANCODE_UP: menu_step(-1); break;
+    case SDL_SCANCODE_DOWN: menu_step(1); break;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER:
+        if (!repeat && g_video.menu_selected != HOST_UI_NONE) dispatch_host_action(g_video.menu_selected);
+        break;
+    default: break;
+    }
+    return 1;
+}
+#endif
+
+void plat_input_script_advance(double seconds)
+{
+    if (!g_key_sink) return;
+    for (;;) {
+        plat_key_event *next = NULL;
+        double due = 0;
+        for (size_t i = 0; i < g_key_count; i++) {
+            plat_key_event *event = &g_keys[i];
+            if (event->state == 3) continue;
+            const double time = event->at + (event->state ? event->hold : 0);
+            if (time <= seconds && (!next || time < due)) {
+                next = event;
+                due = time;
+            }
+        }
+        if (!next) return;
+        const uint8_t byte = next->state == 1 ? 0xf0 : (uint8_t)(next->code & 0x7f);
+        if (!g_key_sink(g_key_sink_user, byte)) return;
+        next->state++;
+    }
+}
+
+int plat_input_poll(void)
+{
+    int forwarded = 0;
+
+#if defined(BEBOX_HAVE_SDL2)
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ui_about_requested(&ev)) {
+            release_mouse_capture();
+            g_video.menu_open = 0;
+            if (g_host_action) g_host_action(g_host_action_user, HOST_UI_ABOUT);
+            else if (plat_video_about(NULL) == -2) {
+                g_video.open = 0;
+                return -1;
+            }
+            continue;
+        }
+        switch (ev.type) {
+        case SDL_QUIT:
+            release_mouse_capture();
+            if (g_host_key && g_host_key(g_host_key_user, PLAT_HOST_CLOSE)) break;
+            g_video.open = 0;
+            return -1;
+
+        case SDL_WINDOWEVENT:
+            if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST && g_video.win &&
+                ev.window.windowID == SDL_GetWindowID(g_video.win)) {
+                g_host_press = 0;
+                g_video.menu_open = 0;
+                release_mouse_capture();
+            }
+            break;
+
+        case SDL_KEYDOWN:
+        case SDL_KEYUP: {
+            SDL_Scancode sc = ev.key.keysym.scancode;
+            if ((unsigned)sc >= SDL_NUM_SCANCODES) break;
+            const int is_down = ev.type == SDL_KEYDOWN;
+            if (handle_menu_key(sc, is_down, ev.key.repeat)) break;
+            if (sc == SDL_SCANCODE_F12) {
+#if defined(__APPLE__)
+                const unsigned release_mod = KMOD_CTRL;
+#else
+                const unsigned release_mod = KMOD_RCTRL;
+#endif
+                if (is_down && !ev.key.repeat && (ev.key.keysym.mod & release_mod)) {
+                    g_release_key_down = 1;
+                    release_mouse_capture();
+                    break;
+                }
+                if (!is_down && g_release_key_down) {
+                    g_release_key_down = 0;
+                    break;
+                }
+            }
+            if (sc == SDL_SCANCODE_RETURN) {
+                const unsigned bit = 1u << PLAT_HOST_FULLSCREEN;
+                if (!is_down && (g_consumed_host_keys & bit)) {
+                    g_consumed_host_keys &= ~bit;
+                    break;
+                }
+                if (is_down && !ev.key.repeat && (ev.key.keysym.mod & KMOD_ALT) &&
+                    g_host_key && g_host_key(g_host_key_user, PLAT_HOST_FULLSCREEN)) {
+                    g_consumed_host_keys |= bit;
+                    break;
+                }
+            }
+            if (sc == SDL_SCANCODE_F10 || sc == SDL_SCANCODE_F11) {
+                const plat_host_key action = sc == SDL_SCANCODE_F10 ? PLAT_HOST_SPEED : PLAT_HOST_SHARE_SYNC;
+                const unsigned bit = 1u << action;
+                if (!is_down && (g_consumed_host_keys & bit)) {
+                    g_consumed_host_keys &= ~bit;
+                    break;
+                }
+                if (is_down && !ev.key.repeat && (ev.key.keysym.mod & KMOD_RCTRL) &&
+                    g_host_key && g_host_key(g_host_key_user, action)) {
+                    g_consumed_host_keys |= bit;
+                    break;
+                }
+            }
+            const uint16_t code = k_scancode_map[sc];
+            if (!code || (is_down && ev.key.repeat)) break;
+            if (g_key_sink) {
+                if (code & PS2_EXTENDED) g_key_sink(g_key_sink_user, PS2_EXTENDED_PREFIX);
+                if (!is_down) g_key_sink(g_key_sink_user, PS2_BREAK_PREFIX);
+                g_key_sink(g_key_sink_user, (uint8_t)code);
+            }
+            forwarded++;
+            break;
+        }
+
+        case SDL_MOUSEMOTION: {
+            g_mouse_x = ev.motion.x;
+            g_mouse_y = ev.motion.y;
+            if (g_video.menu_open) {
+                g_video.menu_selected = host_ui_menu_hit(g_mouse_x, g_mouse_y);
+                break;
+            }
+            int w, h;
+            video_pointer_size(&w, &h);
+            if (g_mouse_grabbed || (!g_host_press && (!g_video.win ||
+                (g_mouse_capture_unavailable && video_guest_contains(g_mouse_x, g_mouse_y, w, h))) &&
+                host_chrome_y(g_mouse_x, g_mouse_y, w, h) < 0))
+                forward_mouse(ev.motion.xrel, ev.motion.yrel);
+            break;
+        }
+
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP: {
+            uint32_t bit = 0;
+            if (ev.button.button == SDL_BUTTON_LEFT)   bit = 0x1;
+            else if (ev.button.button == SDL_BUTTON_MIDDLE) bit = 0x2;
+            else if (ev.button.button == SDL_BUTTON_RIGHT)  bit = 0x4;
+            const int down = ev.type == SDL_MOUSEBUTTONDOWN;
+            const int x = ev.button.x, y = ev.button.y;
+            int w, h;
+            video_pointer_size(&w, &h);
+            const int chrome_y = g_mouse_grabbed ? -1 : host_chrome_y(x, y, w, h);
+            g_mouse_x = x;
+            g_mouse_y = y;
+            if (!bit) break;
+            if (g_video.menu_open) {
+                if (bit != 1) break;
+                const host_ui_action action = host_ui_menu_hit(x, y);
+                if (down) {
+                    g_host_press_action = action;
+                    if (action == HOST_UI_NONE) {
+                        g_video.menu_open = 0;
+                        g_host_press = 1;  /* The dismissal click belongs to the host. */
+                    }
+                } else if (action != HOST_UI_NONE && action == g_host_press_action) {
+                    g_host_press_action = HOST_UI_NONE;
+                    dispatch_host_action(action);
+                } else {
+                    g_host_press_action = HOST_UI_NONE;
+                }
+                break;
+            }
+            if (down && chrome_y >= 0) {
+                if (bit == 1) {
+                    g_host_press = 1;
+                    g_host_press_action = host_ui_hit((unsigned)w, x, chrome_y);
+                }
+                break;
+            }
+            if (!down && bit == 1 && g_host_press) {
+                g_host_press = 0;
+                const host_ui_action pressed = g_host_press_action;
+                g_host_press_action = HOST_UI_NONE;
+                if (chrome_y >= 0 && pressed == host_ui_hit((unsigned)w, x, chrome_y))
+                    dispatch_host_action(pressed);
+                break;
+            }
+            if (down && !g_mouse_grabbed && g_video.win && !video_guest_contains(x, y, w, h))
+                break;
+            if (down && !g_mouse_grabbed && !g_mouse_capture_unavailable && g_video.win && g_mouse_sink) {
+                if (SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
+                    g_mouse_grabbed = 1;
+                    break;  /* The initial click only transfers mouse control. */
+                }
+                g_mouse_capture_unavailable = 1;
+            }
+            if (down) g_mouse_buttons |= (int)bit;
+            else if (g_mouse_buttons & bit) g_mouse_buttons &= ~(int)bit;
+            else break;
+            forward_mouse(0, 0);
+            break;
+        }
+
+        default:
+            break;
+        }
+    }
+#endif
+    return forwarded ? 1 : 0;
+}
+
+void plat_input_mouse(int *x, int *y, int *buttons)
+{
+    if (x)       *x       = g_mouse_x;
+    if (y)       *y       = g_mouse_y;
+    if (buttons) *buttons = g_mouse_buttons;
+}
+
+void plat_input_reset(void)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    release_mouse_capture();
+#endif
+    g_mouse_x = g_mouse_y = g_mouse_buttons = 0;
+    g_release_key_down = 0;
+#if defined(BEBOX_HAVE_SDL2)
+    g_mouse_capture_unavailable = 0;
+    memset(g_menu_key_down, 0, sizeof g_menu_key_down);
+#endif
+    g_key_sink = NULL;
+    g_key_sink_user = NULL;
+    plat_input_set_mouse_sink(NULL, NULL);
+    plat_input_set_host_action(NULL, NULL);
+    plat_input_set_host_key(NULL, NULL);
+}
+
+/* Threads */
+
+struct plat_thread {
+    pthread_t tid;
+    int     (*fn)(void *);
+    void     *arg;
+};
+
+static void *thread_trampoline(void *p)
+{
+    plat_thread *t = p;
+    t->fn(t->arg);
+    return NULL;
+}
+
+plat_thread *plat_thread_start(int (*fn)(void *), void *arg)
+{
+    if (!fn) return NULL;
+    plat_thread *t = calloc(1, sizeof(*t));
+    if (!t) return NULL;
+    t->fn  = fn;
+    t->arg = arg;
+    if (pthread_create(&t->tid, NULL, thread_trampoline, t) != 0) {
+        free(t);
+        return NULL;
+    }
+    return t;
+}
+
+void plat_thread_join(plat_thread *t)
+{
+    if (!t) return;
+    pthread_join(t->tid, NULL);
+    free(t);
+}
+
+struct plat_mutex { pthread_mutex_t m; };
+
+plat_mutex *plat_mutex_new(void)
+{
+    plat_mutex *m = calloc(1, sizeof(*m));
+    if (!m) return NULL;
+    pthread_mutex_init(&m->m, NULL);
+    return m;
+}
+
+void plat_mutex_lock(plat_mutex *m)   { if (m) pthread_mutex_lock(&m->m); }
+void plat_mutex_unlock(plat_mutex *m) { if (m) pthread_mutex_unlock(&m->m); }
+
+void plat_mutex_free(plat_mutex *m)
+{
+    if (!m) return;
+    pthread_mutex_destroy(&m->m);
+    free(m);
+}
+
+struct plat_cond { pthread_cond_t c; };
+
+plat_cond *plat_cond_new(void)
+{
+    plat_cond *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    pthread_cond_init(&c->c, NULL);
+    return c;
+}
+
+void plat_cond_signal(plat_cond *c)    { if (c) pthread_cond_signal(&c->c); }
+void plat_cond_broadcast(plat_cond *c) { if (c) pthread_cond_broadcast(&c->c); }
+
+void plat_cond_free(plat_cond *c)
+{
+    if (!c) return;
+    pthread_cond_destroy(&c->c);
+    free(c);
+}
+
+/* Time */
+
+uint64_t plat_ticks_ns(void)
+{
+#if defined(__APPLE__)
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    uint64_t t = mach_absolute_time();
+    return t * tb.numer / tb.denom;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+uint32_t plat_ticks_ms(void)
+{
+    return (uint32_t)(plat_ticks_ns() / 1000000ull);
+}
+
+void plat_sleep_ms(unsigned ms)
+{
+    struct timespec ts = { ms / 1000u, (long)(ms % 1000u) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+void plat_delay(unsigned ms)
+{
+    plat_sleep_ms(ms);
+}
+
+/* Networking */
+
+struct plat_net {
+    int fd;
+    int is_tap;
+    plat_net_nat *nat;
+};
+
+#define PLAT_NET_MTU 1600
+
+static plat_net *plat_net_open_tap(const char *name)
+{
+#if defined(__linux__)
+    struct ifreq request = {0};
+    /* TUNSETIFF interprets percent sequences as name templates. */
+    if (strlen(name) >= sizeof request.ifr_name || strchr(name, '%')) {
+        fprintf(stderr, "plat: net: invalid literal TAP name '%s'\n", name);
+        return NULL;
+    }
+    strcpy(request.ifr_name, name);
+    request.ifr_flags = IFF_TAP | IFF_NO_PI;
+
+    const int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "plat: net: cannot open /dev/net/tun for TAP '%s': %s\n",
+                name, strerror(errno));
+        return NULL;
+    }
+    if (ioctl(fd, TUNSETIFF, &request) < 0) {
+        fprintf(stderr, "plat: net: cannot open TAP '%s' (TUNSETIFF): %s\n", name, strerror(errno));
+        close(fd);
+        return NULL;
+    }
+    plat_net *n = malloc(sizeof(*n));
+    if (!n) {
+        fprintf(stderr, "plat: net: cannot allocate TAP '%s': %s\n", name, strerror(errno));
+        close(fd);
+        return NULL;
+    }
+    *n = (plat_net){.fd = fd, .is_tap = 1};
+    fprintf(stderr, "plat: net: TAP '%s'\n", name);
+    return n;
+#else
+    fprintf(stderr, "plat: net: TAP '%s' is unsupported on this platform; use a UDP endpoint\n", name);
+    return NULL;
+#endif
+}
+
+plat_net *plat_net_open_default(void)
+{
+#if defined(__linux__)
+    if (if_nametoindex("bebox")) return plat_net_open_tap("bebox");
+#endif
+    return plat_net_open("50777");
+}
+
+plat_net *plat_net_open_nat(const char *forwards)
+{
+    plat_net *n = malloc(sizeof *n);
+    if (!n) return NULL;
+    *n = (plat_net){.fd = -1, .nat = plat_net_nat_open(forwards)};
+    if (n->nat) return n;
+    free(n);
+    return NULL;
+}
+
+plat_net *plat_net_open(const char *name)
+{
+    if (!name || !*name) return NULL;
+    /* UDP binds the requested local port and connects to the same port on the peer. */
+    const char *colon = strchr(name, ':');
+    if (!colon && name[strspn(name, "0123456789")] != '\0')
+        return plat_net_open_tap(name);
+
+    char host[INET_ADDRSTRLEN] = "127.0.0.1";
+    if (colon) {
+        const size_t host_len = (size_t)(colon - name);
+        if (host_len >= sizeof host) {
+            fprintf(stderr, "plat: net: bad IPv4 endpoint '%s'\n", name);
+            return NULL;
+        }
+        memcpy(host, name, host_len);
+        host[host_len] = '\0';
+    }
+
+    const char *port_text = colon ? colon + 1 : name;
+    if (!*port_text || port_text[strspn(port_text, "0123456789")] != '\0') {
+        fprintf(stderr, "plat: net: bad port in '%s'\n", name);
+        return NULL;
+    }
+    const unsigned long port_number = strtoul(port_text, NULL, 10);
+    if (port_number == 0 || port_number > UINT16_MAX) {
+        fprintf(stderr, "plat: net: bad port in '%s'\n", name);
+        return NULL;
+    }
+    const int port = (int)port_number;
+    struct sockaddr_in peer = {0};
+    peer.sin_family = AF_INET;
+    peer.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &peer.sin_addr) != 1) {
+        fprintf(stderr, "plat: net: bad address '%s'\n", host);
+        return NULL;
+    }
+
+    plat_net *n = (plat_net *)calloc(1, sizeof(*n));
+    if (!n) return NULL;
+
+    n->fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (n->fd < 0) {
+        fprintf(stderr, "plat: net: socket: %s\n", strerror(errno));
+        free(n);
+        return NULL;
+    }
+
+    /* Allow two emulator instances to share the port on one host. */
+    int one = 1;
+    setsockopt(n->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+
+    struct sockaddr_in local;
+    memset(&local, 0, sizeof local);
+    local.sin_family      = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_port        = htons((uint16_t)port);
+
+    if (bind(n->fd, (struct sockaddr *)&local, sizeof local) < 0) {
+        fprintf(stderr, "plat: net: bind udp/%d: %s\n", port, strerror(errno));
+        close(n->fd);
+        free(n);
+        return NULL;
+    }
+
+    if (connect(n->fd, (struct sockaddr *)&peer, sizeof peer) < 0) {
+        fprintf(stderr, "plat: net: connect %s:%d: %s\n", host, port, strerror(errno));
+        close(n->fd);
+        free(n);
+        return NULL;
+    }
+
+    fprintf(stderr, "plat: net: udp bridge on :%d, peer %s:%d\n", port, host, port);
+    return n;
+}
+
+int plat_net_recv(plat_net *n, void *buf, size_t len)
+{
+    if (!n || !buf || len == 0) return -1;
+    if (n->nat) return plat_net_nat_recv(n->nat, buf, len);
+    if (n->is_tap) {
+        const ssize_t got = read(n->fd, buf, len);
+        if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        return got < 0 ? -1 : (int)got;
+    }
+
+    /* Poll with a zero timeout so an idle socket cannot stall the guest. */
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(n->fd, &rfds);
+
+    struct timeval tv;
+    tv.tv_sec  = 0;
+    tv.tv_usec = 0;
+
+    int r = select(n->fd + 1, &rfds, NULL, NULL, &tv);
+    if (r <= 0) return 0;    /* Treat select errors as no frame. */
+
+    ssize_t got = recv(n->fd, buf, len, 0);
+    if (got <= 0) return 0;
+    return (int)got;
+}
+
+int plat_net_send(plat_net *n, const void *buf, size_t len)
+{
+    if (!n || !buf || len == 0) return -1;
+    if (len > PLAT_NET_MTU) return -1;
+    if (n->nat) return plat_net_nat_send(n->nat, buf, len);
+
+    const ssize_t sent = n->is_tap ? write(n->fd, buf, len) : send(n->fd, buf, len, 0);
+    if (sent < 0) return -1;
+    return (int)sent;
+}
+
+void plat_net_close(plat_net *n)
+{
+    if (!n) return;
+    plat_net_nat_close(n->nat);
+    if (n->fd >= 0) close(n->fd);
+    free(n);
+}
+
+/* Paths */
+
+int plat_user_dir(char *out, size_t len, const char *sub)
+{
+    if (!out || len == 0) return -1;
+    const char *home = getenv("HOME");
+    if (!home) return -1;
+
+    if (sub && *sub)
+        snprintf(out, len, "%s/Documents/%s", home, sub);
+    else
+        snprintf(out, len, "%s/Documents", home);
+    return 0;
+}
+
+int plat_app_dir(char *out, size_t len)
+{
+#if defined(__APPLE__)
+    char tmp[4096];
+    int n = proc_pidpath(getpid(), tmp, (uint32_t)sizeof(tmp));
+    if (n <= 0) return -1;
+    char *slash = strrchr(tmp, '/');
+    if (slash) *slash = '\0';
+    snprintf(out, len, "%s", tmp);
+    return 0;
+#else
+    char tmp[4096];
+    ssize_t n = readlink("/proc/self/exe", tmp, sizeof(tmp) - 1);
+    if (n <= 0) return -1;
+    tmp[n] = '\0';
+    char *slash = strrchr(tmp, '/');
+    if (slash) *slash = '\0';
+    snprintf(out, len, "%s", tmp);
+    return 0;
+#endif
+}
+
+struct plat_dir {
+    DIR           *dp;
+    char           base[1024];
+};
+
+plat_dir *plat_dir_open(const char *path)
+{
+    if (!path || !*path) return NULL;
+
+    DIR *dp = opendir(path);
+    if (!dp) return NULL;
+
+    plat_dir *d = calloc(1, sizeof(*d));
+    if (!d) { closedir(dp); return NULL; }
+
+    d->dp = dp;
+    /* Keep the full-path prefix for entries that require stat. */
+    strncpy(d->base, path, sizeof(d->base) - 1);
+    size_t n = strlen(d->base);
+    if (n && d->base[n - 1] != '/') {
+        if (n + 1 < sizeof(d->base)) {
+            d->base[n] = '/';
+            d->base[n + 1] = '\0';
+        }
+    }
+    return d;
+}
+
+int plat_dir_next(plat_dir *d, char *name, size_t len, int *is_dir)
+{
+    if (!d || !d->dp || !name || len == 0) return 0;
+
+    struct dirent *e;
+    while ((e = readdir(d->dp)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (n >= len) n = len - 1;
+        memcpy(name, e->d_name, n);
+        name[n] = '\0';
+
+        if (is_dir) {
+            if (e->d_type == DT_DIR) {
+                *is_dir = 1;
+            } else if (e->d_type == DT_UNKNOWN) {
+                char full[2048];
+                struct stat st;
+                snprintf(full, sizeof(full), "%s%s", d->base, e->d_name);
+                *is_dir = (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+            } else {
+                *is_dir = 0;
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void plat_dir_close(plat_dir *d)
+{
+    if (!d) return;
+    if (d->dp) closedir(d->dp);
+    free(d);
+}
+
+/* Substitute mount points for the original GetLogicalDrives bitmask. */
+int plat_list_drives(char *out, size_t len)
+{
+    if (!out || len < 2) return 0;
+
+    size_t used = 0;
+
+#define PUSH_DRIVE(s)                                                          \
+    do {                                                                       \
+        size_t n_ = strlen(s) + 1;                                             \
+        if (used + n_ <= len) {                                                \
+            memcpy(out + used, (s), n_);                                       \
+            used += n_;                                                        \
+        }                                                                      \
+    } while (0)
+
+    PUSH_DRIVE("/");
+
+#if defined(__APPLE__)
+    DIR *vp = opendir("/Volumes");
+    if (vp) {
+        struct dirent *e;
+        while ((e = readdir(vp)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            char full[2048];
+            struct stat st;
+            snprintf(full, sizeof(full), "/Volumes/%s", e->d_name);
+            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                if (used + strlen(full) + 1 > len) break;
+                PUSH_DRIVE(full);
+            }
+        }
+        closedir(vp);
+    }
+#endif
+
+#undef PUSH_DRIVE
+
+    /* Add a second NUL after the last path when there is room. */
+    if (used < len) out[used] = '\0';
+    return (int)(used + 1);
+}
+
+/* A shared file offset keeps buffered stdout from overwriting stderr. */
+int plat_log_redirect(const char *path)
+{
+    if (fflush(stdout) == EOF || fflush(stderr) == EOF) return -1;
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return -1;
+    const int failed = dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0;
+    if (fd != STDOUT_FILENO && fd != STDERR_FILENO) close(fd);
+    return failed ? -1 : 0;
+}
+
+void plat_log_flush(void)
+{
+    fflush(stderr);
+}
