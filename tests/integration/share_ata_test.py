@@ -148,3 +148,13 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not checkpoint.exists()
     assert host_file.read_bytes() == b'fresh\n'
     assert (work / 'shared/sub/b.txt').read_bytes() == b'nested\n'
+
+    # An interrupted guest format leaves a disk the host cannot merge.
+    (work / 'format.rom').write_bytes(write_sector_rom(partition, bytes(512)))
+    result = launch('-romdump', 'format.rom', '-seconds', '1')
+    assert result.returncode != 0 and 'could not merge' in result.stderr, result.stdout + result.stderr
+    recovered, = work.glob('bebox-share-recovery-*.img')
+    with recovered.open('rb') as disk:
+        disk.seek(partition * 512)
+        assert disk.read(512) == bytes(512)
+    assert host_file.read_bytes() == b'fresh\n'

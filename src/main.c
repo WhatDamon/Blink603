@@ -512,6 +512,28 @@ static int g_power_off_requested, g_power_action;
 static share_vol *g_share;
 static unsigned g_sharefree;
 
+static void bebox_preserve_share(const share_vol *share)
+{
+    char path[] = "bebox-share-recovery-XXXXXX.img";
+    const int fd = mkstemps(path, 4);
+    if (fd >= 0) {
+        FILE *file = fdopen(fd, "wb");
+        if (file) {
+            const int complete = fwrite(share->img, 1, share->img_size, file) == share->img_size &&
+                                 fflush(file) == 0 && fsync(fd) == 0;
+            const int closed = fclose(file) == 0;
+            if (complete && closed) {
+                fprintf(stderr, "share: unsynced guest disk saved in %s\n", path);
+                return;
+            }
+        } else {
+            close(fd);
+        }
+        unlink(path);
+    }
+    fprintf(stderr, "share: could not save the unsynced guest disk\n");
+}
+
 static void bebox_close_wav(void)
 {
     if (g_wav.fp) wav_close(&g_wav);
@@ -2285,7 +2307,7 @@ cold_boot:
         if (result != 0) media_error = 1;
     }
     m.ide[0].slowide = m.ide[1].slowide = opt.slowide;
-    if (restart_media.has_floppy) {
+    if (restart_media.has_floppy && !hardware_trial) {
         machine_set_floppy_media(&m, &restart_media.floppy);
         restart_media.has_floppy = 0;
     } else {
@@ -2728,6 +2750,7 @@ cold_boot:
         }
     }
 
+run_machine:
     if (opt.seconds != 0) {
         g_interactive_pacing = opt.seconds < 0;
         g_pacing_active = 0;
@@ -2738,6 +2761,17 @@ cold_boot:
         if (g_capture_simulated_audio) bebox_capture_audio(&m, total_clocks);
         if (initial_budget != UINT64_MAX)
             remaining_budget = total_clocks < initial_budget ? initial_budget - total_clocks : 0;
+        if ((m.restart_requested || g_power_off_requested) && !g_stop_requested &&
+            m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0) {
+            const char *message = "Could not save the shared folder. The guest is still running.";
+            fprintf(stderr, "share: %s\n", message);
+            m.stop = m.restart_requested = 0;
+            g_hardware_restart = g_power_off_requested = 0;
+            if (g_live_enabled)
+                (void)plat_video_offer("Shared folder", message, "OK", NULL, NULL);
+            plat_audio_pause(g_paused);
+            if (!g_stop_requested && remaining_budget) goto run_machine;
+        }
         if ((m.restart_requested || g_power_off_requested) && !g_stop_requested) {
             const int power_off = g_power_off_requested;
             if (power_off) puts("bebox: powered off");
@@ -2750,9 +2784,7 @@ cold_boot:
             g_flip_shot.width = 0;
             g_paused = g_host_audio_enabled = 0;
             bebox_save_nvram(&m.rtc);
-            if (m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0)
-                fprintf(stderr, "share: could not merge all guest changes\n");
-            bebox_retain_restart_media(&restart_media, &m, !power_off, !g_hardware_restart);
+            bebox_retain_restart_media(&restart_media, &m, !power_off, 1);
             machine_free(&m);
             share_free(&shv);
             resume = 0;
@@ -2893,6 +2925,7 @@ cold_boot:
     }
     if (!saved_checkpoint && m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0) {
         fprintf(stderr, "share: could not merge all guest changes\n");
+        bebox_preserve_share(&shv);
         exit_status = 1;
     }
     bebox_save_nvram(&m.rtc);
