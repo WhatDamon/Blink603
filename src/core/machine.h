@@ -118,6 +118,11 @@ typedef struct {
     gameport_dev gameport;
     uint8_t    gameport_enabled;
     uint8_t    panel_leds;       /* ISA 0xc00, CPU 0 in the high nibble. */
+    uint8_t    panel_leds_written;
+    struct {
+        uint64_t clocks, total[2], idle[2];
+        uint8_t levels;
+    } panel_activity;
     rtc_dev    rtc;
     ne2000_dev ne2000;
     uint32_t net_io_base;        /* Derived from the enabled NE2000 PCI BAR. */
@@ -244,6 +249,8 @@ void machine_reattach_scsi_media(machine *m, machine_scsi_media *media);
 void machine_close_scsi_media(machine_scsi_media *media);
 
 void machine_reset(machine *m);
+/* Sample the host display without changing the guest's LED latch. */
+uint8_t machine_sample_panel_leds(machine *m);
 
 void machine_set_entry(machine *m, uint32_t pc);
 void machine_install_hle_firmware(machine *m);

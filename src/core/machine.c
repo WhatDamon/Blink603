@@ -145,6 +145,7 @@ int machine_io_write(machine *m, uint16_t port, uint8_t val, uint32_t pc)
     m->io_stats.io_writes++;
     if (port == 0x0c00) {
         m->panel_leds = val;
+        m->panel_leds_written = 1;
         return 1;
     }
     if (m->gameport_enabled && gameport_write(&m->gameport, port, val, m->clock_hz)) return 1;
@@ -1247,6 +1248,39 @@ void machine_reattach_scsi_media(machine *m, machine_scsi_media *media)
 void machine_close_scsi_media(machine_scsi_media *media)
 {
     for (unsigned i = 0; i < SCSI_MAX_ID; ++i) bebox_disk_close(&media->disk[i]);
+}
+
+uint8_t machine_sample_panel_leds(machine *m)
+{
+    if (m->panel_leds_written || m->panel_leds) return m->panel_leds;
+
+    const uint64_t previous = m->panel_activity.clocks;
+    const uint64_t elapsed = previous && m->run_clocks >= previous ? m->run_clocks - previous : 0;
+    if (previous && m->run_clocks >= previous && elapsed < m->clock_hz / 4u)
+        return m->panel_activity.levels;
+
+    /* Some guests leave the latch alone. Estimate their load over a quarter
+     * second of guest time, including idle clocks advanced by the scheduler. */
+    const ppc_state *const cpus[] = {&m->cpu, &m->cpu1};
+    uint8_t levels = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        const ppc_state *cpu = cpus[i];
+        const uint64_t total = m->panel_activity.total[i];
+        const uint64_t idle = m->panel_activity.idle[i];
+        if (elapsed && (i == 0 || m->cpu1_started) &&
+            cpu->insn_count >= total && cpu->idle_insns >= idle) {
+            const uint64_t clocks = cpu->insn_count - total;
+            const uint64_t idle_clocks = cpu->idle_insns - idle;
+            const uint64_t busy = clocks > idle_clocks ? clocks - idle_clocks : 0;
+            const unsigned level = busy >= elapsed ? 15u : (unsigned)(15.0 * busy / elapsed + 0.5);
+            levels |= (uint8_t)(level << (i == 0 ? 4 : 0));
+        }
+        m->panel_activity.total[i] = cpu->insn_count;
+        m->panel_activity.idle[i] = cpu->idle_insns;
+    }
+    m->panel_activity.clocks = m->run_clocks;
+    m->panel_activity.levels = levels;
+    return levels;
 }
 
 void machine_reset(machine *m)

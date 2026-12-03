@@ -1170,7 +1170,7 @@ static void bebox_device_activity(const machine *m, uint64_t now, host_ui_status
 
 static void bebox_present_frame(void *user)
 {
-    const machine *m = user;
+    machine *m = user;
     display_mode mode;
     const int has_display = current_display(m, &mode) == 0;
     if (!has_display) {
@@ -1201,7 +1201,7 @@ static void bebox_present_frame(void *user)
             .cd_enabled = g_live_enabled && bebox_optical_slots(m, NULL) != 0,
             .fast = g_live.fast,
             .fullscreen = plat_video_is_fullscreen(),
-            .panel_leds = m->panel_leds,
+            .panel_leds = machine_sample_panel_leds(m),
             .notice = now < g_screenshot_expiry ?
                 g_screenshot_notice : NULL,
         };

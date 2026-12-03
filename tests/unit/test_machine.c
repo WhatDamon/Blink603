@@ -817,6 +817,39 @@ static void test_floppy_reset_interrupt(void)
     machine_free(&m);
 }
 
+static void test_front_panel_cpu_activity(void)
+{
+    machine m;
+    if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); return; }
+    m.cpu1_started = 1;
+    const uint64_t window = m.clock_hz / 4;
+    m.run_clocks = window;
+    m.cpu.insn_count = m.cpu1.insn_count = window;
+    CHECK_EQ(machine_sample_panel_leds(&m), 0);
+
+    m.run_clocks += window;
+    m.cpu.insn_count += window;
+    m.cpu1.insn_count += window;
+    m.cpu1.idle_insns += window;
+    CHECK_EQ(machine_sample_panel_leds(&m), 0xf0);
+    CHECK_EQ(machine_sample_panel_leds(&m), 0xf0);
+
+    m.run_clocks += window;
+    m.cpu.insn_count += window;
+    m.cpu.idle_insns += window;
+    m.cpu1.insn_count += window;
+    CHECK_EQ(machine_sample_panel_leds(&m), 0x0f);
+
+    uint8_t latch = 0xff;
+    CHECK_EQ(machine_io_read(&m, 0x0c00, &latch, 0), 1);
+    CHECK_EQ(latch, 0);
+    CHECK_EQ(machine_io_write(&m, 0x0c00, 0x56, 0), 1);
+    CHECK_EQ(machine_sample_panel_leds(&m), 0x56);
+    CHECK_EQ(machine_io_write(&m, 0x0c00, 0, 0), 1);
+    CHECK_EQ(machine_sample_panel_leds(&m), 0);
+    machine_free(&m);
+}
+
 static void test_front_panel_checkpoint(void)
 {
     machine m;
@@ -844,6 +877,7 @@ static void test_front_panel_checkpoint(void)
             CHECK_EQ(native_state_load(file, &m, &info), 0);
             CHECK_EQ(machine_io_read(&m, 0x0c00, &value, 0), 1);
             CHECK_EQ(value, 0xa5);
+            CHECK_EQ(machine_sample_panel_leds(&m), 0xa5);
             machine_free(&m);
         }
         fclose(file);
@@ -2037,6 +2071,7 @@ int main(void)
     test_smp_reservation();
     test_cpu_timebase_divider();
     test_floppy_reset_interrupt();
+    test_front_panel_cpu_activity();
     test_front_panel_checkpoint();
     test_kbc_timed_checkpoint();
     test_floppy_seek_checkpoint();
