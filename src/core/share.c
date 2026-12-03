@@ -14,6 +14,7 @@ enum { SECTOR = 512, PARTITION = 63, ROOT_ENTRIES = 1024, CYLINDER = 16 * 63 };
 
 struct share_entry {
     char name[256];
+    char host_name[256]; /* The host spelling or the conflict copy's path. */
     uint16_t wide[255];
     uint8_t alias[11];
     unsigned units, slots, first, clusters;
@@ -23,6 +24,7 @@ struct share_entry {
     dev_t device;
     ino_t inode;
     share_entry *child, *next;
+    int seen, rename_pending, detached;
 };
 
 void share_reset(share_vol *v)
@@ -46,6 +48,9 @@ void share_free(share_vol *v)
 {
     free_list(v->root);
     v->root = NULL;
+    free_list(v->baseline);
+    v->baseline = NULL;
+    v->baseline_ready = 0;
     free(v->img);
     v->img = NULL;
     v->img_size = 0;
@@ -356,6 +361,9 @@ static int write_data(int fd, share_entry *list, unsigned parent,
 int share_build(share_vol *v)
 {
     if (v->too_many || v->too_large) return -1;
+    free_list(v->baseline);
+    v->baseline = NULL;
+    v->baseline_ready = 0;
     const unsigned clusters = v->free_clusters + v->used_clusters;
     const unsigned fat_sectors = (2 * (clusters + 2) + SECTOR - 1) / SECTOR;
     const unsigned data_sector = 1 + 2 * fat_sectors + ROOT_ENTRIES / 16;
@@ -444,10 +452,29 @@ void share_print_summary(const share_vol *v, FILE *out)
 }
 
 typedef struct {
-    unsigned written, conflicts, deleted, directories_created, directories_removed;
+    unsigned written, conflicts, renamed, deleted, directories_created, directories_removed;
 } share_changes;
 
-static const share_entry *original_entry(const share_entry *list, const char *name)
+static int init_baseline(share_entry **dest, const share_entry *source)
+{
+    for (; source; source = source->next) {
+        share_entry *entry = calloc(1, sizeof *entry);
+        if (!entry) return -1;
+        *dest = entry;
+        strcpy(entry->name, source->name);
+        strcpy(entry->host_name, source->name);
+        entry->is_dir = source->is_dir;
+        entry->size = source->size;
+        entry->content_hash = source->content_hash;
+        entry->device = source->device;
+        entry->inode = source->inode;
+        if (init_baseline(&entry->child, source->child) != 0) return -1;
+        dest = &entry->next;
+    }
+    return 0;
+}
+
+static share_entry *original_entry(share_entry *list, const char *name)
 {
     for (; list; list = list->next)
         if (!strcmp(list->name, name)) return list;
@@ -491,7 +518,7 @@ static int guest_file(const share_fat16 *volume, const share_fat_entry *file,
 
 static int host_file_matches(int dir, const share_entry *original, mode_t *permissions)
 {
-    const int fd = openat(dir, original->name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int fd = openat(dir, original->host_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return 0;
     struct stat info;
     int same = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
@@ -510,7 +537,7 @@ static int host_file_matches(int dir, const share_entry *original, mode_t *permi
     }
     if (same) {
         struct stat after;
-        same = fstatat(dir, original->name, &after, AT_SYMLINK_NOFOLLOW) == 0 &&
+        same = fstatat(dir, original->host_name, &after, AT_SYMLINK_NOFOLLOW) == 0 &&
                after.st_dev == info.st_dev && after.st_ino == info.st_ino &&
                after.st_size == info.st_size && after.st_mtime == info.st_mtime &&
                hash == original->content_hash;
@@ -523,7 +550,7 @@ static int host_file_matches(int dir, const share_entry *original, mode_t *permi
 static int existing_subdirectory(int dir, const share_entry *original)
 {
     if (!original || !original->is_dir) return -1;
-    const int fd = openat(dir, original->name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const int fd = openat(dir, original->host_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (fd < 0) return -1;
     struct stat info;
     if (fstat(fd, &info) == 0 && info.st_dev == original->device && info.st_ino == original->inode)
@@ -546,14 +573,65 @@ static void conflict_name(char output[256], const char *name, unsigned index)
     snprintf(output, 256, "%.*s%s", (int)prefix, name, suffix);
 }
 
+static int host_entry_matches(int dir, const share_entry *entry, const char *name)
+{
+    struct stat info;
+    return fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+           info.st_dev == entry->device && info.st_ino == entry->inode &&
+           (entry->is_dir ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode));
+}
+
+static int has_exact_name(int dir, const char *name)
+{
+    int fd = openat(dir, ".", O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return -1;
+    DIR *stream = fdopendir(fd);
+    if (!stream) { close(fd); return -1; }
+    int result = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *item = readdir(stream);
+        if (!item) { if (errno) result = -1; break; }
+        if (!strcmp(item->d_name, name)) { result = 1; break; }
+    }
+    closedir(stream);
+    return result;
+}
+
+static share_entry *case_alias(int dir, share_entry *original, const share_fat_entry *guest,
+                               const share_fat_entry *entry)
+{
+    struct stat target;
+    if (fstatat(dir, entry->name, &target, AT_SYMLINK_NOFOLLOW) != 0 ||
+        has_exact_name(dir, entry->name) != 0) return NULL;
+    for (; original; original = original->next) {
+        if (original->seen || original->is_dir != entry->is_dir ||
+            original->device != target.st_dev || original->inode != target.st_ino ||
+            guest_has_entry(guest, original->name) ||
+            !host_entry_matches(dir, original, original->host_name) ||
+            has_exact_name(dir, original->host_name) != 1) continue;
+        return original;
+    }
+    return NULL;
+}
+
 static int commit_guest_file(const share_fat16 *volume, int dir, const share_fat_entry *file,
-                             const share_entry *original, share_changes *changes)
+                             share_entry *original, int is_new, int change_case, share_changes *changes)
 {
     uint64_t digest;
     if (guest_file(volume, file, -1, &digest) != 0) return -1;
-    if (original && !original->is_dir && !original->size && !file->size) return 0;
-    if (original && !original->is_dir && original->size == file->size &&
-        original->content_hash == digest) return 0;
+    mode_t permissions;
+    const int same_guest_file = !is_new && !original->is_dir && original->size == file->size &&
+                                original->content_hash == digest;
+    if (same_guest_file && !change_case) {
+        original->rename_pending = 0;
+        return 0;
+    }
+    const int replace = !is_new && !original->is_dir && host_file_matches(dir, original, &permissions);
+    if (same_guest_file && replace) {
+        original->rename_pending = change_case;
+        return 0;
+    }
 
     static unsigned serial;
     char temp[64];
@@ -563,21 +641,24 @@ static int commit_guest_file(const share_fat16 *volume, int dir, const share_fat
         fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0666);
     } while (fd < 0 && errno == EEXIST);
     if (fd < 0) return -1;
-    mode_t permissions;
-    const int replace = original && !original->is_dir && host_file_matches(dir, original, &permissions);
+    struct stat info;
     int ok = guest_file(volume, file, fd, NULL) == 0 &&
-             (!replace || fchmod(fd, permissions) == 0) && fsync(fd) == 0;
+             (!replace || fchmod(fd, permissions) == 0) &&
+             fsync(fd) == 0 && fstat(fd, &info) == 0;
     if (close(fd) != 0) ok = 0;
+    char published[256];
     if (ok) {
         if (replace && host_file_matches(dir, original, NULL)) {
-            ok = renameat(dir, temp, dir, original->name) == 0;
+            strcpy(published, original->host_name);
+            ok = renameat(dir, temp, dir, published) == 0;
         } else {
-            ok = !original && linkat(dir, temp, dir, file->name, 0) == 0;
-            if (!ok && (original || errno == EEXIST)) {
+            change_case = 0;
+            strcpy(published, file->name);
+            ok = is_new && linkat(dir, temp, dir, published, 0) == 0;
+            if (!ok && (!is_new || errno == EEXIST)) {
                 for (unsigned i = 1; i <= 1000; ++i) {
-                    char candidate[256];
-                    conflict_name(candidate, file->name, i);
-                    if (linkat(dir, temp, dir, candidate, 0) == 0) {
+                    conflict_name(published, file->name, i);
+                    if (linkat(dir, temp, dir, published, 0) == 0) {
                         ++changes->conflicts;
                         ok = 1;
                         break;
@@ -588,11 +669,22 @@ static int commit_guest_file(const share_fat16 *volume, int dir, const share_fat
         }
     }
     unlinkat(dir, temp, 0);
-    if (ok) ++changes->written;
-    return ok ? 0 : -1;
+    if (!ok) return -1;
+
+    free_list(original->child);
+    original->child = NULL;
+    original->is_dir = 0;
+    original->device = info.st_dev;
+    original->inode = info.st_ino;
+    original->size = file->size;
+    original->content_hash = digest;
+    original->rename_pending = change_case;
+    strcpy(original->host_name, published);
+    ++changes->written;
+    return 0;
 }
 
-static int guest_tree_matches(const share_fat16 *volume, const share_entry *original,
+static int guest_tree_matches(const share_fat16 *volume, share_entry *original,
                               const share_fat_entry *guest)
 {
     for (const share_fat_entry *entry = guest; entry; entry = entry->next) {
@@ -610,58 +702,156 @@ static int guest_tree_matches(const share_fat16 *volume, const share_entry *orig
     return 1;
 }
 
-static int apply_guest_tree(const share_fat16 *volume, int dir, const share_entry *original,
+static int create_guest_directory(int dir, const share_fat_entry *guest, share_entry *entry,
+                                  int is_new, share_changes *changes)
+{
+    char name[256];
+    strcpy(name, guest->name);
+    for (unsigned i = is_new ? 0 : 1; i <= 1000; ++i) {
+        if (i) conflict_name(name, guest->name, i);
+        if (mkdirat(dir, name, 0777) != 0) {
+            if (errno == EEXIST) continue;
+            return -1;
+        }
+        struct stat info;
+        if (fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(info.st_mode)) return -1;
+        free_list(entry->child);
+        entry->child = NULL;
+        entry->is_dir = 1;
+        entry->size = 0;
+        entry->device = info.st_dev;
+        entry->inode = info.st_ino;
+        entry->rename_pending = 0;
+        strcpy(entry->host_name, name);
+        ++changes->directories_created;
+        if (i) ++changes->conflicts;
+        return 0;
+    }
+    return -1;
+}
+
+static void clear_merge_marks(share_entry *original)
+{
+    for (; original; original = original->next) {
+        original->seen = 0;
+        original->detached = 0;
+        clear_merge_marks(original->child);
+    }
+}
+
+static int write_guest_tree(const share_fat16 *volume, int dir, share_entry **original,
                             const share_fat_entry *guest, share_changes *changes)
 {
-    int ok = 1;
     for (const share_fat_entry *entry = guest; entry; entry = entry->next) {
-        const share_entry *before = original_entry(original, entry->name);
+        share_entry *before = original_entry(*original, entry->name);
+        if (!before) before = case_alias(dir, *original, guest, entry);
+        const int is_new = before == NULL;
+        const int change_case = !is_new && strcmp(before->host_name, entry->name) != 0 &&
+                                (before->rename_pending || strcmp(before->name, entry->name) != 0);
+        if (is_new) {
+            before = calloc(1, sizeof *before);
+            if (!before) return -1;
+        }
+
         if (!entry->is_dir) {
-            if (commit_guest_file(volume, dir, entry, before, changes) != 0) ok = 0;
-            continue;
-        }
-        int child = existing_subdirectory(dir, before);
-        if (child < 0) {
-            if (before && before->is_dir && guest_tree_matches(volume, before->child, entry->child))
-                continue;
-            char name[256];
-            snprintf(name, sizeof name, "%s", entry->name);
-            for (unsigned i = before ? 1 : 0; i <= 1000; ++i) {
-                if (i) conflict_name(name, entry->name, i);
-                if (mkdirat(dir, name, 0777) == 0) {
-                    child = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-                    ++changes->directories_created;
-                    if (i) ++changes->conflicts;
-                    break;
-                }
-                if (errno != EEXIST) break;
+            if (commit_guest_file(volume, dir, entry, before, is_new, change_case, changes) != 0) {
+                if (is_new) free(before);
+                return -1;
             }
-            before = NULL;
+        } else if (!before->is_dir || !host_entry_matches(dir, before, before->host_name)) {
+            if (before->is_dir && !change_case &&
+                guest_tree_matches(volume, before->child, entry->child)) {
+                before->detached = 1;
+            } else if (create_guest_directory(dir, entry, before, is_new, changes) != 0) {
+                if (is_new) free(before);
+                return -1;
+            }
+        } else {
+            before->rename_pending = change_case;
         }
-        if (child < 0) { ok = 0; continue; }
-        if (apply_guest_tree(volume, child, before ? before->child : NULL, entry->child, changes) != 0)
-            ok = 0;
-        close(child);
-    }
-    for (const share_entry *before = original; before; before = before->next) {
-        if (guest_has_entry(guest, before->name)) continue;
-        if (before->is_dir) {
+
+        strcpy(before->name, entry->name);
+        if (is_new) {
+            before->next = *original;
+            *original = before;
+        }
+        before->seen = 1;
+        if (entry->is_dir && !before->detached) {
             const int child = existing_subdirectory(dir, before);
-            if (child < 0) continue;
-            if (apply_guest_tree(volume, child, before->child, NULL, changes) != 0) ok = 0;
-            struct stat opened, current;
-            if (fstat(child, &opened) == 0 &&
-                fstatat(dir, before->name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
-                current.st_dev == opened.st_dev && current.st_ino == opened.st_ino &&
-                unlinkat(dir, before->name, AT_REMOVEDIR) == 0)
-                ++changes->directories_removed;
+            if (child < 0) return -1;
+            const int result = write_guest_tree(volume, child, &before->child, entry->child, changes);
             close(child);
-        } else if (host_file_matches(dir, before, NULL)) {
-            if (unlinkat(dir, before->name, 0) == 0) ++changes->deleted;
-            else ok = 0;
+            if (result != 0) return -1;
         }
     }
-    return ok ? 0 : -1;
+    return 0;
+}
+
+static int rename_guest_entries(int dir, share_entry *original, share_changes *changes)
+{
+    for (; original; original = original->next) {
+        if (!original->seen || original->detached) continue;
+        if (original->rename_pending) {
+            if (!host_entry_matches(dir, original, original->host_name) ||
+                !host_entry_matches(dir, original, original->name) ||
+                (!original->is_dir && !host_file_matches(dir, original, NULL))) return -1;
+            const int source = has_exact_name(dir, original->host_name);
+            const int target = has_exact_name(dir, original->name);
+            if (source == 1 && target == 0) {
+                if (renameat(dir, original->host_name, dir, original->name) != 0 ||
+                    has_exact_name(dir, original->name) != 1) return -1;
+                ++changes->renamed;
+            } else if (source != 0 || target != 1) {
+                /* Two exact spellings may be distinct hard links. */
+                return -1;
+            }
+            strcpy(original->host_name, original->name);
+            original->rename_pending = 0;
+        }
+        if (original->is_dir) {
+            const int child = existing_subdirectory(dir, original);
+            if (child < 0) return -1;
+            const int result = rename_guest_entries(child, original->child, changes);
+            close(child);
+            if (result != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+static int delete_guest_entries(int dir, share_entry **original, share_changes *changes)
+{
+    while (*original) {
+        share_entry *entry = *original;
+        if (entry->is_dir && !entry->detached &&
+            host_entry_matches(dir, entry, entry->host_name)) {
+            const int child = existing_subdirectory(dir, entry);
+            if (child < 0) return -1;
+            if (!entry->seen) clear_merge_marks(entry->child);
+            const int result = delete_guest_entries(child, &entry->child, changes);
+            close(child);
+            if (result != 0) return -1;
+            if (!entry->seen && host_entry_matches(dir, entry, entry->host_name)) {
+                if (unlinkat(dir, entry->host_name, AT_REMOVEDIR) == 0) {
+                    ++changes->directories_removed;
+                } else if (errno != ENOENT && errno != ENOTEMPTY && errno != EEXIST) {
+                    return -1;
+                }
+            }
+        } else if (!entry->is_dir && !entry->seen && host_file_matches(dir, entry, NULL)) {
+            if (unlinkat(dir, entry->host_name, 0) == 0) ++changes->deleted;
+            else if (errno != ENOENT) return -1;
+        }
+
+        if (!entry->seen) {
+            *original = entry->next;
+            entry->next = NULL;
+            free_list(entry);
+        } else {
+            original = &entry->next;
+        }
+    }
+    return 0;
 }
 
 int share_writeback(share_vol *v, FILE *out)
@@ -686,11 +876,23 @@ int share_writeback(share_vol *v, FILE *out)
         return -1;
     }
     share_changes changes = {0};
-    const int result = apply_guest_tree(&volume, dir, v->root, volume.root, &changes);
+    if (!v->baseline_ready && init_baseline(&v->baseline, v->root) == 0) {
+        v->baseline_ready = 1;
+    }
+    int result = -1;
+    if (v->baseline_ready) {
+        clear_merge_marks(v->baseline);
+        result = write_guest_tree(&volume, dir, &v->baseline, volume.root, &changes);
+        if (result == 0) result = rename_guest_entries(dir, v->baseline, &changes);
+        if (result == 0) result = delete_guest_entries(dir, &v->baseline, &changes);
+    } else {
+        free_list(v->baseline);
+        v->baseline = NULL;
+    }
     close(dir);
     share_fat16_free(&volume);
-    fprintf(out, "share: back to %s: %u files written, %u conflicts, %u deleted, "
+    fprintf(out, "share: back to %s: %u files written, %u conflicts, %u renamed, %u deleted, "
                  "%u directories created, %u removed\n", v->dir, changes.written, changes.conflicts,
-            changes.deleted, changes.directories_created, changes.directories_removed);
+            changes.renamed, changes.deleted, changes.directories_created, changes.directories_removed);
     return result;
 }

@@ -27,6 +27,8 @@ typedef struct share_vol {
     uint32_t     used_clusters;
     uint32_t     top_entries;      /* Includes long filename entries. */
     share_entry *root;
+    share_entry *baseline;
+    int          baseline_ready;
     uint8_t     *img;              /* NULL until the image is built. */
     size_t       img_size;
     uint64_t     checkpoint_key;
@@ -48,7 +50,8 @@ int  share_scan(share_vol *v, const char *dir, unsigned free_mb);
 /* Build the FAT16 image in v->img from the scan results. */
 int  share_build(share_vol *v);
 
-/* Merge committed guest FAT16 edits into the directory used to build it. */
+/* Merge committed guest FAT16 edits into the directory used to build it.
+ * Retain completed writes for retry and defer deletions until writes succeed. */
 int  share_writeback(share_vol *v, FILE *out);
 
 /* The log reports total clusters, including both free and used clusters. */

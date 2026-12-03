@@ -4,9 +4,12 @@
  */
 #include "core/share.h"
 
+#include <dirent.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -34,12 +37,17 @@ static int failures, checks;
 
 static char root[256];
 
-static void mkfile(const char *rel)
+static void put_file(const char *rel, const char *contents)
 {
     char p[512];
     snprintf(p, sizeof p, "%s/%s", root, rel);
     FILE *f = fopen(p, "wb");
-    if (f) { fputs("x", f); fclose(f); }
+    if (f) { fputs(contents, f); fclose(f); }
+}
+
+static void mkfile(const char *rel)
+{
+    put_file(rel, "x");
 }
 
 static void mkdir_rel(const char *rel)
@@ -251,6 +259,157 @@ static void test_writeback(void)
     share_free(&v);
 }
 
+static void test_writeback_retry(void)
+{
+    clean();
+    mkdir_rel("D");
+    mkfile("D/OLD.TXT");
+    mkfile("A.TXT");
+    put_file("Z.TXT", "zz");
+    share_vol v;
+    share_reset(&v);
+    CHECK_EQ(share_scan(&v, root, 16), 0);
+    CHECK_EQ(share_build(&v), 0);
+    if (!v.img) { share_free(&v); return; }
+
+    uint8_t *entries = v.img + 322 * 512;
+    CHECK(memcmp(entries + 32, "D          ", 11) == 0);
+    CHECK(memcmp(entries + 64, "A       TXT", 11) == 0);
+    CHECK(memcmp(entries + 96, "Z       TXT", 11) == 0);
+    v.img[386 * 512 + 64] = 0xe5; /* Delete D/OLD.TXT. */
+    v.img[387 * 512] = 'g';
+    memcpy(entries + 96, "RENAMED TXT", 11);
+    put_file("A.TXT", "host");
+
+    FILE *log = fopen("/dev/null", "w");
+    struct rlimit original;
+    void (*old_signal)(int) = signal(SIGXFSZ, SIG_IGN);
+    if (log && old_signal != SIG_ERR && getrlimit(RLIMIT_FSIZE, &original) == 0) {
+        struct rlimit limited = original;
+        limited.rlim_cur = 1;
+        if (setrlimit(RLIMIT_FSIZE, &limited) == 0) {
+            const int result = share_writeback(&v, log);
+            CHECK_EQ(setrlimit(RLIMIT_FSIZE, &original), 0);
+            CHECK_EQ(result, -1);
+            CHECK_EQ(read_first("A.TXT.from-beos"), 'g');
+            CHECK_EQ(read_first("D/OLD.TXT"), 'x');
+            CHECK_EQ(read_first("Z.TXT"), 'z');
+            CHECK_EQ(read_first("RENAMED.TXT"), EOF);
+        } else CHECK(0 && "could not limit file writes");
+    } else CHECK(0 && "could not set up file write failure");
+    if (old_signal != SIG_ERR) signal(SIGXFSZ, old_signal);
+    if (log) fclose(log);
+
+    CHECK_EQ(share_writeback(&v, stdout), 0);
+    CHECK_EQ(read_first("D/OLD.TXT"), EOF);
+    CHECK_EQ(read_first("Z.TXT"), EOF);
+    CHECK_EQ(read_first("RENAMED.TXT"), 'z');
+    CHECK_EQ(read_first("A.TXT"), 'h');
+    CHECK_EQ(read_first("A.TXT.from-beos"), 'g');
+    CHECK_EQ(read_first("A.TXT.from-beos.2"), EOF);
+    share_free(&v);
+}
+
+static void test_writeback_baseline(void)
+{
+    clean();
+    mkfile("A.TXT");
+    share_vol v;
+    share_reset(&v);
+    CHECK_EQ(share_scan(&v, root, 16), 0);
+    CHECK_EQ(share_build(&v), 0);
+    if (!v.img) { share_free(&v); return; }
+
+    v.img[386 * 512] = 'g';
+    CHECK_EQ(share_writeback(&v, stdout), 0);
+    CHECK_EQ(read_first("A.TXT"), 'g');
+    /* Keep using the mounted image when rebuilding the share fails. */
+    v.img[386 * 512] = 'x';
+    CHECK_EQ(share_writeback(&v, stdout), 0);
+    CHECK_EQ(read_first("A.TXT"), 'x');
+    CHECK_EQ(read_first("A.TXT.from-beos"), EOF);
+    share_free(&v);
+}
+
+static int has_spelling(const char *name)
+{
+    DIR *dir = opendir(root);
+    if (!dir) return 0;
+    int found = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL)
+        if (strcmp(entry->d_name, name) == 0) { found = 1; break; }
+    closedir(dir);
+    return found;
+}
+
+static void test_writeback_case_rename(void)
+{
+    clean();
+    mkdir_rel("DIR");
+    mkfile("DIR/A.TXT");
+    mkfile("FILE.TXT");
+    const int folded = read_first("file.txt") == 'x';
+    share_vol v;
+    share_reset(&v);
+    CHECK_EQ(share_scan(&v, root, 16), 0);
+    CHECK_EQ(share_build(&v), 0);
+    if (!v.img) { share_free(&v); return; }
+
+    uint8_t *entries = v.img + 322 * 512;
+    CHECK(memcmp(entries + 32, "DIR        ", 11) == 0);
+    CHECK(memcmp(entries + 64, "FILE    TXT", 11) == 0);
+    entries[32 + 12] = 0x08; /* Lowercase the directory name. */
+    entries[64 + 12] = 0x18; /* Lowercase the basename and extension. */
+    v.img[387 * 512] = 'g';
+    CHECK_EQ(share_writeback(&v, stdout), 0);
+    CHECK(has_spelling("dir"));
+    CHECK(has_spelling("file.txt"));
+    CHECK(!has_spelling("DIR"));
+    CHECK(!has_spelling("FILE.TXT"));
+    CHECK_EQ(read_first("dir/A.TXT"), 'x');
+    CHECK_EQ(read_first("file.txt"), 'g');
+    CHECK_EQ(read_first("file.txt.from-beos"), EOF);
+    if (folded) CHECK(!has_spelling("dir.from-beos"));
+    share_free(&v);
+}
+
+#ifdef UF_IMMUTABLE
+static void test_writeback_case_rename_retry(void)
+{
+    clean();
+    mkfile("FILE.TXT");
+    mkfile("OLD.TXT");
+    if (read_first("file.txt") == EOF) return;
+    share_vol v;
+    share_reset(&v);
+    CHECK_EQ(share_scan(&v, root, 16), 0);
+    CHECK_EQ(share_build(&v), 0);
+    if (!v.img) { share_free(&v); return; }
+
+    uint8_t *entries = v.img + 322 * 512;
+    entries[32 + 12] = 0x18;
+    entries[64] = 0xe5;
+    char locked[512];
+    snprintf(locked, sizeof locked, "%s/FILE.TXT", root);
+    const int lock_result = chflags(locked, UF_IMMUTABLE);
+    CHECK_EQ(lock_result, 0);
+    if (lock_result == 0) {
+        const int result = share_writeback(&v, stdout);
+        CHECK_EQ(chflags(locked, 0), 0);
+        CHECK_EQ(result, -1);
+        CHECK(has_spelling("FILE.TXT"));
+        CHECK(!has_spelling("file.txt"));
+        CHECK_EQ(read_first("OLD.TXT"), 'x');
+        CHECK_EQ(share_writeback(&v, stdout), 0);
+        CHECK(has_spelling("file.txt"));
+        CHECK_EQ(read_first("file.txt"), 'x');
+        CHECK_EQ(read_first("OLD.TXT"), EOF);
+    }
+    share_free(&v);
+}
+#endif
+
 int main(void)
 {
     snprintf(root, sizeof root, "/tmp/bebox-test-share.XXXXXX");
@@ -263,6 +422,12 @@ int main(void)
     test_build_image();
     test_sharefree();
     test_writeback();
+    test_writeback_retry();
+    test_writeback_baseline();
+    test_writeback_case_rename();
+#ifdef UF_IMMUTABLE
+    test_writeback_case_rename_retry();
+#endif
     test_loop();
 
     clean();
