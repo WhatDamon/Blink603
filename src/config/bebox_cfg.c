@@ -122,7 +122,8 @@ static void set_err(bebox_cfg *c, bebox_cfg_error kind, int line,
 {
     c->err_kind = kind;
     c->err_line = line;
-    snprintf(c->err_file, sizeof(c->err_file), "%s", file ? file : "");
+    if (file != c->err_file)
+        snprintf(c->err_file, sizeof(c->err_file), "%s", file ? file : "");
     snprintf(c->err_name, sizeof(c->err_name), "%s", name ? name : "");
 }
 

@@ -66,7 +66,7 @@ def run_checks(binary, work):
 
     (work / "retired.cfg").write_text("lang = fr\n")
     check(run("-config", "retired.cfg", "-seconds", "0", expect_failure=True),
-          r"(?i)unknown option.*lang")
+          r"(?i)retired\.cfg, line 1: unknown option.*lang")
     check(run("-noconfig", "-lang", "fr", expect_failure=True), r"(?i)unknown option.*-lang")
     check(run("-config", "explicit-missing.cfg", "-seconds", "0", expect_failure=True),
           r"cannot open the settings file explicit-missing\.cfg")
@@ -98,6 +98,23 @@ def run_checks(binary, work):
     check(run(*timed), r"1333333 instructions in 0\.02 emulated s")
     check(run(*timed, "-seconds", "0.03"), r"1999999 instructions in 0\.03 emulated s")
     check(run(*timed, "-seconds", "nan", expect_failure=True), "invalid duration for -seconds")
+    for option, value in (("-ram", "64MB"), ("-slice", "-1"),
+                          ("-cdoffset", "999999999999999999999"), ("-volume", "101"),
+                          ("-sharefree", "2048")):
+        check(run(*timed, option, value, expect_failure=True), rf"invalid integer for {option}")
+
+    nvram = work / "bebox_nvram.bin"
+    launch = ("-noconfig", "-headless", "-nosound", "-romdump", "idle.rom", "-seconds", "0")
+    nvram.unlink()
+    run(*launch)
+    defaults = nvram.read_bytes()
+    nvram.write_bytes(bytes([defaults[0] ^ 255]))
+    check(run(*launch), "invalid NVRAM file")
+    require(nvram.read_bytes() == defaults, "short NVRAM contents were partially applied")
+    nvram.unlink()
+    nvram.mkdir()
+    check(run(*launch, expect_failure=True), "cannot save bebox_nvram.bin")
+    nvram.rmdir()
 
     # Emit PANIC across two UARTs, then a newline and a self branch.
     (work / "panic.rom").write_bytes(bytes(256) + bytes.fromhex(

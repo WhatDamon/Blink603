@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,13 +158,18 @@ static void usage(void)
     printf("  -h               this help\n");
 }
 
-static int parse_int(const char *s, int dflt)
+static int parse_int(const char *option, const char *text, int minimum, int maximum, int *result)
 {
-    if (!s || !*s) return dflt;
-    char *end = NULL;
-    long v = strtol(s, &end, 0);
-    if (end == s) return dflt;
-    return (int)v;
+    char *end;
+    errno = 0;
+    const long value = strtol(text, &end, 0);
+    if (errno || end == text || *end || value < minimum || value > maximum) {
+        fprintf(stderr, "bebox: invalid integer for %s (expected %d to %d)\n",
+                option, minimum, maximum);
+        return -1;
+    }
+    *result = (int)value;
+    return 0;
 }
 
 static int parse_sector_number(const char *text, uint32_t *number)
@@ -256,8 +262,11 @@ static int parse_args(int argc, char **argv, bebox_options *o, const bebox_cfg *
         if (negative && strcmp(negative, name) == 0) { o->field = 0; continue; }
 #define OPT_STR(name, field) \
         if (strcmp(a, name) == 0 && next) { o->field = next; i++; continue; }
-#define OPT_INT(name, field) \
-        if (strcmp(a, name) == 0 && next) { o->field = parse_int(next, o->field); i++; continue; }
+#define OPT_INT(name, field, min, max) \
+        if (strcmp(a, name) == 0 && next) { \
+            if (parse_int(a, next, min, max, &o->field) != 0) return -1; \
+            i++; continue; \
+        }
 
         /* Disk utilities take several operands and never start the guest. */
         if (strcmp(a, "-cdextract") == 0) {
@@ -291,7 +300,7 @@ static int parse_args(int argc, char **argv, bebox_options *o, const bebox_cfg *
 
         OPT_BOOL("v", verbose)
         if (strcmp(a, "-slice") == 0 && next) {
-            o->slice_clocks = parse_int(next, o->slice_clocks);
+            if (parse_int(a, next, 0, INT_MAX, &o->slice_clocks) != 0) return -1;
             o->slice_explicit = 1;
             i++;
             continue;
@@ -348,7 +357,7 @@ static int parse_args(int argc, char **argv, bebox_options *o, const bebox_cfg *
         OPT_STR("-bfsdata", bfs_data)
         OPT_BOOL("hle", hle_boot)
         OPT_STR("-share", share)
-        OPT_INT("-sharefree", sharefree)
+        OPT_INT("-sharefree", sharefree, 0, 2047)
         OPT_STR("-cdide", cdide)
         OPT_STR("-floppy", floppy)
         OPT_STR("-cdscan", cdscan)
@@ -359,7 +368,7 @@ static int parse_args(int argc, char **argv, bebox_options *o, const bebox_cfg *
         OPT_BOOL("trace", trace)
         OPT_STR("-tracepc", tracepc)
         OPT_STR("-tracelimit", tracelimit)
-        OPT_INT("-cdoffset", cdoffset)
+        OPT_INT("-cdoffset", cdoffset, 0, INT_MAX)
         OPT_STR("-shot", shot)
         OPT_STR("-dumpram", dumpram)
         if (!strcmp(a, "-tap") && next) {
@@ -369,8 +378,8 @@ static int parse_args(int argc, char **argv, bebox_options *o, const bebox_cfg *
             continue;
         }
 
-        OPT_INT("-ram", ram_mb)
-        OPT_INT("-volume", volume)
+        OPT_INT("-ram", ram_mb, 1, 256)
+        OPT_INT("-volume", volume, 0, 100)
         OPT_STR("-wav", wav)
         if (strcmp(a, "-holdf1") == 0 && next) {
             if (bebox_parse_duration(next, &o->hold_f1) != 0 || o->hold_f1 < 0) {
@@ -1526,28 +1535,35 @@ static void bebox_load_nvram(rtc_dev *rtc)
         if (errno != ENOENT) fprintf(stderr, "rtc: cannot read %s\n", nvram_path);
         return;
     }
-    if (fread(rtc->reg + RTC_NVRAM_OFFSET, 1, RTC_NVRAM_SIZE, file) != RTC_NVRAM_SIZE)
-        fprintf(stderr, "rtc: short nvram file\n");
-    fclose(file);
+    uint8_t contents[RTC_NVRAM_SIZE];
+    const int valid = fread(contents, 1, sizeof contents, file) == sizeof contents &&
+                      fgetc(file) == EOF && !ferror(file);
+    const int closed = fclose(file) == 0;
+    if (valid && closed)
+        memcpy(rtc->reg + RTC_NVRAM_OFFSET, contents, sizeof contents);
+    else
+        fprintf(stderr, "rtc: invalid NVRAM file %s\n", nvram_path);
 }
 
-static void bebox_save_nvram(const rtc_dev *rtc)
+static int bebox_save_nvram(const rtc_dev *rtc)
 {
     char temporary[] = "bebox_nvram.bin.XXXXXX";
     const int fd = mkstemp(temporary);
     if (fd >= 0) {
         FILE *file = fdopen(fd, "wb");
         if (file) {
-            const size_t written = fwrite(rtc->reg + RTC_NVRAM_OFFSET, 1, RTC_NVRAM_SIZE, file);
-            const int closed = fclose(file);
-            if (written == RTC_NVRAM_SIZE && closed == 0 && rename(temporary, nvram_path) == 0)
-                return;
+            const int written = fwrite(rtc->reg + RTC_NVRAM_OFFSET, 1, RTC_NVRAM_SIZE, file) == RTC_NVRAM_SIZE &&
+                                fflush(file) == 0 && fsync(fd) == 0;
+            const int closed = fclose(file) == 0;
+            if (written && closed && rename(temporary, nvram_path) == 0)
+                return 0;
         } else {
             close(fd);
         }
         unlink(temporary);
     }
     fprintf(stderr, "rtc: cannot save %s\n", nvram_path);
+    return -1;
 }
 
 static const char default_snapshot_path[] = BEBOX_INSTANCE_CHECKPOINT;
@@ -2761,14 +2777,19 @@ run_machine:
         if (g_capture_simulated_audio) bebox_capture_audio(&m, total_clocks);
         if (initial_budget != UINT64_MAX)
             remaining_budget = total_clocks < initial_budget ? initial_budget - total_clocks : 0;
-        if ((m.restart_requested || g_power_off_requested) && !g_stop_requested &&
-            m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0) {
-            const char *message = "Could not save the shared folder. The guest is still running.";
-            fprintf(stderr, "share: %s\n", message);
+        const char *restart_error = NULL;
+        if ((m.restart_requested || g_power_off_requested) && !g_stop_requested) {
+            if (m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0)
+                restart_error = "Could not save the shared folder. The guest is still running.";
+            else if (bebox_save_nvram(&m.rtc) != 0)
+                restart_error = "Could not save NVRAM. The guest is still running.";
+        }
+        if (restart_error) {
+            fprintf(stderr, "bebox: %s\n", restart_error);
             m.stop = m.restart_requested = 0;
             g_hardware_restart = g_power_off_requested = 0;
             if (g_live_enabled)
-                (void)plat_video_offer("Shared folder", message, "OK", NULL, NULL);
+                    (void)plat_video_offer("Could not restart", restart_error, "OK", NULL, NULL);
             plat_audio_pause(g_paused);
             if (!g_stop_requested && remaining_budget) goto run_machine;
         }
@@ -2783,7 +2804,6 @@ run_machine:
             memset(&g_panic, 0, sizeof g_panic);
             g_flip_shot.width = 0;
             g_paused = g_host_audio_enabled = 0;
-            bebox_save_nvram(&m.rtc);
             bebox_retain_restart_media(&restart_media, &m, !power_off, 1);
             machine_free(&m);
             share_free(&shv);
@@ -2928,7 +2948,7 @@ run_machine:
         bebox_preserve_share(&shv);
         exit_status = 1;
     }
-    bebox_save_nvram(&m.rtc);
+    if (bebox_save_nvram(&m.rtc) != 0) exit_status = 1;
     machine_free(&m);
     share_free(&shv);
 
