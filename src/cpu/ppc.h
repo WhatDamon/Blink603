@@ -49,8 +49,8 @@
 
 /* Maximum number of claimed pages in the legacy fault model. */
 #define PPC_MMU_PAGES       256u
-#define PPC_PVR_603E         0x00030001u
-#define PPC_PVR_603          0x00010001u
+#define PPC_PVR_603          0x00030001u
+#define PPC_PVR_603E         0x00060100u  /* PID6-603e */
 
 #define PPC_SPR_XER   1
 #define PPC_SPR_LR    8
@@ -129,6 +129,9 @@ typedef struct ppc_state {
     /* Store the 64-bit register bit patterns so raw transfers preserve all bits. */
     uint64_t fpr[32];
     uint32_t fpscr;
+
+    /* Read-only processor version, selected from the machine model. */
+    uint32_t pvr;
 
     /* Backing storage for SPRs that have no dedicated field. */
     uint32_t spr[1024];

@@ -194,12 +194,65 @@ static void test_arith(void)
     CHECK_EQ(s.gpr[3], 0xfffe0001u);
 
     const uint32_t p6[] = { LIS(3, 0x8000), LIS(4, 0x8000),
-                             X(31, 3, 3, 4, 0x10a, 1) };   /* add. r3,r3,r4 */
+                             X(31, 3, 3, 4, 0x30a, 1) };   /* addo. r3,r3,r4 */
     setup_seq(&s, &m, p6, 3);
     ppc_run(&s, 3);
     CHECK((s.xer & PPC_XER_OV) != 0);
     CHECK((s.xer & PPC_XER_SO) != 0);
     CHECK((ppc_cr_field_get(s.cr, 0) & 1u) != 0);   /* SO is copied into CR0. */
+}
+
+static void test_arith_overflow_enable(void)
+{
+    const struct {
+        unsigned xo;
+        uint32_t a, b, result, carry_in, carry_out;
+    } cases[] = {
+        {0x10a, 0x7fffffffu, 1, 0x80000000u, PPC_XER_CA, PPC_XER_CA}, /* add */
+        {0x00a, 0x7fffffffu, 1, 0x80000000u, PPC_XER_CA, 0},           /* addc */
+        {0x08a, 0x7fffffffu, 0, 0x80000000u, PPC_XER_CA, 0},           /* adde */
+        {0x0ea, 0x80000000u, 0, 0x7fffffffu, 0, PPC_XER_CA},           /* addme */
+        {0x0ca, 0x7fffffffu, 0, 0x80000000u, PPC_XER_CA, 0},           /* addze */
+        {0x028, 0x80000000u, 0, 0x80000000u, PPC_XER_CA, PPC_XER_CA}, /* subf */
+        {0x008, 0x80000000u, 0, 0x80000000u, PPC_XER_CA, 0},           /* subfc */
+        {0x088, 0x80000000u, 0, 0x80000000u, PPC_XER_CA, 0},           /* subfe */
+        {0x0e8, 0x7fffffffu, 0, 0x7fffffffu, 0, PPC_XER_CA},           /* subfme */
+        {0x0c8, 0x80000000u, 0, 0x80000000u, PPC_XER_CA, 0},           /* subfze */
+        {0x068, 0x80000000u, 0, 0x80000000u, PPC_XER_CA, PPC_XER_CA}, /* neg */
+        {0x0eb, 0x40000000u, 2, 0x80000000u, PPC_XER_CA, PPC_XER_CA}, /* mullw */
+    };
+    ppc_state s;
+    flat_mem m;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (unsigned oe = 0; oe < 2; ++oe) {
+            const unsigned rb = cases[i].b ? 4 : 0;
+            const uint32_t insn = X(31, 3, 3, rb, cases[i].xo | (oe << 9), 1);
+            setup_seq(&s, &m, &insn, 1);
+            s.gpr[3] = cases[i].a;
+            s.gpr[rb] = cases[i].b;
+            s.xer = cases[i].carry_in;
+            CHECK_EQ(ppc_step(&s), 1);
+            CHECK_EQ(s.gpr[3], cases[i].result);
+            CHECK_EQ(s.xer, cases[i].carry_out | (oe ? PPC_XER_SO | PPC_XER_OV : 0));
+            CHECK_EQ(ppc_cr_field_get(s.cr, 0),
+                     (cases[i].result & 0x80000000u ? 8u : 4u) | oe);
+        }
+    }
+
+    const uint32_t insns[] = {
+        X(31, 3, 3, 4, 0x10a, 1), /* add. preserves OV and SO */
+        X(31, 3, 3, 4, 0x30a, 1), /* addo. clears OV and preserves SO */
+    };
+    setup_seq(&s, &m, insns, 2);
+    s.gpr[3] = 1;
+    s.gpr[4] = 2;
+    s.xer = PPC_XER_CA | PPC_XER_OV | PPC_XER_SO;
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.xer, PPC_XER_CA | PPC_XER_OV | PPC_XER_SO);
+    CHECK_EQ(ppc_cr_field_get(s.cr, 0), 5);
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.xer, PPC_XER_CA | PPC_XER_SO);
+    CHECK_EQ(ppc_cr_field_get(s.cr, 0), 5);
 }
 
 static void test_cr(void)
@@ -358,6 +411,39 @@ static void test_shift(void)
     CHECK_EQ(s.gpr[3], 0xffffffffu);
 }
 
+static void test_arithmetic_shift_carry(void)
+{
+    const struct { uint32_t source, count, result, carry; } cases[] = {
+        {0xfffffffdu, 1, 0xfffffffeu, PPC_XER_CA},
+        {0xfffffffeu, 1, 0xffffffffu, 0},
+        {0xfffffffeu, 0, 0xfffffffeu, 0},
+        {0x00000001u, 1, 0, 0},
+        {0x80000000u, 31, 0xffffffffu, 0},
+        {0x80000000u, 32, 0xffffffffu, PPC_XER_CA},
+        {0x00000001u, 63, 0, 0},
+        {0xfffffffeu, 64, 0xfffffffeu, 0},
+    };
+    ppc_state s;
+    flat_mem m;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const uint32_t insns[] = {
+            X(31, 3, 3, 4, 0x318, 1), /* sraw. r3,r3,r4 */
+            X(31, 3, 3, cases[i].count & 31u, 0x338, 1), /* srawi. r3,r3,sh */
+        };
+        const unsigned forms = cases[i].count < 32 ? 2 : 1;
+        for (unsigned form = 0; form < forms; ++form) {
+            setup_seq(&s, &m, &insns[form], 1);
+            s.xer = PPC_XER_OV | PPC_XER_SO | (cases[i].carry ^ PPC_XER_CA);
+            s.gpr[3] = cases[i].source;
+            s.gpr[4] = cases[i].count;
+            CHECK_EQ(ppc_step(&s), 1);
+            CHECK_EQ(s.gpr[3], cases[i].result);
+            CHECK_EQ(s.xer, PPC_XER_OV | PPC_XER_SO | cases[i].carry);
+            CHECK_EQ(ppc_cr_field_get(s.cr, 0), cases[i].result ? 9 : 3);
+        }
+    }
+}
+
 static void test_branch(void)
 {
     ppc_state s;
@@ -386,6 +472,40 @@ static void test_branch(void)
     setup_seq(&s, &m, t, 3);
     ppc_run(&s, 3);
     CHECK_EQ(s.pc, 12);
+}
+
+static void test_signed_branch_targets_and_link(void)
+{
+    ppc_state s;
+    flat_mem m;
+    const uint32_t insns[] = {
+        B(-8) | 2u,            /* ba -8 */
+        D(16, 20, 0, -14),     /* bca 20,0,-16 */
+        D(16, 16, 0, -3),      /* bdnzl -4 with CTR=1 */
+        D(16, 16, 0, -3),      /* bdnzl -4 with CTR=2 */
+        D(16, 12, 2, 11),      /* beqla 8 with CR0[EQ]=0 */
+    };
+    setup_seq(&s, &m, insns, sizeof insns / sizeof insns[0]);
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.pc, 0xfffffff8u);
+    s.pc = 4;
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.pc, 0xfffffff0u);
+    s.pc = 8;
+    s.ctr = 1;
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.ctr, 0);
+    CHECK_EQ(s.lr, 12);
+    CHECK_EQ(s.pc, 12);
+    s.ctr = 2;
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.ctr, 1);
+    CHECK_EQ(s.lr, 16);
+    CHECK_EQ(s.pc, 8);
+    s.pc = 16;
+    CHECK_EQ(ppc_step(&s), 1);
+    CHECK_EQ(s.lr, 20);
+    CHECK_EQ(s.pc, 20);
 }
 
 static void test_misc(void)
@@ -1003,12 +1123,15 @@ static void test_timebase_supervisor_reads(void)
 int main(void)
 {
     test_arith();
+    test_arith_overflow_enable();
     test_cr();
     test_condition_bit_logic();
     test_memory();
     test_rotate();
     test_shift();
+    test_arithmetic_shift_carry();
     test_branch();
+    test_signed_branch_targets_and_link();
     test_misc();
     test_timebase_supervisor_reads();
     test_multi_reg();

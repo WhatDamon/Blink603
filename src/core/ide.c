@@ -46,25 +46,6 @@ static uint32_t ide_lba_of(const ide_dev *d)
     return (cylinder * heads + head) * track + sector - 1;
 }
 
-static unsigned ide_fill_sector(ide_dev *d, uint32_t lba)
-{
-    if (!d->present || !d->disk) return 0;
-
-    const unsigned ssz = d->disk->block_size ? d->disk->block_size : 512u;
-    const unsigned n   = ssz < IDE_SECTOR_BYTES ? ssz : IDE_SECTOR_BYTES;
-
-    /* A successful disk read returns a positive byte count. */
-    const int64_t got = bebox_disk_read(d->disk, lba, d->buf, n);
-    if (got <= 0) {
-        memset(d->buf, 0, n);
-    } else if ((size_t)got < n) {
-        memset(d->buf + got, 0, n - (size_t)got);
-    }
-    d->buf_len = n;
-    d->buf_pos = 0;
-    return n;
-}
-
 /* The disk is written once the guest has supplied the entire PIO buffer.
  * A write-protected or unavailable medium completes the command with ABRT. */
 static int ide_flush_sector(ide_dev *d, uint32_t lba)
@@ -96,6 +77,34 @@ static void ide_update_address(ide_dev *d, uint32_t next)
         d->lba[2] = (uint8_t)(cylinder >> 8);
     }
     d->lba_written = 1;
+}
+
+static void ide_read_sector(ide_dev *d)
+{
+    d->buf_pos = d->buf_len = 0;
+    d->irq_pending = !(d->devctl & 2);
+
+    uint8_t error = 0x04; /* ABRT */
+    if (d->present && d->disk && d->disk->block_size) {
+        const unsigned block = d->disk->block_size;
+        const unsigned length = block < IDE_SECTOR_BYTES ? block : IDE_SECTOR_BYTES;
+        const uint64_t offset = (uint64_t)d->lba_addr * block;
+        if (offset >= bebox_disk_logical_size(d->disk)) {
+            error = 0x10; /* IDNF */
+        } else if (bebox_disk_read(d->disk, d->lba_addr, d->buf, length) != length) {
+            error = 0x40; /* UNC */
+        } else {
+            error = 0;
+            d->buf_len = length;
+        }
+    }
+
+    d->error = error;
+    d->status = error ? 0x51 : 0x58;
+    if (error) {
+        d->remaining = 0;
+        ide_update_address(d, d->lba_addr);
+    }
 }
 
 static void ide_read_multiple(ide_dev *d)
@@ -222,9 +231,7 @@ static void ide_execute(ide_dev *d, uint8_t cmd, uint32_t pc)
     case IDE_CMD_READ:
         /* The first sector is already buffered, so the READ log reports count - 1. */
         d->remaining = (int)count - 1;
-        ide_fill_sector(d, d->lba_addr);
-        d->status = 0x58;
-        d->irq_pending = !(d->devctl & 2);
+        ide_read_sector(d);
         break;
 
     case 0x31:
@@ -378,7 +385,8 @@ int ide_io_read(ide_dev *d, uint16_t port, uint8_t *out, uint32_t pc)
         if (d->buf_pos == d->buf_len && d->remaining > 0 &&
             (d->cmd == IDE_CMD_READ || d->cmd == 0x21)) {
             d->remaining--;
-            ide_fill_sector(d, ++d->lba_addr);
+            d->lba_addr++;
+            ide_read_sector(d);
         }
         if (!(d->status & IDE_STATUS_DRQ) || d->cmd == IDE_CMD_WRITE || d->cmd == 0x31 ||
             d->cmd == IDE_CMD_WRITE_MULTIPLE || d->buf_pos >= d->buf_len) {
@@ -392,8 +400,8 @@ int ide_io_read(ide_dev *d, uint16_t port, uint8_t *out, uint32_t pc)
                 ide_read_multiple(d);
             } else if (d->remaining > 0 && (d->cmd == IDE_CMD_READ || d->cmd == 0x21)) {
                 d->remaining--;
-                ide_fill_sector(d, ++d->lba_addr);
-                d->irq_pending = !(d->devctl & 2);
+                d->lba_addr++;
+                ide_read_sector(d);
             } else {
                 d->status = 0x50;
             }

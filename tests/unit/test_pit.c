@@ -231,21 +231,48 @@ static void test_tick_mode2_periodic(void)
     CHECK_EQ(p.ch[0].mode, PIT_MODE2);
     CHECK_EQ(p.ch[0].running, 1);
     CHECK_EQ(p.ch[0].counter, 4);
+    CHECK_EQ(p.ch[0].output, 1);
 
     CHECK_EQ(pit_tick(&p, 1), 0);
     CHECK_EQ(pit_tick(&p, 1), 0);
     CHECK_EQ(pit_tick(&p, 1), 0);
     CHECK_EQ(p.ch[0].counter, 1);
+    CHECK_EQ(p.ch[0].output, 0);
 
     CHECK_EQ(pit_tick(&p, 1), 1);
 
     /* Rate-generator mode reloads at the terminal count. */
     CHECK_EQ(p.ch[0].running, 1);
     CHECK_EQ(p.ch[0].counter, 4);
+    CHECK_EQ(p.ch[0].output, 1);
 
     CHECK_EQ(pit_tick(&p, 4), 1);
 
     CHECK_EQ((long long)p.ticks, 8);
+}
+
+static void test_mode2_gate_and_status(void)
+{
+    pit_dev p;
+    pit_reset(&p);
+    pit_io_write(&p, PIT_CMD, 0xb4);
+    pit_io_write(&p, PIT_CH2_DATA, 4);
+    pit_io_write(&p, PIT_CH2_DATA, 0);
+
+    CHECK_EQ(pit_tick(&p, 11), 0);
+    pit_io_write(&p, PIT_CMD, 0xe8); /* Latch channel 2 status. */
+    pit_set_gate2(&p, 0);
+    uint8_t status;
+    CHECK_EQ(pit_io_read(&p, PIT_CH2_DATA, &status), 1);
+    CHECK_EQ(status, 0x34);
+    CHECK_EQ(p.ch[2].output, 1);
+    CHECK_EQ(pit_tick(&p, 3), 0);
+    CHECK_EQ(p.ch[2].output, 1);
+    pit_set_gate2(&p, 1);
+    CHECK_EQ(pit_tick(&p, 2), 0);
+    CHECK_EQ(p.ch[2].output, 1);
+    CHECK_EQ(pit_tick(&p, 1), 0);
+    CHECK_EQ(p.ch[2].output, 0);
 }
 
 static void test_tick_mode0_single(void)
@@ -343,6 +370,7 @@ int main(void)
     test_count_and_status_latches();
     test_write_counter();
     test_tick_mode2_periodic();
+    test_mode2_gate_and_status();
     test_tick_mode0_single();
     test_tick_only_ch0_irq();
     test_oneshot_retrigger();

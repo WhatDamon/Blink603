@@ -573,40 +573,21 @@ int ppc_execute(ppc_state *s, uint32_t insn)
     case 0x10: {   /* bc */
         /* BD is the 14-bit field in bits 2–15. The wider LI mask would include BO/BI. */
         const unsigned bo = rD, bi = rA;
+        if (insn & 1) s->lr = s->pc;
         if (bc_taken(s, bo, bi)) {
             /* The relative base is the branch address. PC already points to the next instruction. */
-            const uint32_t cur = s->pc - 4;
-            uint32_t tgt;
-
-            if (insn & 0x2) {
-                tgt = (insn & 0xfffc);
-            } else {
-                int32_t d = (int32_t)(insn & 0xfffc);
-                if (d & 0x8000) d -= 0x10000;
-                tgt = cur + (uint32_t)d;
-            }
-
-            if (insn & 1) s->lr = s->pc;
-            s->pc = tgt;
+            const uint32_t d = (uint32_t)(int32_t)(int16_t)(insn & 0xfffcu);
+            s->pc = (insn & 2) ? d : (s->pc - 4) + d;
             return 1;
         }
         break;
     }
     case 0x12: {   /* b */
         /* LI occupies bits 2–25. The low two bits are zero for word alignment. */
-        const uint32_t cur = s->pc - 4;
-        uint32_t tgt;
-
-        if (insn & 0x2) {
-            tgt = (insn & 0x3fffffc);
-        } else {
-            int32_t d = (int32_t)(insn & 0x3fffffc);
-            if (d & 0x2000000) d -= 0x4000000;
-            tgt = cur + (uint32_t)d;
-        }
-
+        uint32_t d = insn & 0x03fffffcu;
+        if (d & 0x02000000u) d |= 0xfc000000u;
         if (insn & 1) s->lr = s->pc;
-        s->pc = tgt;
+        s->pc = (insn & 2) ? d : (s->pc - 4) + d;
         return 1;
     }
     case 0x13: {   /* bclr, bcctr and CR operations */
@@ -879,7 +860,7 @@ int ppc_execute(ppc_state *s, uint32_t insn)
             case PPC_SPR_SRR1:  v = s->srr1;  break;
             case PPC_SPR_DAR:   v = s->dar;   break;
             case PPC_SPR_DSISR: v = s->dsisr; break;
-            case PPC_SPR_PVR:   v = PPC_PVR_603E; break;
+            case PPC_SPR_PVR:   v = s->pvr; break;
             /* EAR is writable. BeOS uses its low nibble as the CPU ID and bit 31 as
              * an in-handler flag. Reads must observe guest writes to both. */
             case PPC_SPR_EAR:   v = s->spr[PPC_SPR_EAR]; break;
@@ -911,6 +892,7 @@ int ppc_execute(ppc_state *s, uint32_t insn)
             case PPC_SPR_SRR1:  s->srr1  = v;     break;
             case PPC_SPR_DAR:   s->dar   = v;     break;
             case PPC_SPR_DSISR: s->dsisr = v;     break;
+            case PPC_SPR_PVR:   break; /* Read-only. */
             /* Writing DEC clears an undelivered decrementer interrupt. */
             case PPC_SPR_DEC:   s->dec = v; s->dec_pending = 0; break;
             case PPC_SPR_EAR:   s->spr[PPC_SPR_EAR] = v; break;
@@ -947,89 +929,69 @@ int ppc_execute(ppc_state *s, uint32_t insn)
         /* BeOS saves the entire CR with mfcr on exception entry and restores it with mtcrf. */
         if (xo == 0x013) { s->gpr[rD] = s->cr; break; }   /* mfcr */
 
-        if (xo == 0x10a) {                                            /* add */
-            const int64_t t = (int64_t)(int32_t)a + (int64_t)(int32_t)b;
-            s->gpr[rD] = (uint32_t)(int32_t)t;
-            set_ov(s, t != (int64_t)(int32_t)t);
+        switch (xo & 0x1ff) {
+        case 0x10a: /* add */
+        case 0x00a: /* addc */
+        case 0x08a: /* adde */
+        case 0x0ea: /* addme */
+        case 0x0ca: /* addze */
+        case 0x028: /* subf */
+        case 0x008: /* subfc */
+        case 0x088: /* subfe */
+        case 0x0e8: /* subfme */
+        case 0x0c8: /* subfze */
+        case 0x068: /* neg */ {
+            const unsigned form = xo & 0x1ff;
+            unsigned carry = 0;
+            int record_carry = 1;
+            /* Subtract forms add the complemented first operand. Both signed
+             * overflow and unsigned carry use the same incoming carry. */
+            switch (form) {
+            case 0x10a: /* add */
+                record_carry = 0;
+                break;
+            case 0x00a: /* addc */
+                break;
+            case 0x068: /* neg */
+                b = 0;
+                /* fall through */
+            case 0x028: /* subf */
+                record_carry = 0;
+                /* fall through */
+            case 0x008: /* subfc */
+                a = ~a;
+                carry = 1;
+                break;
+            case 0x0e8: /* subfme */
+            case 0x0c8: /* subfze */
+            case 0x088: /* subfe */
+                a = ~a;
+                /* fall through */
+            default: /* extended add or subtract */
+                carry = (s->xer & PPC_XER_CA) != 0;
+                if (form == 0x0ea || form == 0x0e8) b = UINT32_MAX;
+                if (form == 0x0ca || form == 0x0c8) b = 0;
+                break;
+            }
+
+            const uint64_t sum = (uint64_t)a + b + carry;
+            s->gpr[rD] = (uint32_t)sum;
+            if (record_carry) set_ca(s, sum > UINT32_MAX);
+            if (xo & 0x200) {
+                const int64_t signed_sum = (int64_t)(int32_t)a + (int32_t)b + carry;
+                set_ov(s, signed_sum < INT32_MIN || signed_sum > INT32_MAX);
+            }
             if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
+            return 1;
         }
-        if (xo == 0x00a) {                                            /* addc */
-            const uint64_t t = (uint64_t)a + b;
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
+        case 0x0eb: { /* mullw, mullwo */
+            const int64_t product = (int64_t)(int32_t)a * (int32_t)b;
+            s->gpr[rD] = (uint32_t)product;
+            if (xo & 0x200) set_ov(s, product < INT32_MIN || product > INT32_MAX);
             if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
+            return 1;
         }
-        if (xo == 0x08a) {                                            /* adde */
-            const uint64_t t = (uint64_t)a + b + ((s->xer & PPC_XER_CA) ? 1u : 0u);
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
         }
-        if (xo == 0x0ea) {                                            /* addme */
-            const uint64_t t = (uint64_t)a + 0xffffffffu +
-                               ((s->xer & PPC_XER_CA) ? 1u : 0u);
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            set_ov(s, ((a & 0x80000000u) != 0) && ((int32_t)a != -1));
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x0ca) {                                            /* addze */
-            const uint64_t t = (uint64_t)a + ((s->xer & PPC_XER_CA) ? 1u : 0u);
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            set_ov(s, (a == 0x7fffffffu) && ((s->xer & PPC_XER_CA) != 0));
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x0e8) {                                            /* subfme */
-            const uint64_t t = (uint64_t)(~a) + 0xffffffffu +
-                               ((s->xer & PPC_XER_CA) ? 1u : 0u);
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x0c8) {                                            /* subfze */
-            const uint64_t t = (uint64_t)(~a) + ((s->xer & PPC_XER_CA) ? 1u : 0u);
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x028) {                                            /* subf */
-            const int64_t t = (int64_t)(int32_t)b - (int64_t)(int32_t)a;
-            s->gpr[rD] = (uint32_t)(int32_t)t;
-            set_ov(s, t != (int64_t)(int32_t)t);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x068) {                                            /* neg */
-            const int64_t t = -(int64_t)(int32_t)a;
-            s->gpr[rD] = (uint32_t)(int32_t)t;
-            set_ov(s, t != (int64_t)(int32_t)t);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x008) {                                            /* subfc */
-            const uint64_t t = (uint64_t)b + (~a & 0xffffffffu) + 1u;
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x088) {                                            /* subfe */
-            const uint64_t t = (uint64_t)b + (~a & 0xffffffffu) +
-                               ((s->xer & PPC_XER_CA) ? 1u : 0u);
-            s->gpr[rD] = (uint32_t)t;
-            set_ca(s, t > 0xffffffffu);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]);
-            break;
-        }
-        if (xo == 0x0eb) { s->gpr[rD] = a * b; if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]); break; }                     /* mullw */
         if (xo == 0x04b) { s->gpr[rD] = (uint32_t)(((int64_t)(int32_t)a * (int32_t)b) >> 32); if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]); break; }  /* mulhw */
         if (xo == 0x00b) { s->gpr[rD] = (uint32_t)(((uint64_t)a * b) >> 32); if (rc) cr0_set_arith(s, (int32_t)s->gpr[rD]); break; }                    /* mulhwu */
         if (xo == 0x1eb || xo == 0x3eb) {                             /* divw, divwo */
@@ -1075,23 +1037,17 @@ int ppc_execute(ppc_state *s, uint32_t insn)
             if (rc) cr0_set_arith(s, (int32_t)s->gpr[rA]);
             break;
         }
-        if (xo == 0x318) {   /* sraw: counts of 32 or more produce the sign fill */
-            const unsigned n = b;
+        if (xo == 0x318 || xo == 0x338) {   /* sraw, srawi */
+            const unsigned n = xo == 0x318 ? b & 63u : rB;
+            const uint32_t src = s->gpr[rD];
+            const int negative = (src & 0x80000000u) != 0;
             if (n >= 32) {
-                s->gpr[rA] = (s->gpr[rD] & 0x80000000u) ? 0xffffffffu : 0u;
-                if (rc) cr0_set_arith(s, (int32_t)s->gpr[rA]);
-                break;
+                s->gpr[rA] = negative ? UINT32_MAX : 0;
+                set_ca(s, negative);
+            } else {
+                s->gpr[rA] = (uint32_t)((int32_t)src >> n);
+                set_ca(s, negative && n != 0 && (src << (32 - n)) != 0);
             }
-            s->gpr[rA] = (uint32_t)((int32_t)s->gpr[rD] >> n);
-            if (rc) cr0_set_arith(s, (int32_t)s->gpr[rA]);
-            break;
-        }
-        if (xo == 0x338) {   /* srawi */
-            /* The sh field overlaps the rB field but encodes an immediate count. */
-            const unsigned n = (insn >> 11) & 0x1f;
-            const int32_t src = (int32_t)s->gpr[rD];
-            s->gpr[rA] = (uint32_t)(src >> n);
-            set_ca(s, n != 0 && src < 0 && ((s->gpr[rD] << (32 - n)) != 0));
             if (rc) cr0_set_arith(s, (int32_t)s->gpr[rA]);
             break;
         }
@@ -1476,6 +1432,7 @@ uint64_t ppc_run(ppc_state *s, uint64_t max_insns)
 void ppc_reset(ppc_state *s)
 {
     memset(s, 0, sizeof(*s));
+    s->pvr = PPC_PVR_603;
     /* Start with external interrupts enabled. */
     s->msr = 0x0000a000u;
     /* Starting at all ones avoids an underflow on the first decrement. */

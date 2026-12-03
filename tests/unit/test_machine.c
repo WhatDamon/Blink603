@@ -430,6 +430,65 @@ static void test_reset(void)
     machine_free(&m);
 }
 
+static void test_wide_isa_interrupt_acknowledge(void)
+{
+    for (unsigned size = 2; size <= 4; size *= 2) {
+        machine m;
+        if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); return; }
+        pic_io_write(&m.pic, PIC0_CMD, 0x11);
+        pic_io_write(&m.pic, PIC0_DATA, 0x20);
+        pic_io_write(&m.pic, PIC0_DATA, 0x04); /* Slave on IRQ2. */
+        pic_io_write(&m.pic, PIC0_DATA, 0x03); /* Auto EOI. */
+        pic_io_write(&m.pic, PIC0_DATA, 0xf5);
+        pic_raise(&m.pic, 1, 1);
+        pic_raise(&m.pic, 3, 1);
+
+        uint32_t vector = 0;
+        CHECK_EQ(m.cpu.bus.read(m.cpu.bus.user, 0xbffffff0u, size, &vector), 0);
+        CHECK_EQ(vector, 0x21u << (8 * (size - 1)));
+        CHECK_EQ(m.pic.pic[0].irr, 1u << 3);
+        CHECK_EQ(m.cpu.bus.read(m.cpu.bus.user, 0xbffffff0u, 1, &vector), 0);
+        CHECK_EQ(vector, 0x23);
+        CHECK_EQ(m.pic.pic[0].irr, 0);
+        machine_free(&m);
+    }
+}
+
+static void test_cpu_model_pvr(void)
+{
+    machine m;
+    if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); return; }
+    const uint32_t mfpvr = 0x7c7f42a6u; /* mfspr r3,287 */
+    const uint32_t mtpvr = 0x7c9f43a6u; /* mtspr 287,r4 */
+    CHECK_EQ(ppc_execute(&m.cpu, mfpvr), 1);
+    CHECK_EQ(m.cpu.gpr[3], 0x00030001u);
+    CHECK_EQ(ppc_execute(&m.cpu1, mfpvr), 1);
+    CHECK_EQ(m.cpu1.gpr[3], 0x00030001u);
+
+    machine_set_cpu_model(&m, 1);
+    CHECK_EQ(m.clock_hz, BEBUS_CLOCK_HZ_603E);
+    CHECK_EQ(ppc_execute(&m.cpu, mfpvr), 1);
+    CHECK_EQ(m.cpu.gpr[3], 0x00060100u);
+    CHECK_EQ(ppc_execute(&m.cpu1, mfpvr), 1);
+    CHECK_EQ(m.cpu1.gpr[3], 0x00060100u);
+
+    m.cpu.gpr[4] = 0x12345678u;
+    ppc_execute(&m.cpu, mtpvr);
+    CHECK_EQ(ppc_execute(&m.cpu, mfpvr), 1);
+    CHECK_EQ(m.cpu.gpr[3], 0x00060100u);
+
+    machine_reset(&m);
+    CHECK_EQ(ppc_execute(&m.cpu, mfpvr), 1);
+    CHECK_EQ(m.cpu.gpr[3], 0x00060100u);
+    const uint32_t reset = MACH_MB_BASE + MACH_MB_CPU1_RESET;
+    CHECK_EQ(m.cpu.bus.write(m.cpu.bus.user, reset, 4, 0x20000000u), 0);
+    CHECK_EQ(m.cpu.bus.write(m.cpu.bus.user, reset, 4, 0xa0000000u), 0);
+    CHECK_EQ(m.cpu1_started, 1);
+    CHECK_EQ(ppc_execute(&m.cpu1, mfpvr), 1);
+    CHECK_EQ(m.cpu1.gpr[3], 0x00060100u);
+    machine_free(&m);
+}
+
 static void test_ram_rounding(void)
 {
     static const struct { unsigned in, out; } t[] = {
@@ -2064,7 +2123,9 @@ int main(void)
     test_port_read();
     test_irq_path();
     test_isa_interrupt_acknowledge();
+    test_wide_isa_interrupt_acknowledge();
     test_reset();
+    test_cpu_model_pvr();
     test_ram_rounding();
     test_ide_end_to_end();
     test_ide_fast_slice();

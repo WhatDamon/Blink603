@@ -213,6 +213,8 @@ typedef struct {
 void machine_pci_sync_devices(machine *m);
 
 int  machine_init(machine *m, unsigned ram_mb, const void *rom, size_t rom_len);
+/* Select the processor version and clock for both CPUs before starting the machine. */
+void machine_set_cpu_model(machine *m, int cpu_603e);
 
 /* Attach IDE media at index 0 (master) or 1 (slave). Pass NULL to detach. */
 int  machine_attach_ide(machine *m, int idx, const char *path);

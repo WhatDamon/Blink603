@@ -1712,7 +1712,7 @@ static void dump_cpu_registers(FILE *registers, const ppc_state *cpu)
     fprintf(registers, "  srr0 %08x srr1 %08x sprg %08x %08x %08x %08x\n", cpu->srr0, cpu->srr1,
             cpu->spr[272], cpu->spr[273], cpu->spr[274], cpu->spr[275]);
     fprintf(registers, "  sdr1 %08x hid0 %08x hid1 %08x dec %08x pvr %08x\n",
-            cpu->spr[PPC_SPR_SDR1], cpu->spr[1008], cpu->spr[1009], cpu->dec, cpu->spr[PPC_SPR_PVR]);
+            cpu->spr[PPC_SPR_SDR1], cpu->spr[1008], cpu->spr[1009], cpu->dec, cpu->pvr);
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned ibat = PPC_SPR_IBAT0U + i * 2, dbat = PPC_SPR_DBAT0U + i * 2;
         fprintf(registers, "  ibat%u %08x %08x  dbat%u %08x %08x\n", i,
@@ -2210,7 +2210,7 @@ cold_boot:
         }
         printf("bebox: bbvideo enabled (16 MB, 2D acceleration)\n");
     }
-    if (opt.cpu_603e) m.clock_hz = BEBUS_CLOCK_HZ_603E;
+    machine_set_cpu_model(&m, opt.cpu_603e);
     if (!resume && (hle || (opt.romdir && *opt.romdir && !opt.romdump)))
         m.kbc.clock_hz = m.clock_hz;
     if (opt.voodoo || opt.voodoo1tmu) {

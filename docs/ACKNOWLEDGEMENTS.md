@@ -12,6 +12,8 @@ Thank you to the authors and maintainers whose work informed Blink603 or helped 
 
 ## Technical References
 
+- **NXP’s PowerPC 603e manuals** document the processor version register used to identify the emulated CPU. The **Motorola MPC106 user’s manual** describes interrupt acknowledgement on the related memory controller. [MPC603e user’s manual](https://www.nxp.com/docs/en/reference-manual/MPC603EUM.pdf) · [MPC603e hardware specifications](https://www.nxp.com/docs/en/data-sheet/MPC603EEC.pdf) · [MPC106 user’s manual](https://www.nxp.com/docs/en/reference-manual/MPC106UM.pdf)
+
 - **AT&T’s *ATT92010 Programmer’s Reference Manual*** guided the implementation of Hobbit instructions, exception handling, and address translation. [AT&T manual, Bitsavers mirror](https://ftpmirror.your.org/pub/misc/bitsavers/components/att/hobbit/ATT92010_Hobbit_Programmers_Reference_Jan93.pdf)
 - **Apple’s *Mac OS Runtime Architectures*** provided a reference for the PEF containers used during PowerPC BeOS boot and for unpacking pattern-initialized data. [PEF section contents](https://leopard-adc.pepas.com/documentation/mac/runtimehtml/RTArch-94.html)
 - **QEMU’s QCOW2 specification** documents the disk image format that the Hobbit backend reads and writes. [QCOW2 specification](https://www.qemu.org/docs/master/interop/qcow2.html)

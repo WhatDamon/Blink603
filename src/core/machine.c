@@ -599,12 +599,12 @@ static int mach_read(void *user, uint32_t ea, unsigned size, uint32_t *out)
     }
 
     /* PowerPC external exception delivery and the ISA IACK bus cycle are separate. */
-    if (!(m->dev_disable & MACH_DEV_PIC) && ea >= 0xbffffff0u && ea < 0xc0000000u) {
-        *out = 0;
-        for (unsigned lane = 0; lane < size; lane++) {
-            const int vector = pic_acknowledge(&m->pic);
-            *out |= (uint32_t)(vector >= 0 ? vector : m->pic.pic[0].vector_base | 7) << (lane * 8);
-        }
+    if (!(m->dev_disable & MACH_DEV_PIC) && ea >= 0xbffffff0u && ea < 0xc0000000u &&
+        (size == 1 || size == 2 || size == 4)) {
+        const int vector = pic_acknowledge(&m->pic);
+        const uint32_t byte = (uint32_t)(vector >= 0 ? vector : m->pic.pic[0].vector_base | 7);
+        /* The 8-bit ISA vector occupies the first byte of the big-endian read. */
+        *out = byte << (8 * (size - 1));
         irq_sync_pic(&m->irq);
         return 0;
     }
@@ -919,6 +919,12 @@ static uint32_t mach_parse_nodev(const char *spec)
     return mask;
 }
 
+void machine_set_cpu_model(machine *m, int cpu_603e)
+{
+    m->clock_hz = cpu_603e ? BEBUS_CLOCK_HZ_603E : BEBUS_CLOCK_HZ_603;
+    m->cpu.pvr = m->cpu1.pvr = cpu_603e ? PPC_PVR_603E : PPC_PVR_603;
+}
+
 int machine_init(machine *m, unsigned ram_mb, const void *rom, size_t rom_len)
 {
     memset(m, 0, sizeof(*m));
@@ -931,7 +937,6 @@ int machine_init(machine *m, unsigned ram_mb, const void *rom, size_t rom_len)
     m->hle_layout.bfs_data = MACH_PEF_BFS_DATA_ADDR;
     m->hle_layout.bfs_resident = MACH_PEF_RESIDENT_BFS;
     m->hle_layout.heap = MACH_PEF_RESIDENT_BFS + 0x1000u;
-    m->clock_hz = BEBUS_CLOCK_HZ_603;
 
     m->ram_mb    = bebus_round_ram(ram_mb);
     m->cpu_count = 2;
@@ -1001,6 +1006,7 @@ int machine_init(machine *m, unsigned ram_mb, const void *rom, size_t rom_len)
 
     ppc_reset(&m->cpu);
     ppc_reset(&m->cpu1);
+    machine_set_cpu_model(m, 0);
     irq_init(&m->irq, &m->pic, &m->cpu, &m->cpu1);
     m->irq.log_user       = m;
     m->irq.irq_log        = mach_irq_log;
@@ -1299,7 +1305,9 @@ void machine_reset(machine *m)
     m->ide_selected = !m->ide[0].present && m->ide[1].present;
     m->video_tick_clocks = 0;
     bbvideo_reset(&m->bbvideo);   /* Keep VRAM contents across reset. */
+    const uint32_t pvr = m->cpu.pvr;
     ppc_reset(&m->cpu);
+    m->cpu.pvr = pvr;
     irq_init(&m->irq, &m->pic, &m->cpu, &m->cpu1);
     m->irq.log_user       = m;
     m->irq.irq_log        = mach_irq_log;
@@ -1341,6 +1349,7 @@ static void mach_cpu_soft_reset(ppc_state *cpu, unsigned id)
 {
     const ppc_bus bus = cpu->bus;
     const int mmu = cpu->mmu_603;
+    const uint32_t pvr = cpu->pvr;
     const uint64_t timebase = cpu->tb_ticks, instructions = cpu->insn_count;
     const uint32_t remainder = cpu->tb_clock_remainder;
     int (*exception)(ppc_state *, unsigned) = cpu->exception;
@@ -1348,6 +1357,7 @@ static void mach_cpu_soft_reset(ppc_state *cpu, unsigned id)
     cpu->bus = bus;
     cpu->exception = exception;
     cpu->mmu_603 = mmu;
+    cpu->pvr = pvr;
     cpu->msr = PPC_MSR_IP;
     cpu->cpu_id = (int)id;
     cpu->tb_ticks = timebase;

@@ -74,6 +74,7 @@ void pit_set_gate2(pit_dev *p, int high)
     pit_channel *c = &p->ch[2];
     if (c->gate == (high != 0)) return;
     c->gate = high != 0;
+    if (c->mode == PIT_MODE2) c->output = 1;
     if (high && (periodic(c) || c->mode == PIT_MODE1 || c->mode == PIT_MODE5)) {
         c->counter = c->reload_ticks;
         c->terminal = 0;
@@ -181,7 +182,8 @@ int pit_tick(pit_dev *p, uint32_t n)
             c->counter = c->reload_ticks - (n - c->counter) % c->reload_ticks;
             if (c->irq0) irq = 1;
         }
-        if (c->mode == PIT_MODE3) c->output = c->counter > c->reload_ticks / 2;
+        if (c->mode == PIT_MODE2) c->output = c->counter != 1;
+        else if (c->mode == PIT_MODE3) c->output = c->counter > c->reload_ticks / 2;
     }
     return irq;
 }

@@ -204,6 +204,62 @@ static void test_task_file_address(void)
     bebox_disk_close(&fm.m);
 }
 
+static void test_read_sector_errors(void)
+{
+    fake_media fm;
+    if (make_media(&fm, 2, 0x59) != 0) { CHECK(0); return; }
+    const int truncated = truncate(fm.m.path, 512 + 16);
+    CHECK_EQ(truncated, 0);
+    unlink(fm.m.path);
+    if (truncated != 0) {
+        bebox_disk_close(&fm.m);
+        return;
+    }
+
+    ide_dev d;
+    uint8_t value;
+    ide_reset(&d);
+    ide_attach(&d, &fm.m);
+    ide_io_write(&d, 0x1f6, 0xe0, 0);
+    ide_io_write(&d, 0x1f3, 1, 0);
+    ide_io_write(&d, 0x1f7, IDE_CMD_READ, 0);
+    CHECK_EQ(d.irq_pending, 1);
+    ide_io_read(&d, 0x1f7, &value, 0);
+    CHECK_EQ(value, 0x51);
+    ide_io_read(&d, 0x1f1, &value, 0);
+    CHECK_EQ(value, 0x40);
+    ide_io_read(&d, 0x1f0, &value, 0);
+    CHECK_EQ(value, 0xff);
+
+    ide_io_write(&d, 0x1f3, 0, 0);
+    ide_io_write(&d, 0x1f2, 2, 0);
+    ide_io_write(&d, 0x1f7, 0x21, 0);
+    ide_io_read(&d, 0x1f7, &value, 0);
+    CHECK_EQ(value, 0x58);
+    for (unsigned i = 0; i < 512; ++i) {
+        ide_io_read(&d, 0x1f0, &value, 0);
+        if (value != 0x59) { CHECK_EQ(value, 0x59); break; }
+    }
+    CHECK_EQ(d.irq_pending, 1);
+    ide_io_read(&d, 0x1f7, &value, 0);
+    CHECK_EQ(value, 0x51);
+    ide_io_read(&d, 0x1f1, &value, 0);
+    CHECK_EQ(value, 0x40);
+    ide_io_read(&d, 0x1f3, &value, 0);
+    CHECK_EQ(value, 1);
+    ide_io_read(&d, 0x1f0, &value, 0);
+    CHECK_EQ(value, 0xff);
+    CHECK_EQ(d.remaining, 0);
+
+    ide_io_write(&d, 0x1f3, 2, 0);
+    ide_io_write(&d, 0x1f7, IDE_CMD_READ, 0);
+    ide_io_read(&d, 0x1f7, &value, 0);
+    CHECK_EQ(value, 0x51);
+    ide_io_read(&d, 0x1f1, &value, 0);
+    CHECK_EQ(value, 0x10);
+    bebox_disk_close(&fm.m);
+}
+
 static void test_cmd_identify(void)
 {
     fake_media fm;
@@ -256,7 +312,8 @@ static void test_no_media(void)
     CHECK_EQ(v, 0xff);
 
     ide_io_write(&d, 0x1f7, IDE_CMD_READ, 0);
-    CHECK_EQ(d.status, 0x58);
+    CHECK_EQ(d.status, 0x51);
+    CHECK_EQ(d.error, 0x04);
 }
 
 static void test_foreign_ports(void)
@@ -374,6 +431,7 @@ int main(void)
     test_registers();
     test_cmd_read();
     test_multi_sector();
+    test_read_sector_errors();
     test_cmd_identify();
     test_task_file_address();
     test_bad_command();
