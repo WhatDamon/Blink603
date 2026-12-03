@@ -16,6 +16,9 @@ typedef struct {
     bebox_display_adapter display;
 } bebox_machine_setup;
 
+int bebox_setup_resolve_firmware(const char *path, char *resolved, size_t capacity,
+                                 char *error, size_t error_size);
+
 /* Validate the selected media, create an installation disk if needed, and
  * save launch settings. Paths are relative to the machine's working directory. */
 int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,

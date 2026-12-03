@@ -57,22 +57,52 @@ static int default_library_path(char *path, size_t size)
     return 0;
 }
 
-static int read_library(const char *path, char *location, size_t capacity)
+static int read_path_preference(const char *path, char *location, size_t capacity)
 {
-    char preference[PATH_MAX];
-    if (join(preference, sizeof preference, path, ".library") != 0) return -1;
-    const int fd = open(preference, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat info;
     const ssize_t n = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
-        info.st_size > 0 && (uintmax_t)info.st_size < capacity
-        ? read(fd, location, capacity - 1) : -1;
+        info.st_size > 0 && (uintmax_t)info.st_size <= capacity
+        ? read(fd, location, capacity) : -1;
     close(fd);
     if (n < 2 || n != info.st_size || location[0] != '/' || location[n - 1] != '\n' ||
         memchr(location, 0, (size_t)n))
         return -1;
     location[n - 1] = 0;
     return strpbrk(location, "\r\n") ? -1 : 1;
+}
+
+static int app_config_directory(char *path, size_t size)
+{
+    const char *home = getenv("HOME");
+    int n;
+#if defined(__APPLE__)
+    if (!home || home[0] != '/') { errno = ENOENT; return -1; }
+    n = snprintf(path, size, "%s/Library/Application Support/Blink603", home);
+#else
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0] == '/') n = snprintf(path, size, "%s/blink603", xdg);
+    else {
+        if (!home || home[0] != '/') { errno = ENOENT; return -1; }
+        n = snprintf(path, size, "%s/.config/blink603", home);
+    }
+#endif
+    if (n < 0 || (size_t)n >= size) { errno = ENAMETOOLONG; return -1; }
+    return 0;
+}
+
+int bebox_app_load_rom_directory(char *path, size_t capacity)
+{
+    char directory[PATH_MAX], preference[PATH_MAX];
+    if (app_config_directory(directory, sizeof directory) != 0 ||
+        join(preference, sizeof preference, directory, "rom-directory") != 0) {
+        path[0] = 0;
+        return -1;
+    }
+    const int result = read_path_preference(preference, path, capacity);
+    if (result <= 0) path[0] = 0;
+    return result;
 }
 
 int bebox_instances_root(char *path, size_t size)
@@ -86,7 +116,9 @@ int bebox_instances_root(char *path, size_t size)
     }
     if (default_library_path(path, size) != 0 || ensure_directory(path) != 0) return -1;
     char saved[PATH_MAX + 1];
-    const int preference = read_library(path, saved, sizeof saved);
+    char preference_path[PATH_MAX];
+    const int preference = join(preference_path, sizeof preference_path, path, ".library") == 0
+        ? read_path_preference(preference_path, saved, sizeof saved) : -1;
     if (preference == 0) return BEBOX_LIBRARY_READY;
 
     struct stat info;
@@ -97,16 +129,15 @@ int bebox_instances_root(char *path, size_t size)
     return BEBOX_LIBRARY_READY;
 }
 
-int bebox_instances_save_root(const char *path)
+static int save_path_preference(char *root, const char *name, const char *path)
 {
-    /* An environment override applies to this launch. Keep the saved preference intact. */
-    const char *override = getenv("BEBOX_INSTANCES_DIR");
-    if (override && *override) return 0;
+    char preference[PATH_MAX], temporary[PATH_MAX];
+    if (join(preference, sizeof preference, root, name) != 0) return -1;
+    if (!*path) return unlink(preference) == 0 || errno == ENOENT ? 0 : -1;
     if (path[0] != '/' || strpbrk(path, "\r\n")) { errno = EINVAL; return -1; }
-    char root[PATH_MAX], preference[PATH_MAX], temporary[PATH_MAX];
-    if (default_library_path(root, sizeof root) != 0 || ensure_directory(root) != 0 ||
-        join(preference, sizeof preference, root, ".library") != 0 ||
-        join(temporary, sizeof temporary, root, ".library-XXXXXX") != 0) return -1;
+    const int n = snprintf(temporary, sizeof temporary, "%s.XXXXXX", preference);
+    if (n < 0 || (size_t)n >= sizeof temporary) { errno = ENAMETOOLONG; return -1; }
+    if (ensure_directory(root) != 0) return -1;
     const int fd = mkstemp(temporary);
     if (fd < 0) return -1;
     FILE *file = fdopen(fd, "w");
@@ -122,6 +153,24 @@ int bebox_instances_save_root(const char *path)
     unlink(temporary);
     errno = error;
     return -1;
+}
+
+int bebox_instances_save_root(const char *path)
+{
+    /* An environment override applies to this launch. Keep the saved preference intact. */
+    const char *override = getenv("BEBOX_INSTANCES_DIR");
+    if (override && *override) return 0;
+    if (path[0] != '/') { errno = EINVAL; return -1; }
+    char root[PATH_MAX];
+    if (default_library_path(root, sizeof root) != 0) return -1;
+    return save_path_preference(root, ".library", path);
+}
+
+int bebox_app_save_rom_directory(const char *path)
+{
+    char root[PATH_MAX];
+    if (app_config_directory(root, sizeof root) != 0) return -1;
+    return save_path_preference(root, "rom-directory", path);
 }
 
 static int valid_id(const char *id)

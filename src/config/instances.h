@@ -20,6 +20,9 @@ enum {
 };
 int bebox_instances_root(char *path, size_t size);
 int bebox_instances_save_root(const char *path);
+/* The ROM preference is independent of the active instance library. An empty path clears it. */
+int bebox_app_load_rom_directory(char *path, size_t capacity);
+int bebox_app_save_rom_directory(const char *path);
 int bebox_instances_list(const char *root, bebox_instance **items, size_t *count);
 int bebox_instance_path(char *path, size_t size, const char *root, const char *id);
 int bebox_instance_valid_name(const char *name);

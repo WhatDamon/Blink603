@@ -127,6 +127,36 @@ def exercise(binary, image, work, env):
     old_preference = legacy / ".library"
     old_preference.write_text(f"{legacy}\n")
 
+    firmware = work / "00-firmware"
+    firmware.mkdir()
+    (firmware / "bootnub.rom").write_bytes(bytes(0x4000))
+    (firmware / "bootmain.rom").write_bytes(b"setup test")
+    rom_preference = Path(env["XDG_CONFIG_HOME"]) / "blink603" / "rom-directory"
+    with manager():
+        win = window("Blink603 Instances")
+        key(win, "ctrl+comma")
+        preferences = window("Blink603 Preferences")
+        click(preferences, 527, 57)
+        picker = window("Choose BeBox Firmware Folder")
+        assert window("Blink603 Instances") == win
+        assert window("Blink603 Preferences") == preferences
+        click(picker, 510, 370)
+        assert window("Blink603 Preferences") == preferences
+        click(preferences, 537, 146)
+        wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
+                                 "^Blink603 Preferences$", check=False),
+                 "invalid folder could not be discarded")
+        assert not rom_preference.exists()
+        key(win, "ctrl+comma")
+        preferences = window("Blink603 Preferences")
+        click(preferences, 527, 57)
+        picker = window("Choose BeBox Firmware Folder")
+        key(picker, "Home", "Return")
+        click(picker, 510, 370)
+        click(preferences, 537, 146)
+        wait_for(rom_preference.is_file, "firmware preference was not saved")
+        assert rom_preference.read_text() == f"{firmware.resolve()}\n"
+
     with manager() as proc:
         win = window("Blink603 Instances")
         assert previous.is_dir(), "opening the manager moved the previous default library"
@@ -357,10 +387,6 @@ def exercise(binary, image, work, env):
         assert disk_b.is_file()
         assert (moved / "bebox.cfg").is_file()
 
-        firmware = work / "00-firmware"
-        firmware.mkdir()
-        (firmware / "bootnub.rom").write_bytes(bytes(0x4000))
-        (firmware / "bootmain.rom").write_bytes(b"setup test")
         installer = work / "installer.iso"
         installer.symlink_to(image)
         key(win, "ctrl+n")
@@ -372,18 +398,6 @@ def exercise(binary, image, work, env):
         xdo("windowfocus", setup)
         type_text(installer)
         key(setup, *("Tab",) * 5, "Left", "Tab", "Left", "Return")
-        assert window("New Blink603") == setup
-        key(setup, "Tab", "Tab", "Return")
-        picker = window("Choose BeBox Firmware Folder")
-        assert window("Blink603 Instances") == win and window("New Blink603") == setup
-        key(picker, "Escape")
-        wait_for(lambda: xdo("getwindowfocus", check=False) == setup,
-                 "File picker did not restore focus to setup")
-        key(setup, "Return")
-        picker = window("Choose BeBox Firmware Folder")
-        key(picker, "Home", "Return")
-        click(picker, 510, 370)
-        key(setup, "Tab", "Tab", "Return")
         created = wait_for(lambda: next((d for d in root.glob("instance-*")
                                          if (d / "name").is_file() and
                                          (d / "name").read_text().strip() == "S3 setup"), None),
@@ -392,6 +406,18 @@ def exercise(binary, image, work, env):
         assert "s3 = yes\n" in settings and "bbvideo = no\n" in settings
         assert "voodoo = yes\n" in settings and "voodoo1tmu = no\n" in settings
         assert f'rom = "{firmware.resolve()}"\n' in settings
+
+        key(win, "ctrl+comma")
+        preferences = window("Blink603 Preferences")
+        click(preferences, 60, 146)
+        key(preferences, "Escape")
+        assert rom_preference.read_text() == f"{firmware.resolve()}\n"
+        key(win, "ctrl+comma")
+        preferences = window("Blink603 Preferences")
+        click(preferences, 60, 146)
+        click(preferences, 537, 146)
+        wait_for(lambda: not rom_preference.exists(), "firmware preference was not cleared")
+        assert f'rom = "{firmware.resolve()}"\n' in (created / "bebox.cfg").read_text()
 
         def browse_new_instance():
             key(win, "ctrl+n")
@@ -438,6 +464,7 @@ if __name__ == "__main__":
             env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority),
                        SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy",
                        XDG_DATA_HOME=str(work / "data"),
+                       XDG_CONFIG_HOME=str(work / "config"),
                        BLINK603_TEST_OPENED=str(work / "opened-folder"),
                        PATH=f"{work}{os.pathsep}{os.environ['PATH']}")
             env.pop("BEBOX_INSTANCES_DIR", None)

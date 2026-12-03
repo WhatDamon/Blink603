@@ -88,6 +88,11 @@ static struct settings_box manager_about_button(unsigned width)
     return (struct settings_box){width - MANAGER_MARGIN - 82, 9, 82, MANAGER_BUTTON_HEIGHT};
 }
 
+static struct settings_box manager_preferences_button(unsigned width)
+{
+    return (struct settings_box){width - MANAGER_MARGIN - 82 - 10 - 120, 9, 120, MANAGER_BUTTON_HEIGHT};
+}
+
 int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row)
 {
     if (settings_contains(manager_new, x, y)) return HOST_MANAGER_NEW;
@@ -96,6 +101,7 @@ int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *ro
     if (settings_contains(manager_rename, x, y)) return HOST_MANAGER_RENAME;
     if (settings_contains(manager_delete, x, y)) return HOST_MANAGER_DELETE;
     if (settings_contains(manager_about_button(width), x, y)) return HOST_MANAGER_ABOUT;
+    if (settings_contains(manager_preferences_button(width), x, y)) return HOST_MANAGER_PREFERENCES;
     if (settings_contains(manager_search, x, y)) return HOST_MANAGER_SEARCH;
     if (settings_contains(manager_library_button(height), x, y)) return HOST_MANAGER_LIBRARY_MENU;
     if (dialog_hit(x, y, 0, MANAGER_LIST_Y,
@@ -407,6 +413,7 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
     manager_button(p, manager_delete, "Delete...", MANAGER_ICON_NONE, 0,
                    enabled && *view->instance_path);
     manager_button(p, manager_about_button(width), "About...", MANAGER_ICON_NONE, 0, 1);
+    manager_button(p, manager_preferences_button(width), "Preferences...", MANAGER_ICON_NONE, 0, 1);
 
     manager_draw_list(p, view);
     manager_draw_details(p, view);
@@ -425,4 +432,46 @@ void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,
     dialog_footer(p, MANAGER_NAME_BUTTON_Y);
     manager_button(p, manager_name_cancel, "Cancel", MANAGER_ICON_NONE, 0, 1);
     manager_button(p, manager_name_save, rename ? "Save" : "Next...", MANAGER_ICON_NONE, 1, 1);
+}
+
+static const struct settings_box preference_buttons[] = {
+    [HOST_PREFERENCES_BROWSE] = {478, 43, 104, 28},
+    [HOST_PREFERENCES_CLEAR] = {18, 132, 86, 28},
+    [HOST_PREFERENCES_CANCEL] = {388, 132, 90, 28},
+    [HOST_PREFERENCES_SAVE] = {488, 132, 94, 28},
+};
+
+int host_preferences_hit(int x, int y)
+{
+    for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_SAVE; ++action)
+        if (settings_contains(preference_buttons[action], x, y)) return action;
+    return 0;
+}
+
+void host_preferences_draw(host_ui_canvas canvas, const char *directory, int focused, const char *error)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_PREFERENCES_WIDTH,
+                            HOST_PREFERENCES_HEIGHT, canvas.scale};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    draw_be_accent(p);
+    text(p, 18, 19, "BeBox ROM folder", dialog_ink);
+    dialog_box(p, 18, 43, 450, 28, dialog_border, dialog_surface);
+    struct panel path = p;
+    path.width = 460;
+    if (*directory) manager_path_text(path, 26, 50, directory);
+    else text(path, 26, 50, "No folder selected", dialog_muted);
+    text(p, 18, 82, "Used as the default firmware folder when creating an S3 instance.", dialog_muted);
+    if (*error) manager_short_text(p, 18, 103, error, dialog_error);
+    dialog_footer(p, 132);
+    static const char *const labels[] = {
+        [HOST_PREFERENCES_BROWSE] = "Browse...",
+        [HOST_PREFERENCES_CLEAR] = "Clear",
+        [HOST_PREFERENCES_CANCEL] = "Cancel",
+        [HOST_PREFERENCES_SAVE] = "Save",
+    };
+    for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_SAVE; ++action) {
+        const struct settings_box box = preference_buttons[action];
+        dialog_button(p, box.x, box.y, box.w, labels[action], action == HOST_PREFERENCES_SAVE,
+                      focused == action, action != HOST_PREFERENCES_CLEAR || *directory);
+    }
 }

@@ -103,6 +103,7 @@ enum {
     HOST_MANAGER_START, HOST_MANAGER_SAVE, HOST_MANAGER_CANCEL, HOST_MANAGER_NAME,
     HOST_MANAGER_SETTINGS, HOST_MANAGER_LIBRARY, HOST_MANAGER_FOLDER, HOST_MANAGER_SEARCH,
     HOST_MANAGER_LIBRARY_MENU, HOST_MANAGER_DELETE, HOST_MANAGER_ABOUT,
+    HOST_MANAGER_PREFERENCES,
     HOST_MANAGER_LIBRARY_ACTIONS = 2
 };
 typedef struct {
@@ -129,6 +130,12 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
                        const host_manager_view *view);
 void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,
                             host_path_edit edit, const char *message);
+enum { HOST_PREFERENCES_WIDTH = 600, HOST_PREFERENCES_HEIGHT = 188 };
+enum {
+    HOST_PREFERENCES_BROWSE = 1, HOST_PREFERENCES_CLEAR, HOST_PREFERENCES_CANCEL, HOST_PREFERENCES_SAVE
+};
+int host_preferences_hit(int x, int y);
+void host_preferences_draw(host_ui_canvas canvas, const char *directory, int focused, const char *error);
 enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
        HOST_ABOUT_ICON_Y = 24, HOST_ABOUT_ICON_SIZE = 64 };
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);

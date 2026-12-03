@@ -143,9 +143,9 @@ if(SDL2_FOUND)
     if(APPLE)
         enable_language(OBJC)
         find_library(BEBOX_APPKIT AppKit REQUIRED)
-        target_sources(bebox_platform PRIVATE src/platform/about_macos.m
+        target_sources(bebox_platform PRIVATE src/platform/app_menu_macos.m
             src/platform/settings_drag_macos.m src/platform/file_picker_macos.m)
-        set_source_files_properties(src/platform/about_macos.m src/platform/settings_drag_macos.m
+        set_source_files_properties(src/platform/app_menu_macos.m src/platform/settings_drag_macos.m
             src/platform/file_picker_macos.m
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(bebox_platform PRIVATE "${BEBOX_APPKIT}")

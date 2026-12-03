@@ -47,30 +47,40 @@ void *plat_settings_drag_begin(SDL_Window *window);
 void plat_settings_drag_end(void *handle);
 void plat_apply_dark_appearance_macos(void);
 void plat_dialog_prepare_macos(SDL_Window *window, SDL_Window *owner);
-void plat_install_about_menu_macos(void);
+void plat_install_app_menu_macos(void);
 #endif
 #endif
 
 #if defined(BEBOX_HAVE_SDL2)
+enum { UI_MENU_ABOUT = 1, UI_MENU_PREFERENCES };
 #if defined(__APPLE__)
-static Uint32 about_event_type;
+static Uint32 app_menu_event_type;
 
-void plat_request_about_macos(void)
+static void ui_push_menu_action(int action)
 {
-    if (about_event_type && about_event_type != (Uint32)-1) {
-        SDL_Event event = {.type = about_event_type};
+    if (app_menu_event_type && app_menu_event_type != (Uint32)-1) {
+        SDL_Event event = {.user = {.type = app_menu_event_type, .code = action}};
         SDL_PushEvent(&event);
     }
 }
+
+void plat_request_about_macos(void)
+{
+    ui_push_menu_action(UI_MENU_ABOUT);
+}
+
+void plat_request_preferences_macos(void)
+{
+    ui_push_menu_action(UI_MENU_PREFERENCES);
+}
 #endif
 
-static int ui_about_requested(const SDL_Event *event)
+static int ui_app_menu_action(const SDL_Event *event)
 {
 #if defined(__APPLE__)
-    return about_event_type && event->type == about_event_type;
-#else
-    return 0;
+    if (app_menu_event_type && event->type == app_menu_event_type) return event->user.code;
 #endif
+    return 0;
 }
 
 static SDL_Surface *ui_load_app_icon(void)
@@ -93,8 +103,8 @@ static SDL_Window *ui_create_window(const char *title, int x, int y, int width, 
     if (!window) return NULL;
 #if defined(__APPLE__)
     if (cocoa) {
-        if (!about_event_type) about_event_type = SDL_RegisterEvents(1);
-        if (about_event_type != (Uint32)-1) plat_install_about_menu_macos();
+        if (!app_menu_event_type) app_menu_event_type = SDL_RegisterEvents(1);
+        if (app_menu_event_type != (Uint32)-1) plat_install_app_menu_macos();
     }
 #else
     SDL_Surface *surface = ui_load_app_icon();
@@ -211,6 +221,7 @@ static SDL_Window *about_window;
 static const char dialog_cache_key[] = "blink603.dialog-cache";
 static void repaint_dialog_owner(SDL_Window *window);
 static int ui_run_about(SDL_Window *owner, int (*interrupted)(void));
+static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void));
 
 static void ui_modal_focus(SDL_Window *window)
 {
@@ -254,8 +265,10 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
         return dialog->pending_close.type == SDL_WINDOWEVENT &&
                dialog->pending_close.window.windowID == id ? UI_DIALOG_DISMISSED : UI_DIALOG_ABORTED;
     if (!SDL_WaitEventTimeout(event, 100)) return UI_DIALOG_IDLE;
-    if (ui_about_requested(event)) {
-        ui_run_about(dialog->window, interrupted);
+    const int action = ui_app_menu_action(event);
+    if (action) {
+        if (action == UI_MENU_ABOUT) ui_run_about(dialog->window, interrupted);
+        else if (action == UI_MENU_PREFERENCES) ui_run_preferences(dialog->window, interrupted);
         return UI_DIALOG_IDLE;
     }
     if (event->type == SDL_QUIT) {
@@ -1029,6 +1042,12 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     if (recovery) {
         media_path_insert(setup.image, sizeof setup.image, &edit, replacement, 1, error, sizeof error);
         edit.all_selected = *setup.image != 0;
+    } else {
+        char saved[sizeof setup.firmware];
+        if (bebox_app_load_rom_directory(saved, sizeof saved) > 0) {
+            bebox_setup_resolve_firmware(saved, setup.firmware, sizeof setup.firmware, error, sizeof error);
+            error[0] = 0;
+        }
     }
 
     const unsigned rows = recovery ? HOST_RECOVERY_ROWS : HOST_SETUP_ROWS;
@@ -2320,11 +2339,15 @@ int plat_input_poll(void)
 #if defined(BEBOX_HAVE_SDL2)
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
-        if (ui_about_requested(&ev)) {
+        const int action = ui_app_menu_action(&ev);
+        if (action) {
             release_mouse_capture();
             g_video.menu_open = 0;
-            if (g_host_action) g_host_action(g_host_action_user, HOST_UI_ABOUT);
-            else if (plat_video_about(NULL) == -2) {
+            int result = 0;
+            if (action == UI_MENU_PREFERENCES) result = ui_run_preferences(g_video.win, NULL);
+            else if (g_host_action) g_host_action(g_host_action_user, HOST_UI_ABOUT);
+            else result = plat_video_about(NULL);
+            if (result == -2) {
                 g_video.open = 0;
                 return -1;
             }

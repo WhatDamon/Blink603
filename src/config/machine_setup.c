@@ -141,6 +141,19 @@ static int firmware_file(const char *directory, const char *name, off_t exact_si
     return valid;
 }
 
+int bebox_setup_resolve_firmware(const char *path, char *resolved, size_t capacity,
+                                 char *error, size_t error_size)
+{
+    char directory[PATH_MAX];
+    if (!*path || !realpath(path, directory) || strlen(directory) >= capacity ||
+        strpbrk(directory, "\r\n"))
+        return failed(error, error_size, "Choose the BeBox firmware folder.");
+    if (!firmware_file(directory, "bootnub.rom", 0x4000) || !firmware_file(directory, "bootmain.rom", 0))
+        return failed(error, error_size, "BeBox firmware needs a 16 KiB bootnub.rom and a readable bootmain.rom.");
+    strcpy(resolved, directory);
+    return 0;
+}
+
 static const unsigned hobbit_ram_sizes[] = {4, 8, 16, 20, 32};
 enum { HOBBIT_RAM_COUNT = sizeof hobbit_ram_sizes / sizeof hobbit_ram_sizes[0] };
 
@@ -185,13 +198,11 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
 
     char firmware_setting[sizeof setup->firmware + 24] = "";
     if (display == BEBOX_DISPLAY_S3) {
-        char directory[PATH_MAX];
-        if (!*setup->firmware || strnlen(setup->firmware, sizeof setup->firmware) == sizeof setup->firmware ||
-            !realpath(setup->firmware, directory) || strlen(directory) >= sizeof setup->firmware ||
-            strpbrk(directory, "\r\n"))
+        char directory[sizeof setup->firmware];
+        if (strnlen(setup->firmware, sizeof setup->firmware) == sizeof setup->firmware)
             return failed(error, error_size, "Choose the BeBox firmware folder for S3 Vision864.");
-        if (!firmware_file(directory, "bootnub.rom", 0x4000) || !firmware_file(directory, "bootmain.rom", 0))
-            return failed(error, error_size, "S3 needs a 16 KiB bootnub.rom and a readable bootmain.rom.");
+        if (bebox_setup_resolve_firmware(setup->firmware, directory, sizeof directory, error, error_size) != 0)
+            return -1;
         snprintf(firmware_setting, sizeof firmware_setting, "rom = \"%s\"\n", directory);
     }
 

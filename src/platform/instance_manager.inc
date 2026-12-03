@@ -64,6 +64,96 @@ static int manager_confirm_delete(SDL_Window *window, const char *name)
                         sizeof buttons / sizeof buttons[0], manager_interrupted);
 }
 
+static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
+{
+    static int open;
+    if (open) return 0;
+    struct ui_dialog dialog;
+    if (!ui_modal_open(&dialog, owner, "Blink603 Preferences",
+                       HOST_PREFERENCES_WIDTH, HOST_PREFERENCES_HEIGHT)) return -1;
+    open = 1;
+    char directory[sizeof ((bebox_machine_setup *)0)->firmware], error[128] = "";
+    if (bebox_app_load_rom_directory(directory, sizeof directory) < 0)
+        snprintf(error, sizeof error, "Could not read the saved ROM folder.");
+    int focused = HOST_PREFERENCES_BROWSE, pressed = 0, redraw = 1, result = 0;
+    const Uint32 id = SDL_GetWindowID(dialog.window);
+
+    while (!interrupted || !interrupted()) {
+        if (redraw) {
+            host_ui_canvas canvas = ui_dialog_begin(&dialog);
+            if (!canvas.pixels) { result = -1; break; }
+            host_preferences_draw(canvas, directory, focused, error);
+            if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
+            redraw = 0;
+        }
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
+
+        int action = 0;
+        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            if (key == SDLK_ESCAPE) break;
+            if (key == SDLK_TAB) {
+                const int reverse = (event.key.keysym.mod & KMOD_SHIFT) != 0;
+                do {
+                    if (reverse) focused = focused == HOST_PREFERENCES_BROWSE
+                        ? HOST_PREFERENCES_SAVE : focused - 1;
+                    else focused = focused == HOST_PREFERENCES_SAVE
+                        ? HOST_PREFERENCES_BROWSE : focused + 1;
+                } while (focused == HOST_PREFERENCES_CLEAR && !*directory);
+                redraw = 1;
+            } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
+                action = focused;
+            }
+        } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+            pressed = host_preferences_hit(event.button.x, event.button.y);
+        } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+            const int hit = host_preferences_hit(event.button.x, event.button.y);
+            if (hit == pressed) action = hit;
+            pressed = 0;
+        } else if (event.type == SDL_WINDOWEVENT) {
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = 0;
+            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                event.window.event == SDL_WINDOWEVENT_RESTORED) redraw = 1;
+        } else if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
+            redraw = 1;
+        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
+            SDL_free(event.drop.file);
+        }
+
+        if (!action) continue;
+        if (action == HOST_PREFERENCES_CANCEL) break;
+        if (action == HOST_PREFERENCES_CLEAR && !*directory) continue;
+        focused = action;
+        error[0] = 0;
+        if (action == HOST_PREFERENCES_BROWSE) {
+            char chosen[PATH_MAX];
+            const int picked = run_file_picker(dialog.window, directory, FILE_PICK_FIRMWARE,
+                                               chosen, sizeof chosen, interrupted);
+            if (picked == -2) { result = -2; break; }
+            if (picked > 0)
+                bebox_setup_resolve_firmware(chosen, directory, sizeof directory, error, sizeof error);
+            else if (picked < 0)
+                snprintf(error, sizeof error, "Could not open the folder picker.");
+        } else if (action == HOST_PREFERENCES_CLEAR) {
+            directory[0] = 0;
+            focused = HOST_PREFERENCES_SAVE;
+        } else if (action == HOST_PREFERENCES_SAVE) {
+            if (!*directory || bebox_setup_resolve_firmware(directory, directory, sizeof directory,
+                                                             error, sizeof error) == 0) {
+                if (bebox_app_save_rom_directory(directory) == 0) { result = 1; break; }
+                snprintf(error, sizeof error, "Could not save the ROM folder.");
+            }
+        }
+        redraw = 1;
+    }
+    open = 0;
+    return ui_modal_close(&dialog, result);
+}
+
 static int manager_name_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAME_SIZE], const char *directory)
 {
     struct ui_dialog dialog;
@@ -408,8 +498,11 @@ int plat_run_instance_manager(const char *executable)
             redraw = 1;
             continue;
         }
-        if (ui_about_requested(&event)) {
+        const int menu_action = ui_app_menu_action(&event);
+        if (menu_action == UI_MENU_ABOUT) {
             command = HOST_MANAGER_ABOUT;
+        } else if (menu_action == UI_MENU_PREFERENCES) {
+            command = HOST_MANAGER_PREFERENCES;
         } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == id) {
             if (event.window.event == SDL_WINDOWEVENT_CLOSE) close = 1;
             if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
@@ -454,6 +547,8 @@ int plat_run_instance_manager(const char *executable)
                 } else close = 1;
             } else if (key == SDLK_l && shortcut) {
                 command = HOST_MANAGER_LIBRARY_MENU;
+            } else if (key == SDLK_COMMA && shortcut) {
+                command = HOST_MANAGER_PREFERENCES;
             } else if ((key == SDLK_f && shortcut) || (key == SDLK_TAB && !searching)) {
                 command = HOST_MANAGER_SEARCH;
             } else if (key == SDLK_n && shortcut) command = HOST_MANAGER_NEW;
@@ -534,6 +629,14 @@ int plat_run_instance_manager(const char *executable)
         if (command == HOST_MANAGER_ABOUT) {
             library_menu = 0;
             if (ui_run_about(window, manager_interrupted) == -2 && !child) { result = 0; break; }
+            redraw = 1;
+        } else if (command == HOST_MANAGER_PREFERENCES) {
+            const int saved = ui_run_preferences(window, manager_interrupted);
+            if (saved == -2 && !child) { result = 0; break; }
+            if (saved < 0)
+                snprintf(message, sizeof message, "Could not open preferences.");
+            else if (saved > 0)
+                snprintf(message, sizeof message, "Preferences saved.");
             redraw = 1;
         } else if (command == HOST_MANAGER_LIBRARY_MENU) {
             library_menu = !library_menu;
