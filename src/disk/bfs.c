@@ -460,6 +460,8 @@ int bfs_resolve(bfs_volume *vol, const char *path, int64_t *out_inode)
 {
     int64_t cur = (int64_t)bfs_run_to_block(&vol->sb, &vol->sb.root_dir);
     char buf[1024];
+    int64_t parents[sizeof buf / 2];
+    size_t depth = 0;
     char *save = NULL;
     char *tok;
 
@@ -480,11 +482,16 @@ int bfs_resolve(bfs_volume *vol, const char *path, int64_t *out_inode)
          tok = strtok_r(NULL, "/", &save)) {
         bfs_entry e;
         int rc;
-        if (strcmp(tok, ".") == 0) {
-            continue;
-        }
-        if (strcmp(tok, "..") == 0) {
-            cur = (int64_t)bfs_run_to_block(&vol->sb, &vol->sb.root_dir);
+        const int parent = strcmp(tok, "..") == 0;
+        if (parent || strcmp(tok, ".") == 0) {
+            bfs_inode dir;
+            rc = bfs_inode_read(vol, cur, &dir);
+            if (rc != BFS_OK) return rc;
+            if ((dir.mode & 0xf000u) != 0x4000u) {
+                snprintf(vol->err, sizeof vol->err, "not a directory");
+                return BFS_ERR_NOT_DIR;
+            }
+            if (parent && depth) cur = parents[--depth];
             continue;
         }
         rc = bfs_lookup(vol, cur, tok, &e);
@@ -494,6 +501,7 @@ int bfs_resolve(bfs_volume *vol, const char *path, int64_t *out_inode)
             }
             return rc;
         }
+        parents[depth++] = cur;
         cur = e.inode_num;
     }
     *out_inode = cur;

@@ -1,12 +1,10 @@
 #include "disk/cdscan.h"
 #include "disk/disk.h"
+#include "disk/export.h"
 #include "core/pef_unpack.h"
 
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 enum { SECTOR_BYTES = 512, SCAN_BYTES = 65536, PEF_LOOKAHEAD = 488 };
 
@@ -16,38 +14,14 @@ static void report_cd(FILE *out, const char *path, const bebox_disk *disk)
             path, (unsigned long long)disk->blocks, disk->sector_bytes, disk->data_offset);
 }
 
-static int same_file(const struct stat *a, const struct stat *b)
-{
-    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
-}
-
-/* Check the opened output against the track and CUE before truncating it. */
-static FILE *open_extraction_output(const char *destination, const char *image, FILE *track)
-{
-    const int fd = open(destination, O_WRONLY | O_CREAT, 0666);
-    if (fd < 0) return NULL;
-    struct stat output, input, manifest;
-    if (fstat(fd, &output) == 0 && fstat(fileno(track), &input) == 0 &&
-        !same_file(&output, &input) &&
-        !(stat(image, &manifest) == 0 && same_file(&output, &manifest)) &&
-        (!S_ISREG(output.st_mode) || ftruncate(fd, 0) == 0)) {
-        FILE *file = fdopen(fd, "wb");
-        if (file) return file;
-    }
-    close(fd);
-    return NULL;
-}
-
 int bebox_cdextract(const char *path, uint32_t first, uint32_t count,
                     const char *destination, FILE *report)
 {
     bebox_disk disk = {0};
-    FILE *output = NULL;
-    if (bebox_disk_open_cd(&disk, path) == 0) {
-        report_cd(report, path, &disk);
-        output = open_extraction_output(destination, path, disk.fh);
-    }
-    if (!output) {
+    bebox_disk_export output = {0};
+    const int opened = bebox_disk_open_cd(&disk, path) == 0;
+    if (opened) report_cd(report, path, &disk);
+    if (!opened || bebox_disk_export_open(&output, &disk, path, destination) != 0) {
         fprintf(stderr, "cannot open %s or %s\n", path, destination);
         bebox_disk_close(&disk);
         return -1;
@@ -58,22 +32,17 @@ int bebox_cdextract(const char *path, uint32_t first, uint32_t count,
     if (available < count) count = (uint32_t)available;
     uint8_t buffer[SCAN_BYTES];
     uint32_t written = 0;
-    int failed = 0;
     while (written < count) {
         uint32_t batch = count - written;
         if (batch > sizeof buffer / SECTOR_BYTES) batch = sizeof buffer / SECTOR_BYTES;
         const int64_t got = bebox_disk_read_at(&disk, ((uint64_t)first + written) * SECTOR_BYTES,
                                               buffer, (size_t)batch * SECTOR_BYTES);
-        if (got < SECTOR_BYTES) break;
-        const size_t whole_sectors = (size_t)got / SECTOR_BYTES;
-        if (fwrite(buffer, SECTOR_BYTES, whole_sectors, output) != whole_sectors) {
-            failed = 1;
+        if (got != (int64_t)batch * SECTOR_BYTES ||
+            fwrite(buffer, SECTOR_BYTES, batch, output.file) != batch)
             break;
-        }
-        written += (uint32_t)whole_sectors;
-        if (whole_sectors < batch) break;
+        written += batch;
     }
-    if (fclose(output) != 0) failed = 1;
+    const int failed = bebox_disk_export_close(&output, &disk, path, written == count) != 0;
     bebox_disk_close(&disk);
     if (failed) {
         fprintf(stderr, "cannot write %s\n", destination);

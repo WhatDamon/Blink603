@@ -68,6 +68,7 @@ add_library(bebox_platform STATIC
     src/config/machine_setup.c
     src/config/instances.c
     src/disk/disk.c
+    src/disk/export.c
     src/disk/bfs.c
     src/disk/cdscan.c
     src/cpu/ppc_disasm.c

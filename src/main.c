@@ -14,6 +14,7 @@
 #include "disk/bfs.h"
 #include "disk/cdscan.h"
 #include "disk/disk.h"
+#include "disk/export.h"
 #include "blink603_version.h"
 
 #include <errno.h>
@@ -1474,18 +1475,20 @@ static int bebox_cmd_bfsget(const char *image, const char *raw_path,
             return 1;
         }
 
-        FILE *f = fopen(out, "wb");
-        if (!f) {
+        bebox_disk_export output = {0};
+        int failed = bebox_disk_export_open(&output, &d, image, out) != 0;
+        if (!failed) {
+            const int complete = fwrite(buf, 1, got, output.file) == got;
+            failed = bebox_disk_export_close(&output, &d, image, complete) != 0;
+        }
+        free(buf);
+        if (failed) {
             printf("cannot write %s\n", out);
-            free(buf);
             bebox_disk_close(&d);
             return 1;
         }
-        fwrite(buf, 1, got, f);
-        fclose(f);
 
         printf("%u bytes written to %s\n", got, out);
-        free(buf);
     }
 
     bebox_disk_close(&d);

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Verify raw 512-byte CD-sector extraction."""
 
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 binary = Path(sys.argv[1]).resolve()
+fixture = Path(sys.argv[2]).resolve()
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
 
@@ -55,3 +57,28 @@ with tempfile.TemporaryDirectory() as directory:
     extract("disc.iso", "4294967296", "2", status=2)
     extract("disc.iso", "0", "1", "disc.iso", status=1)
     assert (work / "disc.iso").read_bytes() == cooked
+
+    (work / "other.bin").write_bytes(cooked)
+    (work / "split.cue").write_text(
+        'FILE "disc.img" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
+        'FILE "other.bin" BINARY\n  TRACK 02 MODE1/2048\n    INDEX 01 00:00:00\n')
+    os.link(work / "other.bin", work / "other-copy.img")
+    extract("split.cue", "0", "1", "other-copy.img", status=1)
+    assert (work / "other.bin").read_bytes() == cooked
+
+    media = work / "bfs.img"
+    subprocess.run([fixture, "--write-boot-image", media], check=True, timeout=10)
+    original = media.read_bytes()
+    kernel = "/beos/system/kernel_joe"
+    for destination, status in (("kernel", 0), ("bfs.img", 1)):
+        result = subprocess.run([binary, "-noconfig", "-bfsget", media, kernel, destination],
+                                cwd=work, capture_output=True, text=True, timeout=10)
+        assert result.returncode == status, result.stdout + result.stderr
+    assert (work / "kernel").read_bytes() == b"Joy!"
+    assert media.read_bytes() == original
+    for path, status in (("/beos/system/../system/kernel_joe", 0),
+                         ("/beos/system/kernel_joe/../kernel_joe", 1)):
+        result = subprocess.run([binary, "-noconfig", "-bfsget", media, path, "kernel"],
+                                cwd=work, capture_output=True, text=True, timeout=10)
+        assert result.returncode == status, result.stdout + result.stderr
+        assert (work / "kernel").read_bytes() == b"Joy!"

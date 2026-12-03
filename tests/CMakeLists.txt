@@ -33,7 +33,8 @@ function(blink_integration_test name script)
     set_tests_properties(${name} PROPERTIES LABELS integration TIMEOUT 60 SKIP_RETURN_CODE 77)
 endfunction()
 
-foreach(name cdextract config_start dumpat hobbit native_suspend
+blink_integration_test(cdextract cdextract $<TARGET_FILE:test_machine_setup>)
+foreach(name config_start dumpat hobbit native_suspend
              ne2000_io rtc share_ata vga_retrace wav_record)
     blink_integration_test(${name} ${name})
 endforeach()

@@ -2,10 +2,13 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* Default CHS geometry for hard disks. */
 #define DISK_HEADS      16
@@ -467,17 +470,37 @@ static void init_cue_view(bebox_disk *d, FILE *file, uint64_t size,
     compute_geometry(d);
 }
 
+static FILE *open_optical_file(const char *path)
+{
+    const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NULL;
+
+    struct stat info;
+    if (fstat(fd, &info) == 0) {
+        if (S_ISREG(info.st_mode)) {
+            FILE *file = fdopen(fd, "rb");
+            if (file) return file;
+        } else {
+            errno = EINVAL;
+        }
+    }
+    const int error = errno;
+    close(fd);
+    errno = error;
+    return NULL;
+}
+
 static FILE *open_cue_file(bebox_disk *d, const char *cue, const char *ref,
                            char *resolved, size_t capacity)
 {
     FILE *file = NULL;
     if (cue_ref_path(cue, ref, resolved, capacity) == 0) {
-        file = fopen(resolved, "rb");
+        file = open_optical_file(resolved);
         /* A moved image can carry the original host's absolute BIN path. */
         if (!file && ref[0] == '/' && (errno == ENOENT || errno == ENOTDIR)) {
             const char *name = strrchr(ref, '/') + 1;
             if (*name && cue_ref_path(cue, name, resolved, capacity) == 0)
-                file = fopen(resolved, "rb");
+                file = open_optical_file(resolved);
         }
     }
     if (!file) {
@@ -520,7 +543,7 @@ static int open_cue_layout(bebox_disk *d, const char *path, char *text)
 
 static int open_cue(bebox_disk *d, const char *path)
 {
-    FILE *cf = fopen(path, "rb");
+    FILE *cf = open_optical_file(path);
     if (!cf) return -1;
 
     size_t cap = 65536, n = 0;
@@ -572,7 +595,7 @@ static int open_cue(bebox_disk *d, const char *path)
 static int open_iso(bebox_disk *d, const char *path, int detect_raw)
 {
     /* ISO and MODE1/2048 use the same block layout. */
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_optical_file(path);
     if (!f) return -1;
 
     uint64_t size = 0;
