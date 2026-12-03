@@ -55,6 +55,24 @@ cmake --build --preset release
 ./build-release/blink603
 ```
 
+## Build versions
+
+The base version comes from `project(VERSION …)` in `CMakeLists.txt`.
+`blink603 --version` prints the same full version shown in About and used in
+CI archive names.
+
+| Build source | Example |
+| --- | --- |
+| Git checkout | `0.1.0+g0123456789ab` |
+| Pull request | `0.1.0+pr.42.g0123456789ab` |
+| Git checkout with modified tracked files | `0.1.0+g0123456789ab.dirty` |
+| Source archive without Git metadata | `0.1.0+source` |
+
+The hash identifies the commit actually built. For GitHub pull request
+checks, that is the checked-out merge commit. CI sets the macOS bundle build
+number to the workflow run number and attempt (for example, `120.2`). The
+numeric bundle build number defaults to `1` locally.
+
 ## Troubleshooting
 
 ### CMake reports a headless build or the macOS app target fails

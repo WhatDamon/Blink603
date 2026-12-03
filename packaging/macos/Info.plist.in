@@ -16,8 +16,12 @@
     <string>Blink603</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@BLINK603_BASE_VERSION@</string>
     <key>CFBundleVersion</key>
     <string>@BLINK603_BUILD_NUMBER@</string>
+    <key>Blink603BuildVersion</key>
+    <string>@BLINK603_VERSION@</string>
     <key>LSMinimumSystemVersion</key>
     <string>@BLINK_DEPLOYMENT_TARGET@</string>
     <key>NSHighResolutionCapable</key>

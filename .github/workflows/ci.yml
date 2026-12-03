@@ -14,6 +14,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      BLINK603_PR_NUMBER: ${{ github.event.pull_request.number }}
     strategy:
       fail-fast: false
       matrix:
@@ -21,17 +23,14 @@ jobs:
           - name: Linux x86_64
             runner: ubuntu-24.04
             artifact: linux-x86_64
-            archive: tar.gz
           - name: macOS arm64
             runner: macos-26
             arch: arm64
             artifact: macos-arm64
-            archive: zip
           - name: macOS x86_64
             runner: macos-26-intel
             arch: x86_64
             artifact: macos-x86_64
-            archive: zip
 
     steps:
       - name: Check out source
@@ -78,22 +77,18 @@ jobs:
         run: ctest --preset dev --parallel 4 --no-tests=error
 
       - name: Configure release build
-        run: cmake --preset release
+        run: cmake --preset release "-DBLINK603_BUILD_NUMBER=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
 
       - name: Build Linux executable
         if: runner.os == 'Linux'
         run: |
           cmake --build --preset release --parallel 4
           ./build-release/blink603 -noconfig -h
-          tar -czf build-release/Blink603-linux-x86_64.tar.gz \
-            -C build-release blink603 \
-            -C .. LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt
 
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
         env:
           BLINK_MACOS_ARCH: ${{ matrix.arch }}
-          BLINK_ARTIFACT: ${{ matrix.artifact }}
         run: |
           cmake --build --preset macos-app --parallel 4
           test "$(plutil -extract LSMinimumSystemVersion raw -o - build-release/Blink603.app/Contents/Info.plist)" = "$MACOSX_DEPLOYMENT_TARGET"
@@ -102,13 +97,34 @@ jobs:
           test -s build-release/Blink603.app/Contents/Resources/Legal/LICENSE
           test -s build-release/Blink603.app/Contents/Resources/Legal/THIRD-PARTY-NOTICES.md
           build-release/Blink603.app/Contents/MacOS/blink603 -noconfig -h
-          ditto -c -k --sequesterRsrc --keepParent \
-            build-release/Blink603.app "build-release/Blink603-$BLINK_ARTIFACT.zip"
+
+      - name: Package versioned build
+        id: package
+        env:
+          BLINK_ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            app=build-release/Blink603.app
+            version="$("$app/Contents/MacOS/blink603" --version)"
+            test "$(plutil -extract Blink603BuildVersion raw -o - "$app/Contents/Info.plist")" = "$version"
+            test "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" = "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+            archive="build-release/Blink603-$version-$BLINK_ARTIFACT.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+          else
+            version="$(build-release/blink603 --version)"
+            archive="build-release/Blink603-$version-$BLINK_ARTIFACT.tar.gz"
+            tar -czf "$archive" -C build-release blink603 \
+              -C .. LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt
+          fi
+          {
+            echo "artifact=blink603-$version-$BLINK_ARTIFACT-run.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+            echo "archive=$archive"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: blink603-${{ matrix.artifact }}
-          path: build-release/Blink603-${{ matrix.artifact }}.${{ matrix.archive }}
+          name: ${{ steps.package.outputs.artifact }}
+          path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
           compression-level: 0

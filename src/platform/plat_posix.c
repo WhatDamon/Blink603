@@ -4,6 +4,7 @@
 #include "platform/serial_backend.h"
 #include "platform/input_joystick.h"
 #include "config/instances.h"
+#include "blink603_version.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -342,7 +343,7 @@ static int ui_run_about(SDL_Window *owner, int (*interrupted)(void))
         if (redraw) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
             if (!canvas.pixels) break;
-            host_about_draw(canvas, "Build " BLINK603_BUILD_NUMBER, host, sdl);
+            host_about_draw(canvas, BLINK603_VERSION, host, sdl);
             if (ui_raster_upload(&dialog.raster) != 0 ||
                 SDL_RenderCopy(dialog.renderer, dialog.raster.texture, NULL, NULL) != 0 ||
                 (icon && SDL_RenderCopy(dialog.renderer, icon, NULL, &logo) != 0))

@@ -8,8 +8,20 @@ if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
         "Minimum macOS deployment version" FORCE)
     unset(_macos_target)
 endif()
-project(blink603 LANGUAGES C CXX)
-set(BLINK603_BUILD_NUMBER 1)
+project(blink603 VERSION 0.1.0 LANGUAGES C CXX)
+set(BLINK603_BUILD_NUMBER "1" CACHE STRING "Numeric macOS bundle build number")
+
+find_package(Git QUIET)
+set(version_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_target(blink603_version
+    COMMAND ${CMAKE_COMMAND}
+        "-DBASE_VERSION=${PROJECT_VERSION}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DOUTPUT_DIR=${version_dir}"
+        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildVersion.cmake"
+    BYPRODUCTS "${version_dir}/blink603_version.h" "${version_dir}/blink603-version.txt"
+    VERBATIM)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -88,6 +100,8 @@ add_library(bebox_platform STATIC
     src/core/pef_unpack.c
 )
 target_include_directories(bebox_platform PUBLIC src)
+target_include_directories(bebox_platform PRIVATE "${version_dir}")
+add_dependencies(bebox_platform blink603_version)
 find_package(Threads REQUIRED)
 target_link_libraries(bebox_platform PUBLIC Threads::Threads m)
 
@@ -119,7 +133,6 @@ if(SDL2_FOUND)
     target_link_libraries(bebox_platform PUBLIC ${_sdl2_link})
     target_link_directories(bebox_platform PUBLIC ${SDL2_LIBRARY_DIRS})
     target_compile_definitions(bebox_platform PUBLIC BEBOX_HAVE_SDL2=1)
-    target_compile_definitions(bebox_platform PRIVATE BLINK603_BUILD_NUMBER="${BLINK603_BUILD_NUMBER}")
     set(_window_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/Blink603.bmp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_window_icon}")
     file(READ "${_window_icon}" _icon_bytes HEX)
@@ -127,7 +140,6 @@ if(SDL2_FOUND)
     string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " _icon_bytes "${_icon_bytes}")
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/blink603_window_icon.inc"
          CONTENT "${_icon_bytes}\n" @ONLY)
-    target_include_directories(bebox_platform PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     if(APPLE)
         enable_language(OBJC)
         find_library(BEBOX_APPKIT AppKit REQUIRED)
@@ -156,6 +168,8 @@ add_executable(blink603
     src/main.c
     src/platform/hobbit_run.c
 )
+target_include_directories(blink603 PRIVATE "${version_dir}")
+add_dependencies(blink603 blink603_version)
 include(CTest)
 add_subdirectory(src/hobbit)
 target_link_libraries(bebox_platform PRIVATE blink603_hobbit)
@@ -183,6 +197,8 @@ if(APPLE AND SDL2_FOUND AND SLIRP_FOUND)
             "-DSDL3_LIBDIR=${SDL3_LIBDIR}"
             "-DBLINK_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
             "-DBLINK603_BUILD_NUMBER=${BLINK603_BUILD_NUMBER}"
+            "-DBLINK603_BASE_VERSION=${PROJECT_VERSION}"
+            "-DBLINK603_VERSION_FILE=${version_dir}/blink603-version.txt"
             "-DBLINK_BUNDLE=$<TARGET_FILE_DIR:blink603>/Blink603.app"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Bundle.cmake"
         DEPENDS blink603

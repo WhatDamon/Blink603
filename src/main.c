@@ -14,6 +14,7 @@
 #include "disk/bfs.h"
 #include "disk/cdscan.h"
 #include "disk/disk.h"
+#include "blink603_version.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -24,7 +25,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define BEBOX_VERSION "0.1.0-port"
 enum { DEFAULT_SLICE_CLOCKS = 1000 };
 
 typedef struct {
@@ -84,8 +84,9 @@ typedef struct {
 
 static void usage(void)
 {
-    printf("Blink603 emulator - native port " BEBOX_VERSION "\n");
+    printf("Blink603 emulator " BLINK603_VERSION "\n");
     printf("usage: blink603 [options]\n");
+    printf("  --version        print the build version\n");
     printf("  -config <file>   settings file (default: bebox.cfg)\n");
     printf("  -manager         open the Blink603 instance manager (default without arguments)\n");
     printf("  -local           start or set up the machine in the current directory\n");
@@ -1794,6 +1795,10 @@ static void apply_hardware_settings(bebox_options *opt, const bebox_hardware_set
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        puts(BLINK603_VERSION);
+        return 0;
+    }
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "-manager")))
         return plat_run_instance_manager(argv[0]) == 0 ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "-local")) argc = 1;
