@@ -2539,10 +2539,9 @@ cold_boot:
 
     if (resume) {
         const int restored = !media_error && native_state_load(resume_file, &m, &native_info) == 0;
-        if (restored && !explicit_resume) consume_default_snapshot(resume_file);
-        fclose(resume_file);
-        resume_file = NULL;
         if (!restored) {
+            fclose(resume_file);
+            resume_file = NULL;
             fprintf(stderr, "state: cannot restore %s (invalid state or mismatched media)\n", resume_path);
             machine_free(&m);
             share_free(&shv);
@@ -2555,7 +2554,6 @@ cold_boot:
             remaining_budget = initial_budget;
             goto cold_boot;
         }
-        printf("state: resumed native checkpoint %s\n", resume_path);
         if (!m.bus.rom_present) machine_install_hle_firmware(&m);
     }
     /* Native saves carry their scheduler setting unless the CLI overrides it. */
@@ -2570,11 +2568,18 @@ cold_boot:
             fputs("bebox: instruction stepping\n", stderr);
     }
     if (bebox_open_backends(&opt, &m, restarted) != 0) {
+        if (resume_file) fclose(resume_file);
         hardware_error = "Could not open the configured network or serial backend.";
         g_share = NULL;
         machine_free(&m);
         share_free(&shv);
         goto cold_boot_failed;
+    }
+    if (resume_file) {
+        if (!explicit_resume) consume_default_snapshot(resume_file);
+        fclose(resume_file);
+        resume_file = NULL;
+        printf("state: resumed native checkpoint %s\n", resume_path);
     }
     if (g_net) m.net_pump = bebox_net_pump;
     if (hardware_trial) {

@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 #define NATIVE_STATE_MAGIC "BeBoxPrt"
-#define NATIVE_VERSION 29u
+#define NATIVE_VERSION 30u
 #define CHECKPOINT_PAGE 4096u
 #define FIFO_LIMIT (1u << 20)
 
@@ -451,6 +451,15 @@ static void network_state(stream *s, ne2000_dev *n)
     if (n->pstop > sizeof n->mem / 256u) s->failed = 1;
 }
 
+static uint32_t mtime_nsec(const struct stat *info)
+{
+#if defined(__APPLE__)
+    return (uint32_t)info->st_mtimespec.tv_nsec;
+#else
+    return (uint32_t)info->st_mtim.tv_nsec;
+#endif
+}
+
 static void optical_layout_state(stream *s, const bebox_disk *disk)
 {
     const unsigned files = bebox_disk_cd_file_count(disk);
@@ -470,8 +479,10 @@ static void optical_layout_state(stream *s, const bebox_disk *disk)
         if (bebox_disk_cd_file_at(disk, i, NULL, &handle) != 0 || !handle ||
             fstat(fileno((FILE *)handle), &info) != 0) { s->failed = 1; return; }
         uint64_t size = (uint64_t)info.st_size, mtime = (uint64_t)info.st_mtime;
-        U64(size); U64(mtime);
-        if (size != (uint64_t)info.st_size || mtime != (uint64_t)info.st_mtime) {
+        uint32_t nsec = mtime_nsec(&info);
+        U64(size); U64(mtime); U32(nsec);
+        if (size != (uint64_t)info.st_size || mtime != (uint64_t)info.st_mtime ||
+            nsec != mtime_nsec(&info)) {
             s->failed = 1;
             return;
         }
@@ -526,11 +537,12 @@ static void media_state(stream *s, bebox_disk *disk, int scsi)
          (fflush(disk->fh) != 0 || fsync(fd) != 0)) ||
         fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) { s->failed = 1; return; }
     uint64_t size = (uint64_t)info.st_size, mtime = (uint64_t)info.st_mtime, blocks = disk->blocks;
+    uint32_t nsec = mtime_nsec(&info);
     uint64_t track = disk->track_start, view = disk->logical_offset;
     uint32_t offset = (uint32_t)disk->data_offset;
     uint32_t block_size = disk->block_size;
     uint32_t kind = disk->kind, read_only = disk->read_only;
-    U64(size); U64(mtime); U64(blocks); U32(offset); U32(block_size); U32(kind); U32(read_only);
+    U64(size); U64(mtime); U32(nsec); U64(blocks); U32(offset); U32(block_size); U32(kind); U32(read_only);
     U64(track); U64(view);
     bebox_disk restored = *disk;
     if (s->reading && scsi && disk->kind == BEBOX_MEDIA_CDROM &&
@@ -539,7 +551,7 @@ static void media_state(stream *s, bebox_disk *disk, int scsi)
         restored.block_size = block_size;
         restored.blocks = bebox_disk_logical_size(&restored) / block_size;
     }
-    if (size != (uint64_t)info.st_size || mtime != (uint64_t)info.st_mtime ||
+    if (size != (uint64_t)info.st_size || mtime != (uint64_t)info.st_mtime || nsec != mtime_nsec(&info) ||
         blocks != restored.blocks || offset != (uint32_t)restored.data_offset || track != restored.track_start ||
         view != restored.logical_offset || block_size != restored.block_size ||
         kind != (uint32_t)restored.kind || read_only != (uint32_t)restored.read_only) {

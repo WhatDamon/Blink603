@@ -50,6 +50,11 @@ with tempfile.TemporaryDirectory() as directory:
                  '-resume', 'bebox.sav', '-slice', '0')
     assert 'instruction stepping' in output, output
     assert save.read_bytes() == original
+    config = work / 'bebox.cfg'
+    config.write_text('seconds = 0\nnosound = yes\nserial1 = device:missing-tty\n')
+    output = run(binary, work, '-local', ok=False)
+    assert 'cannot open serial port 1 backend' in output, output
+    assert save.read_bytes() == original, 'failed host initialization removed the checkpoint'
     for flag in ('-resume-win32', '-import-beboxsav', '-nojit', '-nonojit'):
         output = run(binary, work, '-noconfig', '-headless', flag, save.name, ok=False)
         assert flag not in run(binary, work, '-noconfig', '-h'), output
@@ -81,6 +86,17 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'rom: using dump fallback.rom' in output, output
     assert 'unsupported native checkpoint' not in output, output
     assert save.is_dir()
+
+    disk = work / 'modified.img'
+    disk.write_bytes(bytes(1024))
+    stamp = 1_700_000_000_100_000_000
+    os.utime(disk, ns=(stamp, stamp))
+    save.rmdir()
+    switches = ('-noconfig', '-headless', '-nosound', '-seconds', '0', '-hd0', disk.name)
+    run(binary, work, *switches, '-romdump', 'fallback.rom', '-suspend')
+    disk.write_bytes(b'changed' + bytes(1017))
+    os.utime(disk, ns=(stamp, stamp + 1_000_000))
+    assert 'cannot restore' in run(binary, work, *switches, '-resume', save.name, ok=False)
 
 
 def network_rom():
