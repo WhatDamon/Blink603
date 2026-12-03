@@ -43,13 +43,13 @@
       "layers" : [
         {
           "glass" : false,
-          "image-name" : "Blink603-BeBox.svg",
-          "name" : "Blink603-BeBox",
+          "image-name" : "Blink603-BeBox-Shadow-Refined.svg",
+          "name" : "Blink603",
           "position" : {
-            "scale" : 1.65,
+            "scale" : 12.53,
             "translation-in-points" : [
-              0,
-              0
+              20,
+              -5
             ]
           }
         }
