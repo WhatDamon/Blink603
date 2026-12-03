@@ -398,7 +398,7 @@ int bebox_instance_lock(const char *directory)
     return lock_instance_at(AT_FDCWD, path);
 }
 
-static int remove_instance_entries(int directory, dev_t device)
+static int remove_instance_entries(int directory, dev_t device, int keep_lock)
 {
     const int listing_fd = fcntl(directory, F_DUPFD_CLOEXEC, 0);
     if (listing_fd < 0) return -1;
@@ -416,6 +416,7 @@ static int remove_instance_entries(int directory, dev_t device)
         if (!entry) { error = errno; break; }
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (keep_lock && !strcmp(name, ".run.lock")) continue;
 
         struct stat info;
         if (fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) != 0) { error = errno; break; }
@@ -431,7 +432,7 @@ static int remove_instance_entries(int directory, dev_t device)
                 (mount.stx_attributes_mask & mount.stx_attributes & STATX_ATTR_MOUNT_ROOT))
                 error = EBUSY;
 #endif
-            if (!error && remove_instance_entries(child, device) != 0) error = errno;
+            if (!error && remove_instance_entries(child, device, 0) != 0) error = errno;
             close(child);
             if (error) break;
         }
@@ -479,7 +480,8 @@ int bebox_instance_delete(const char *root, const char *id, const char *name,
     /* Detach the instance before removing files so it cannot be launched mid-delete. */
     if (renameat(library, id, staging, id) != 0) goto done;
     strcpy(remaining, staged_name);
-    if (remove_instance_entries(folder, original.st_dev) != 0 ||
+    if (remove_instance_entries(folder, original.st_dev, 1) != 0 ||
+        unlinkat(folder, ".run.lock", 0) != 0 ||
         unlinkat(staging, id, AT_REMOVEDIR) != 0 ||
         unlinkat(library, staged_name, AT_REMOVEDIR) != 0) goto done;
     remaining[0] = 0;

@@ -1881,8 +1881,7 @@ int main(int argc, char **argv)
     if (managed_instance) {
         char name[BEBOX_INSTANCE_NAME_SIZE];
         struct stat config;
-        if (chdir(argv[2]) != 0 || bebox_instance_read_name(".", name) != 0 ||
-            lstat("bebox.cfg", &config) != 0 || !S_ISREG(config.st_mode)) {
+        if (chdir(argv[2]) != 0) {
             fprintf(stderr, "bebox: cannot open instance %s\n", argv[2]);
             return 2;
         }
@@ -1890,6 +1889,11 @@ int main(int argc, char **argv)
         if (bebox_instance_lock(".") < 0) {
             fprintf(stderr, "bebox: %s\n", errno == EWOULDBLOCK
                 ? "the instance is already running or being edited" : "could not lock the instance");
+            return 2;
+        }
+        if (bebox_instance_read_name(".", name) != 0 ||
+            lstat("bebox.cfg", &config) != 0 || !S_ISREG(config.st_mode)) {
+            fprintf(stderr, "bebox: cannot open instance %s\n", argv[2]);
             return 2;
         }
         plat_set_instance_title(name);
