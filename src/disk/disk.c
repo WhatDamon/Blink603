@@ -858,10 +858,16 @@ int64_t bebox_disk_read_at(bebox_disk *d, uint64_t offset, void *buf, size_t len
     if (cd_payload_size(d))
         return read_cooked(d->fh, d->track_start * d->sector_bytes, d->sector_bytes,
                            d->data_offset, offset, buf, len);
-    FILE *file = d->fh;
-    if (fseeko(file, (off_t)(offset + d->data_offset), SEEK_SET) != 0) return -1;
-    const size_t got = fread(buf, 1, len, file);
-    return got || !len ? (int64_t)got : -1;
+    const int fd = fileno(d->fh);
+    uint8_t *out = buf;
+    size_t done = 0;
+    while (done < len) {
+        const ssize_t got = pread(fd, out + done, len - done,
+                                  (off_t)(offset + d->data_offset + done));
+        if (got > 0) done += (size_t)got;
+        else if (got == 0 || errno != EINTR) break;
+    }
+    return done || !len ? (int64_t)done : -1;
 }
 
 int64_t bebox_disk_read(bebox_disk *d, uint64_t block, void *buf, size_t len)
