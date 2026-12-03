@@ -110,6 +110,18 @@ static void test_mode(void)
     CHECK_EQ(m.depth, 32);
     CHECK_EQ(m.pitch, 2560);
 
+    put_reg(&b, BBV_REG_WIDTH, 2);
+    put_reg(&b, BBV_REG_HEIGHT, 1);
+    put_reg(&b, BBV_REG_START, BBVIDEO_CMD_OFFSET - 8);
+    CHECK_EQ(bbvideo_mode_of(&b, &m), 0);
+
+    const int32_t fill[10] = {0, 0, 1, 0, 0x56341200, 0, 0, 0, 0, 0};
+    put_reg(&b, BBV_REG_START, BBVIDEO_CMD_OFFSET - 4);
+    CHECK(bbvideo_mode_of(&b, &m) != 0);
+    command(&b, BBV_CMD_FILL, fill);
+    CHECK_EQ(b.vram[BBVIDEO_CMD_OFFSET - 4], 0);
+    CHECK_EQ(b.vram[BBVIDEO_CMD_OFFSET], 0);
+
     /* Disabling the adapter leaves no active mode. */
     put_reg(&b, BBV_REG_ENABLE, 0);
     CHECK(bbvideo_mode_of(&b, &m) != 0);
@@ -290,6 +302,45 @@ static void test_render(void)
     bbvideo_free(&b);
 }
 
+static void test_mode_switch_colors(void)
+{
+    bbvideo_dev b;
+    if (setup(&b) != 0) { CHECK(0); return; }
+    static const struct {
+        unsigned width, height, depth;
+        uint32_t fill, expected;
+    } modes[] = {
+        {800, 600, 8, 0xaa, 0xff18b040u},
+        {1024, 768, 15, 0xc87eu, 0xffffb542u},
+        {1152, 900, 16, 0x88fdu, 0xffffb242u},
+        {1600, 1200, 32, 0x40b0ff00u, 0xffffb040u},
+        {960, 540, 32, 0x40b0ff00u, 0xffffb040u},
+    };
+    uint32_t *argb = malloc(1600u * 1200u * sizeof(*argb));
+    CHECK(argb != NULL);
+    put_reg(&b, BBV_REG_PAL_INDEX, 0xaa);
+    put_reg(&b, BBV_REG_PAL_DATA, 0x18b040);
+    for (unsigned i = 0; argb && i < sizeof modes / sizeof modes[0]; i++) {
+        put_reg(&b, BBV_REG_WIDTH, modes[i].width);
+        put_reg(&b, BBV_REG_HEIGHT, modes[i].height);
+        put_reg(&b, BBV_REG_DEPTH, modes[i].depth);
+        bbvideo_mode m;
+        if (bbvideo_mode_of(&b, &m) != 0) { CHECK(0); continue; }
+        CHECK_EQ(m.width, modes[i].width);
+        CHECK_EQ(m.height, modes[i].height);
+        CHECK_EQ(m.depth, modes[i].depth);
+        CHECK_EQ(m.pitch, modes[i].width * ((modes[i].depth + 7) / 8));
+        const int32_t fill[10] = {(int32_t)m.width - 1, (int32_t)m.height - 1,
+                                  (int32_t)m.width - 1, (int32_t)m.height - 1,
+                                  (int32_t)modes[i].fill, 0, 0, 0, 0, 0};
+        command(&b, BBV_CMD_FILL, fill);
+        CHECK_EQ(bbvideo_render(&b, &m, argb), 0);
+        CHECK_EQ(argb[(size_t)m.width * m.height - 1], modes[i].expected);
+    }
+    free(argb);
+    bbvideo_free(&b);
+}
+
 int main(void)
 {
     test_identity();
@@ -302,6 +353,7 @@ int main(void)
     test_cursor();
     test_ports();
     test_render();
+    test_mode_switch_colors();
 
     if (failures) {
         fprintf(stderr, "test_bbvideo: %d failure(s)\n", failures);

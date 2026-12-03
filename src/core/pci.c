@@ -80,6 +80,9 @@ int pci_add_bbvideo(pci_bus *b)
     pci_add(b, "bbvideo", 0xbebe, 1, 1, 3, 0x80, 0x80);
     pci_func *f = &b->fn[slot];
     f->is_bbvideo = 1;
+    /* Firmware needs a type 0 header to discover the BARs. */
+    f->cfg[0x0e] = 0;
+    f->cfg[0x0f] = 0;
     memset(f->cfg + 0x10, 0, 0x18);
     f->cfg[0x10] = 8;
     return slot;

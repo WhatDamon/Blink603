@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Build a Blink603 guest tools CD from a locally downloaded BeBox Tools ISO."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+UPSTREAM_SIZE = 3_053_568
+UPSTREAM_SHA256 = "b9f8bafd00d860fcb9ee2be8453503cf3e614c9691e1a8dda82e7f50d67c4e8a"
+VOLUME = "BLINK603_TOOLS"
+HERE = Path(__file__).resolve().parent
+BBVIDEO_COLOR_FIX = b"BeOS Preview Release display modes enabled"
+
+
+def add_bbvideo_sources(payload, media, work):
+    source = work / "bbvideo"
+    source.mkdir()
+    files = {"bbvideo.c": "BBVIDEO.C", "Makefile": "BBVIDEO.MAK"}
+    with tarfile.open(payload, "r:gz") as archive:
+        for name in files:
+            with archive.extractfile(f"bebox-tools/bbvideo/{name}") as driver, (source / name).open("wb") as output:
+                shutil.copyfileobj(driver, output)
+    with (HERE / "bbvideo-preview-color.patch").open("rb") as patch:
+        subprocess.run(["patch", "-p1"], cwd=source, stdin=patch, check=True, timeout=30)
+    for name, disc_name in files.items():
+        shutil.copyfile(source / name, media / disc_name)
+
+
+def build_cd(source, output, cirrus, bbvideo_binary=None):
+    if output.exists():
+        raise ValueError(f"Output already exists: {output}")
+    with source.open("rb") as stream:
+        source_bytes = stream.read(UPSTREAM_SIZE + 1)
+    if (len(source_bytes) != UPSTREAM_SIZE or
+            hashlib.sha256(source_bytes).hexdigest() != UPSTREAM_SHA256):
+        raise ValueError("Expected the BeBox Tools ISO linked from the upstream download page.")
+
+    with tempfile.TemporaryDirectory(prefix=".blink603-tools-", dir=output.parent) as temp:
+        root = Path(temp)
+        media = root / "files"
+        media.mkdir()
+        original = root / "upstream.iso"
+        original.write_bytes(source_bytes)
+        with (media / "TOOLS.TGZ").open("wb") as payload:
+            subprocess.run(["bsdtar", "-xOf", original, "tools.tgz"], stdout=payload,
+                           check=True, timeout=30)
+        add_bbvideo_sources(media / "TOOLS.TGZ", media, root)
+        shutil.copyfile(HERE / "install.sh", media / "INSTALL.SH")
+        shutil.copyfile(HERE / "README.txt", media / "README.TXT")
+        if cirrus:
+            shutil.copyfile(cirrus, media / "CIRRUS.SH")
+        if bbvideo_binary:
+            driver = bbvideo_binary.read_bytes()
+            if not driver.startswith(b"Joy!peffpwpc"):
+                raise ValueError("The bbvideo add-on must be a BeOS PowerPC PEF file.")
+            if BBVIDEO_COLOR_FIX not in driver:
+                raise ValueError("Build the bbvideo add-on from the updated Guest Tools sources first.")
+            (media / "BBVIDEO.BIN").write_bytes(driver)
+
+        image = root / "tools.iso"
+        if sys.platform == "darwin":
+            command = ["hdiutil", "makehybrid", "-iso", "-iso-volume-name", VOLUME, "-o", image, media]
+        else:
+            command = ["xorriso", "-as", "mkisofs", "-V", VOLUME, "-o", image, media]
+        subprocess.run(command, check=True, timeout=60)
+        # Publish the complete image without replacing an image created by another process.
+        os.link(image, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="upstream bebox-tools.iso")
+    parser.add_argument("output", type=Path, help="path for the new ISO")
+    parser.add_argument("--cirrus", type=Path, help="optional local cirrus4mb.sh")
+    parser.add_argument("--bbvideo-binary", type=Path, help="optional bbvideo add-on built on BeOS R4.5.2")
+    args = parser.parse_args()
+    try:
+        build_cd(args.source.resolve(), args.output.absolute(), args.cirrus, args.bbvideo_binary)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

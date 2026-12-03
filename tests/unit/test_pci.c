@@ -59,6 +59,8 @@ int main(void)
     CHECK(config_data(bus) == 0x1a120100);
     select_register(bus, 0x80, 0);
     CHECK(config_data(bus) == 0xbebe0100);
+    select_register(bus, 0x80, 0x0c);
+    CHECK((config_data(bus) & 0x0000ffffu) == 0);
     select_register(bus, 0x70, 0x10);
     CHECK(pci_io_write(bus, 0xcfc, 4, UINT32_MAX));
     CHECK(config_data(bus) == 0x080000ff);

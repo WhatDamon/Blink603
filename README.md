@@ -72,6 +72,7 @@ in the instance, or update their paths in **Settings…**.
 ## Documentation
 
 - [Build from source](docs/BUILD.md)
+- [BeOS guest tools](docs/GUEST-TOOLS.md)
 - [Acknowledgements and references](docs/ACKNOWLEDGEMENTS.md)
 
 ## License

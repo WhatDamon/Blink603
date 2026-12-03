@@ -1,0 +1,52 @@
+# Blink603 Guest Tools
+
+The tools CD provides the bbvideo display add-on and Voodoo Graphics
+drivers for BeOS PowerPC.
+
+## Install or update
+
+1. Boot BeOS with its working display adapter. Insert the tools ISO through
+   Blink603 and mount **BLINK603_TOOLS** from the BeOS desktop's **Mount** menu.
+2. Run the command for the component you want in BeOS Terminal.
+
+   ```sh
+   sh /BLINK603_TOOLS/INSTALL.SH bbvideo
+   sh /BLINK603_TOOLS/INSTALL.SH voodoo
+   ```
+
+3. Shut down BeOS. Select **bbvideo** as the display adapter or enable the
+   **Voodoo accelerator** in the instance settings, then boot again.
+
+To update bbvideo, run `sh /BLINK603_TOOLS/INSTALL.SH bbvideo --upgrade`
+and restart BeOS. The installer saves the previous add-on under
+`/boot/home/config/blink603-tools/`.
+
+## Display modes and compatibility
+
+Choose a preset in **Preferences → Screen**. bbvideo offers six resolutions
+from 640×480 to 1600×1200 at 60 Hz. The add-on supports preset sizes only.
+
+- **R3, R4, R4.5.2, and R5.0.3 Professional** passed all 24 combinations of
+  resolution and 8-, 15-, 16-, and 32-bit color. R3 and R4 used BeBox firmware.
+- **Preview Release 2** passed all six resolutions at 8 and 32 bits.
+  The updated add-on uses 32-bit color at the same resolution when an
+  application requests 15- or 16-bit color.
+- **Voodoo** loaded on R4.5.2 and R5.0.3 Professional, but captured frames
+  were black. Guest Tools support on **DR6 and DR8** remains unverified.
+
+## Build the CD
+
+Download `bebox-tools.iso` from the **For BeOS** section of the
+[upstream BeBox emulator download page](https://www.bebox-emu.fr/en/download.html).
+Install Python 3, `bsdtar`, and `patch`, plus `hdiutil` on macOS or
+`xorriso` on Linux. Use an unused output path.
+
+```sh
+python3 tools/guest/build_cd.py bebox-tools.iso Blink603-Guest-Tools.iso
+```
+
+For guests without the PowerPC development tools, build the updated add-on
+in BeOS R4.5.2 and pass it to the builder with `--bbvideo-binary bbvideo.bin`.
+Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
+Cirrus patch for manual use. The builder preserves the upstream archive and
+its original notices.

@@ -963,19 +963,13 @@ static int current_display(const machine *m, display_mode *mode)
         mode->bpp = 16;
         return 0;
     }
-    if (!force_vga && m->bbvideo.present && m->bbvideo.vram &&
+    if (!force_vga && m->bbvideo.present &&
         bbvideo_mode_of(&m->bbvideo, &mode->bbvideo) == 0) {
-        const bbvideo_mode *b = &mode->bbvideo;
-        const unsigned bytes_per_pixel = (b->depth + 7) / 8;
-        if (b->width <= 1600 && b->height <= 1200 &&
-            (uint64_t)b->start + (uint64_t)b->pitch * b->height <= m->bbvideo.vram_size &&
-            b->width * bytes_per_pixel <= b->pitch) {
-            mode->source = DISPLAY_BBVIDEO;
-            mode->width = b->width;
-            mode->height = b->height;
-            mode->bpp = b->depth;
-            return 0;
-        }
+        mode->source = DISPLAY_BBVIDEO;
+        mode->width = mode->bbvideo.width;
+        mode->height = mode->bbvideo.height;
+        mode->bpp = mode->bbvideo.depth;
+        return 0;
     }
     if (!m->vga.vram) return -1;
     if (m->s3_enabled) {

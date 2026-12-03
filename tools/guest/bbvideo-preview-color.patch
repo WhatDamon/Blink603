@@ -1,0 +1,67 @@
+--- a/bbvideo.c
++++ b/bbvideo.c
+@@ -12,4 +12,6 @@
+  */
+ #include <GraphicsCard.h>
++#include <sys/utsname.h>
++#include <string.h>
+
+ /* the card, as src/bbvideo.h describes it */
+@@ -37,4 +39,5 @@
+ static uchar *fb;               /* the frame buffer */
+ static int opened;
++static int legacy_depths;
+ static uint32 space;            /* current mode: one B_xx_BIT_ bit */
+ static int16 width = 640, height = 480, depth = 8, pitch = 640;
+@@ -295,4 +298,5 @@
+ static int32 open_card(graphics_card_spec *spec)
+ {
++	struct utsname os;
+ 	/* the ports first: in the emulator, they also tell which cards the
+ 	 * app_server offers to the add-on */
+@@ -311,4 +315,7 @@
+ 	say_msg("open: io at", (uint32)io);
+ 	say_msg("open: video memory", get_reg(REG_VRAM));
++	legacy_depths = uname(&os) == 0 && strcmp(os.release, "1") == 0;
++	if (legacy_depths)
++		say("BeOS Preview Release display modes enabled\n");
+ 	caps = get_reg(REG_CAPS);
+ 	say_msg("open: caps", caps);
+@@ -326,4 +333,14 @@
+ 	if (i == MODE_COUNT)
+ 		return B_ERROR;
++	if (legacy_depths && (modes[i].bits == 15 || modes[i].bits == 16))
++	{
++		const int16 w = modes[i].w;
++		const int16 h = modes[i].h;
++		for (i = 0; i < MODE_COUNT; i++)
++			if (modes[i].bits == 32 && modes[i].w == w && modes[i].h == h)
++				break;
++		if (i == MODE_COUNT)
++			return B_ERROR;
++	}
+ 	put_reg(REG_WIDTH, modes[i].w);
+ 	put_reg(REG_HEIGHT, modes[i].h);
+@@ -331,5 +348,5 @@
+ 	put_reg(REG_START, 0);
+ 	put_reg(REG_ENABLE, 1);
+-	space = config->space;
++	space = modes[i].space;
+ 	width = modes[i].w;
+ 	height = modes[i].h;
+@@ -399,5 +416,6 @@
+ 		uint32 all = 0;
+ 		for (i = 0; i < MODE_COUNT; i++)
+-			all |= modes[i].space;
++			if (!legacy_depths || modes[i].bits == 8 || modes[i].bits == 32)
++				all |= modes[i].space;
+ 		*(uint32 *)buf = all;
+ 		return B_NO_ERROR;
+--- a/Makefile
++++ b/Makefile
+@@ -11,4 +11,5 @@
+ SRCS = bbvideo.c
+ OPTIMIZE = FULL
++LIBS = net
+
+ include /boot/develop/etc/makefile-engine

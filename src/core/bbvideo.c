@@ -288,7 +288,7 @@ static void bbv_exec_command(bbvideo_dev *b)
     }
 }
 
-/* A zero pitch register reads back the pitch derived from width and depth. */
+/* Pitch is derived from width and depth and rounded to eight bytes. */
 static uint32_t bbv_reg_read(const bbvideo_dev *b, uint8_t idx)
 {
     switch (idx) {
@@ -407,23 +407,20 @@ int bbvideo_io_read(bbvideo_dev *b, uint16_t port, uint8_t *out)
 
 int bbvideo_mode_of(const bbvideo_dev *b, bbvideo_mode *out)
 {
-    if (!b || !out) return -1;
+    if (!b || !out || !b->vram) return -1;
     if (!b->regs[BBV_REG_ENABLE]) return -1;
 
-    uint32_t w = b->regs[BBV_REG_WIDTH];
-    uint32_t h = b->regs[BBV_REG_HEIGHT];
-    uint32_t d = b->regs[BBV_REG_DEPTH];
+    const uint32_t width = b->regs[BBV_REG_WIDTH];
+    const uint32_t height = b->regs[BBV_REG_HEIGHT];
+    const uint32_t depth = b->regs[BBV_REG_DEPTH];
+    if (!width || width > 1600 || !height || height > 1200 || !bbv_bytes_per_pixel(depth)) return -1;
 
-    if (w == 0 || h == 0) return -1;
-    if (bbv_bytes_per_pixel(d) == 0) return -1;
-
-    out->width  = w;
-    out->height = h;
-    out->depth  = d;
-    out->pitch  = bbv_reg_read(b, BBV_REG_PITCH);
-    out->start  = b->regs[BBV_REG_START];
-
-    if (out->pitch == 0) return -1;
+    const uint32_t pitch = bbv_reg_read(b, BBV_REG_PITCH);
+    const uint32_t start = b->regs[BBV_REG_START];
+    const uint64_t end = (uint64_t)start + (uint64_t)pitch * height;
+    /* Scanout and drawing commands must leave the command and cursor page intact. */
+    if (end > BBVIDEO_CMD_OFFSET || end > b->vram_size) return -1;
+    *out = (bbvideo_mode){.width = width, .height = height, .depth = depth, .pitch = pitch, .start = start};
     return 0;
 }
 
