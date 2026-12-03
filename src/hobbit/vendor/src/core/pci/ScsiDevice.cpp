@@ -9,6 +9,7 @@
 #include "../storage/DiskImage.h"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace bebox {
 
@@ -664,7 +665,8 @@ ScsiCd::DataOutSpecific(ScsiCommand& command, const std::vector<u8>& data)
 	if (Log::Enabled(kLogScsi, kLogDebug)) {
 		char text[3 * 32 + 1] = "";
 		for (size_t i = 0; i < data.size() && i < 32; i++)
-			sprintf(text + i * 3, "%02x ", data[i]);
+			std::snprintf(text + i * 3, sizeof(text) - i * 3, "%02x ",
+				static_cast<unsigned>(data[i]));
 		BB_LOG(kLogScsi, kLogDebug, "MODE SELECT data: %s", text);
 	}
 	// The block descriptor may change the logical block size (old drivers

@@ -324,17 +324,15 @@ static int manager_settings(SDL_Window *owner, const char *directory, char *mess
         return -1;
     }
 
-    char config[PATH_MAX], checkpoint[PATH_MAX];
+    char config[PATH_MAX];
     bebox_hardware_settings hardware;
     bebox_live_settings runtime;
     int result = -1;
     if (!file_picker_join(config, sizeof config, directory, "bebox.cfg") ||
-        !file_picker_join(checkpoint, sizeof checkpoint, directory, "bebox.sav") ||
         bebox_setup_load_settings(config, &hardware, &runtime) != 0) {
         snprintf(message, size, "Could not read the instance configuration.");
     } else {
-        struct stat info;
-        const host_settings_mode mode = lstat(checkpoint, &info) == 0
+        const host_settings_mode mode = bebox_instance_has_checkpoint(directory)
             ? HOST_SETTINGS_SUSPENDED : HOST_SETTINGS_STOPPED;
         result = run_instance_settings(owner, &hardware, &runtime, mode, directory, config,
                                        manager_interrupted);
@@ -379,7 +377,7 @@ int plat_run_instance_manager(const char *executable)
 
     SDL_Window *window = ui_create_window("Blink603 Instances", SDL_WINDOWPOS_CENTERED,
                                           SDL_WINDOWPOS_CENTERED, HOST_MANAGER_WIDTH, HOST_MANAGER_HEIGHT,
-                                          SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
+                                          SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
     int result = -1;
     bebox_instance *items = NULL;
     const bebox_instance **shown = NULL;
@@ -487,6 +485,7 @@ int plat_run_instance_manager(const char *executable)
             };
             host_manager_draw(canvas, width, height, &view);
             if (ui_dialog_present(&dialog) != 0) break;
+            if (SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) SDL_ShowWindow(window);
             redraw = 0;
         }
 

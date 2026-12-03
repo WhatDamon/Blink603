@@ -1525,7 +1525,7 @@ static void bebox_save_nvram(const rtc_dev *rtc)
     fprintf(stderr, "rtc: cannot save %s\n", nvram_path);
 }
 
-static const char default_snapshot_path[] = "bebox.sav";
+static const char default_snapshot_path[] = BEBOX_INSTANCE_CHECKPOINT;
 
 static struct {
     uint32_t start_pc;
@@ -1734,6 +1734,46 @@ static void consume_default_snapshot(FILE *file)
     fprintf(stderr, "state: could not consume %s\n", default_snapshot_path);
 }
 
+/* Own the media and ROM between machine instances, including a settings trial. */
+typedef struct {
+    uint8_t *rom;
+    machine_scsi_media scsi;
+    bebox_disk floppy, ide[2];
+    int has_scsi, has_floppy;
+} bebox_restart_media;
+
+static void bebox_retain_restart_media(bebox_restart_media *media, machine *m,
+                                       int keep_fixed_disks, int keep_floppy)
+{
+    if (keep_fixed_disks) {
+        machine_detach_scsi_media(m, &media->scsi);
+        media->has_scsi = 1;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (!m->ide_media[i].fh) continue;
+            media->ide[i] = m->ide_media[i];
+            m->ide_media[i] = (bebox_disk){0};
+        }
+    }
+    if (keep_floppy) {
+        media->floppy = m->floppy_media;
+        m->floppy_media = (bebox_disk){0};
+        media->has_floppy = 1;
+    }
+    if (m->bus.rom_present) {
+        media->rom = m->bus.rom;
+        m->bus.rom = NULL;
+    }
+}
+
+static void bebox_release_restart_media(bebox_restart_media *media)
+{
+    machine_close_scsi_media(&media->scsi);
+    bebox_disk_close(&media->floppy);
+    for (unsigned i = 0; i < 2; ++i) bebox_disk_close(&media->ide[i]);
+    free(media->rom);
+    *media = (bebox_restart_media){0};
+}
+
 static bebox_hardware_settings hardware_settings(const bebox_options *opt, const machine *m)
 {
     bebox_hardware_settings settings = {.ram_mb = m->ram_mb,
@@ -1873,7 +1913,7 @@ int main(int argc, char **argv)
     int prepared_machine = managed_instance;
     if (!managed_instance && argc == 1 && !opt.headless && !opt.noui && opt.seconds < 0 &&
         !opt.romdir && !opt.romdump && !opt.cdide && !opt.hd[0] && !opt.hd[1] &&
-        access(default_snapshot_path, F_OK) != 0) {
+        !bebox_instance_has_checkpoint(".")) {
         int has_scsi = 0;
         for (unsigned i = 0; i < sizeof opt.scsi / sizeof opt.scsi[0]; i++)
             has_scsi |= opt.scsi[i] != NULL;
@@ -2012,7 +2052,7 @@ int main(int argc, char **argv)
     const bebox_options startup_options = opt;
     native_state_info native_info;
     FILE *resume_file = NULL;
-    if (!opt.noresume && (explicit_resume || !opt.headless)) {
+    if (!opt.noresume && (explicit_resume || (!opt.headless && bebox_instance_has_checkpoint(".")))) {
         char error[256] = {0};
         resume_file = open_resume(resume_path, explicit_resume, &native_info, error, sizeof error);
         if (!resume_file && error[0]) fprintf(stderr, "state: %s\n", error);
@@ -2048,15 +2088,10 @@ int main(int argc, char **argv)
     uint64_t remaining_budget = initial_budget;
     uint64_t total_clocks = 0;
     int restarted = 0;
-    int reattach_scsi = 0;
     int hardware_trial = 0;
     const char *hardware_error = NULL;
     bebox_options rollback_options;
-    uint8_t *restart_rom = NULL;
-    machine_scsi_media mounted_scsi = {0};
-    bebox_disk mounted_floppy = {0};
-    int retain_floppy = 0;
-    bebox_disk mounted_ide[2] = {0};
+    bebox_restart_media restart_media = {0};
     g_live = (bebox_live_settings){.fast = opt.fast, .sound = !opt.nosound,
         .volume = opt.volume < 0 ? 0 : opt.volume > 100 ? 100 : opt.volume};
     g_live_enabled = opt.seconds < 0 && !opt.headless && !opt.noui;
@@ -2070,23 +2105,23 @@ cold_boot:
         fprintf(stderr, "bebox: cannot initialise the machine\n");
         goto cold_boot_failed;
     }
-    const int kept_rom = restart_rom != NULL;
+    const int kept_rom = restart_media.rom != NULL;
     if (kept_rom) {
-        bebus_set_rom(&m.bus, restart_rom, BEBUS_ROM_SIZE);
+        bebus_set_rom(&m.bus, restart_media.rom, BEBUS_ROM_SIZE);
         if (!hardware_trial) {
-            free(restart_rom);
-            restart_rom = NULL;
+            free(restart_media.rom);
+            restart_media.rom = NULL;
         }
     }
-    const int kept_scsi = reattach_scsi && !hardware_trial;
+    const int kept_scsi = restart_media.has_scsi && !hardware_trial;
     if (kept_scsi) {
-        machine_reattach_scsi_media(&m, &mounted_scsi);
-        reattach_scsi = 0;
+        machine_reattach_scsi_media(&m, &restart_media.scsi);
+        restart_media.has_scsi = 0;
     }
     for (unsigned i = 0; i < 2; ++i) {
-        if (hardware_trial || !mounted_ide[i].fh) continue;
-        m.ide_media[i] = mounted_ide[i];
-        mounted_ide[i] = (bebox_disk){0};
+        if (hardware_trial || !restart_media.ide[i].fh) continue;
+        m.ide_media[i] = restart_media.ide[i];
+        restart_media.ide[i] = (bebox_disk){0};
         ide_attach(&m.ide[i], &m.ide_media[i]);
     }
     m.ide_selected = !m.ide[0].present && m.ide[1].present;
@@ -2247,9 +2282,9 @@ cold_boot:
         if (result != 0) media_error = 1;
     }
     m.ide[0].slowide = m.ide[1].slowide = opt.slowide;
-    if (retain_floppy) {
-        machine_set_floppy_media(&m, &mounted_floppy);
-        retain_floppy = 0;
+    if (restart_media.has_floppy) {
+        machine_set_floppy_media(&m, &restart_media.floppy);
+        restart_media.has_floppy = 0;
     } else {
         const char *floppy = resume ? native_info.floppy : opt.floppy;
         if (floppy && *floppy && machine_attach_floppy(&m, floppy) != 0) {
@@ -2554,11 +2589,7 @@ cold_boot:
             share_free(&shv);
             goto cold_boot_failed;
         }
-        machine_close_scsi_media(&mounted_scsi);
-        for (unsigned i = 0; i < 2; ++i) bebox_disk_close(&mounted_ide[i]);
-        reattach_scsi = 0;
-        free(restart_rom);
-        restart_rom = NULL;
+        bebox_release_restart_media(&restart_media);
         g_hardware = g_hardware_pending;
         apply_hardware_settings(&opt, &g_hardware);
         hardware_trial = 0;
@@ -2713,24 +2744,7 @@ cold_boot:
             bebox_save_nvram(&m.rtc);
             if (m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0)
                 fprintf(stderr, "share: could not merge all guest changes\n");
-            if (!power_off) {
-                machine_detach_scsi_media(&m, &mounted_scsi);
-                reattach_scsi = 1;
-                for (unsigned i = 0; i < 2; ++i) {
-                    if (!m.ide_media[i].fh) continue;
-                    mounted_ide[i] = m.ide_media[i];
-                    m.ide_media[i] = (bebox_disk){0};
-                }
-            }
-            if (!g_hardware_restart) {
-                mounted_floppy = m.floppy_media;
-                m.floppy_media = (bebox_disk){0};
-                retain_floppy = 1;
-            }
-            if (m.bus.rom_present) {
-                restart_rom = m.bus.rom;
-                m.bus.rom = NULL;
-            }
+            bebox_retain_restart_media(&restart_media, &m, !power_off, !g_hardware_restart);
             machine_free(&m);
             share_free(&shv);
             resume = 0;
@@ -2743,8 +2757,7 @@ cold_boot:
                 apply_hardware_settings(&opt, &g_hardware_pending);
             }
             if (power_off && !bebox_wait_for_power()) {
-                bebox_disk_close(&mounted_floppy);
-                free(restart_rom);
+                bebox_release_restart_media(&restart_media);
                 plat_video_close();
                 bebox_close_wav();
                 plat_input_script_load("");
@@ -2891,10 +2904,7 @@ cold_boot_failed:
         opt = rollback_options;
         goto cold_boot;
     }
-    machine_close_scsi_media(&mounted_scsi);
-    bebox_disk_close(&mounted_floppy);
-    for (unsigned i = 0; i < 2; ++i) bebox_disk_close(&mounted_ide[i]);
-    free(restart_rom);
+    bebox_release_restart_media(&restart_media);
     plat_video_close();
     return 1;
 }

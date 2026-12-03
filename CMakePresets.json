@@ -12,6 +12,14 @@
       }
     },
     {
+      "name": "headless",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build-headless",
+      "cacheVariables": {
+        "CMAKE_DISABLE_FIND_PACKAGE_PkgConfig": "ON"
+      }
+    },
+    {
       "name": "release",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-release",
@@ -27,6 +35,10 @@
       "configurePreset": "dev"
     },
     {
+      "name": "headless",
+      "configurePreset": "headless"
+    },
+    {
       "name": "release",
       "configurePreset": "release"
     },
@@ -40,7 +52,13 @@
     {
       "name": "dev",
       "configurePreset": "dev",
-      "output": {"outputOnFailure": true}
+      "output": {"outputOnFailure": true},
+      "execution": {"noTestsAction": "error"}
+    },
+    {
+      "name": "headless",
+      "inherits": "dev",
+      "configurePreset": "headless"
     }
   ]
 }

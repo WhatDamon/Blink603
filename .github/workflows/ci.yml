@@ -44,8 +44,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config python3 zlib1g-dev \
-            libsdl2-dev libslirp-dev libglib2.0-dev
+            libsdl2-dev libslirp-dev libglib2.0-dev xvfb xauth xdotool
           pkg-config --exists 'gio-2.0 >= 2.52'
+          command -v Xvfb xauth xdotool
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
@@ -74,7 +75,7 @@ jobs:
         env:
           SDL_AUDIODRIVER: dummy
           SDL_VIDEODRIVER: dummy
-        run: ctest --preset dev --parallel 4 --no-tests=error
+        run: ctest --preset dev --parallel 4
 
       - name: Configure release build
         run: cmake --preset release "-DBLINK603_BUILD_NUMBER=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
@@ -115,6 +116,11 @@ jobs:
             archive="build-release/Blink603-$version-$BLINK_ARTIFACT.tar.gz"
             tar -czf "$archive" -C build-release blink603 \
               -C .. LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt
+            extracted=$(mktemp -d "$RUNNER_TEMP/blink603-linux.XXXXXX")
+            trap 'rm -rf "$extracted"' EXIT
+            tar -xzf "$archive" -C "$extracted"
+            test "$("$extracted/blink603" --version)" = "$version"
+            "$extracted/blink603" -noconfig -h
           fi
           {
             echo "artifact=blink603-$version-$BLINK_ARTIFACT-run.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
@@ -128,3 +134,25 @@ jobs:
           path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
           compression-level: 0
+
+  headless:
+    name: Linux headless
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 zlib1g-dev
+
+      - name: Build and test without SDL or libslirp
+        run: |
+          cmake --preset headless
+          cmake --build --preset headless --parallel 4
+          ctest --preset headless --parallel 4

@@ -75,6 +75,12 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'rom: using dump fallback.rom' in output, output
     assert (work / 'fallback.ram').stat().st_size == 32 * 1024 * 1024
     assert save.read_bytes() == original[:-1]
+    save.unlink()
+    save.mkdir()
+    output = run(binary, work, '-local')
+    assert 'rom: using dump fallback.rom' in output, output
+    assert 'unsupported native checkpoint' not in output, output
+    assert save.is_dir()
 
 
 def network_rom():

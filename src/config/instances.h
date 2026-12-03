@@ -7,6 +7,7 @@
 #include "config/machine_setup.h"
 
 enum { BEBOX_INSTANCE_NAME_SIZE = 96, BEBOX_INSTANCE_ID_SIZE = NAME_MAX + 1 };
+#define BEBOX_INSTANCE_CHECKPOINT "bebox.sav"
 
 typedef struct {
     char id[BEBOX_INSTANCE_ID_SIZE];
@@ -24,6 +25,8 @@ int bebox_instances_save_root(const char *path);
 int bebox_app_load_rom_directory(char *path, size_t capacity);
 int bebox_app_save_rom_directory(const char *path);
 int bebox_instances_list(const char *root, bebox_instance **items, size_t *count);
+/* Check file presence. The restore code validates the contents separately. */
+int bebox_instance_has_checkpoint(const char *directory);
 int bebox_instance_path(char *path, size_t size, const char *root, const char *id);
 int bebox_instance_valid_name(const char *name);
 int bebox_instance_read_name(const char *directory, char name[BEBOX_INSTANCE_NAME_SIZE]);
@@ -34,6 +37,7 @@ int bebox_instance_rename(const char *directory, const char *name);
 int bebox_instance_delete(const char *root, const char *id, const char *name,
                           char remaining[BEBOX_INSTANCE_ID_SIZE]);
 void bebox_instance_relativize_path(const char *directory, char *path);
+void bebox_instance_relativize_settings(const char *directory, bebox_hardware_settings *settings);
 /* A successful lock is held until the returned descriptor is closed. */
 int bebox_instance_lock(const char *directory);
 

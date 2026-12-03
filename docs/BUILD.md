@@ -55,6 +55,35 @@ cmake --build --preset release
 ./build-release/blink603
 ```
 
+The Linux CI archive includes the executable and license notices. The
+executable loads its shared libraries from the host. Run `ldd ./blink603`
+in the extracted archive on the target system to check for missing libraries.
+
+## Development builds and tests
+
+Run the development suite from the repository root with Python 3.8 or later
+available for the integration tests.
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+```
+
+Use `ctest --preset dev -L unit` for native tests or `ctest --preset dev -R '<name>'`
+to select tests by name. To verify the headless build without SDL, libslirp, or
+GIO, use the same three commands with the `headless` preset.
+
+On Linux, install Xvfb, xauth, and xdotool to run the offline instance manager
+test with `ctest --preset dev -L x11`. It uses a synthetic boot volume.
+
+To add the PowerPC media tests, configure with
+`cmake --preset dev -DBLINK603_TEST_DISK=/path/to/beos.img` and run
+`ctest --preset dev -L media` after building. Use a disposable copy of any
+writable guest image. The Linux X11 tests also require Xvfb, xauth, and xdotool.
+Set the CMake variable back to an empty string to disable the PowerPC media
+tests in that build directory.
+
 ## Build versions
 
 The base version comes from `project(VERSION …)` in `CMakeLists.txt`.

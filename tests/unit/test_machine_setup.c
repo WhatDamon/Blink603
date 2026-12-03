@@ -82,8 +82,13 @@ static int create_boot_image(const char *path)
     return written && closed ? 0 : -1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--write-boot-image")) {
+        CHECK(create_boot_image(argv[2]) == 0);
+        return 0;
+    }
+    CHECK(argc == 1);
     char directory[] = "/tmp/bebox-setup.XXXXXX";
     CHECK(mkdtemp(directory) && chdir(directory) == 0);
     CHECK(bebox_cfg_create_default("bebox.cfg") == 0);

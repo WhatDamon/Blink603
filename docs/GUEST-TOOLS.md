@@ -50,3 +50,8 @@ in BeOS R4.5.2 and pass it to the builder with `--bbvideo-binary bbvideo.bin`.
 Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
 Cirrus patch for manual use. The builder preserves the upstream archive and
 its original notices.
+
+The upstream `TOOLS.TGZ` contains the 3dfx Glide license and Mesa copyright
+notice. Its README identifies the 2D add-on as part of the upstream BeBox
+emulator. Check the applicable terms for each included component before
+redistributing a generated ISO.

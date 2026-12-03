@@ -1677,18 +1677,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     error = "Check the Serial tab for an invalid backend.";
                     continue;
                 }
-                if (directory && mode != HOST_SETTINGS_SUSPENDED) {
-                    for (unsigned i = 0; i < sizeof candidate.hd / sizeof candidate.hd[0]; ++i)
-                        bebox_instance_relativize_path(directory, candidate.hd[i]);
-                    for (unsigned i = 0; i < sizeof candidate.scsi / sizeof candidate.scsi[0]; ++i)
-                        bebox_instance_relativize_path(directory, candidate.scsi[i]);
-                    bebox_instance_relativize_path(directory, candidate.cdide);
-                    bebox_instance_relativize_path(directory, candidate.floppy);
-                    bebox_instance_relativize_path(directory, candidate.share);
-                    for (unsigned i = 0; i < 4; ++i)
-                        if (!strncmp(candidate.serial_port[i], "file:", 5))
-                            bebox_instance_relativize_path(directory, candidate.serial_port[i] + 5);
-                }
+                if (directory && mode != HOST_SETTINGS_SUSPENDED)
+                    bebox_instance_relativize_settings(directory, &candidate);
                 if (config && bebox_setup_save_settings(config,
                         mode == HOST_SETTINGS_SUSPENDED ? NULL : &candidate, &candidate_runtime) != 0) {
                     error = "Could not save instance settings.";

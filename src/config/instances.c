@@ -290,6 +290,14 @@ static int compare_instances(const void *left, const void *right)
     return name ? name : strcmp(a->id, b->id);
 }
 
+int bebox_instance_has_checkpoint(const char *directory)
+{
+    char path[PATH_MAX];
+    struct stat info;
+    return join(path, sizeof path, directory, BEBOX_INSTANCE_CHECKPOINT) == 0 &&
+           lstat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
 int bebox_instances_list(const char *root, bebox_instance **items, size_t *count)
 {
     DIR *listing = opendir(root);
@@ -319,8 +327,7 @@ int bebox_instances_list(const char *root, bebox_instance **items, size_t *count
             instance.cpu_603e = cfg.cpu_603e;
             instance.hobbit = cfg.hobbit;
         }
-        instance.suspended = join(path, sizeof path, directory, "bebox.sav") == 0 &&
-                             lstat(path, &info) == 0 && S_ISREG(info.st_mode);
+        instance.suspended = bebox_instance_has_checkpoint(directory);
         if (length == capacity) {
             if (capacity > SIZE_MAX / 2 / sizeof *next) { failure = ENOMEM; break; }
             const size_t new_capacity = capacity ? 2 * capacity : 16;
@@ -355,6 +362,20 @@ void bebox_instance_relativize_path(const char *directory, char *path)
         if (!prefix || strncmp(directory, path, prefix) || path[prefix] != '/') return;
     }
     memmove(path, path + prefix + 1, strlen(path + prefix + 1) + 1);
+}
+
+void bebox_instance_relativize_settings(const char *directory, bebox_hardware_settings *settings)
+{
+    for (size_t i = 0; i < sizeof settings->hd / sizeof settings->hd[0]; ++i)
+        bebox_instance_relativize_path(directory, settings->hd[i]);
+    for (size_t i = 0; i < sizeof settings->scsi / sizeof settings->scsi[0]; ++i)
+        bebox_instance_relativize_path(directory, settings->scsi[i]);
+    bebox_instance_relativize_path(directory, settings->cdide);
+    bebox_instance_relativize_path(directory, settings->floppy);
+    bebox_instance_relativize_path(directory, settings->share);
+    for (size_t i = 0; i < sizeof settings->serial_port / sizeof settings->serial_port[0]; ++i)
+        if (!strncmp(settings->serial_port[i], "file:", 5))
+            bebox_instance_relativize_path(directory, settings->serial_port[i] + 5);
 }
 
 static int lock_instance_at(int base, const char *path)

@@ -57,5 +57,5 @@ if(BUILD_TESTING AND BLINK603_HOBBIT_TESTS)
     add_test(NAME hobbit_floppy COMMAND blink603_hobbit_floppy_tests)
 
     set_tests_properties(hobbit_abi hobbit_core hobbit_floppy
-        PROPERTIES TIMEOUT 30)
+        PROPERTIES LABELS unit TIMEOUT 30)
 endif()
