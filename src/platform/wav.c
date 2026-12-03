@@ -2,6 +2,9 @@
 
 #include <string.h>
 
+#define WAV_RIFF_OVERHEAD   (WAV_HEADER_BYTES - 8u)
+#define WAV_MAX_FRAMES      ((UINT32_MAX - WAV_RIFF_OVERHEAD) / WAV_BLOCK_ALIGN)
+
 static void put_le32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xffu);
@@ -17,7 +20,7 @@ static void build_header(uint8_t *h, uint32_t frames)
     const uint32_t data_bytes = frames * WAV_BLOCK_ALIGN;
 
     memcpy(h + 0x00, "RIFF", 4);
-    put_le32(h + 0x04, data_bytes + 36u);      /* RIFF size = data + 36 */
+    put_le32(h + 0x04, data_bytes + WAV_RIFF_OVERHEAD);
     memcpy(h + 0x08, "WAVE", 4);
 
     memcpy(h + 0x0c, "fmt ", 4);
@@ -50,14 +53,13 @@ int wav_open(wav_writer *w, const char *path)
 
     uint8_t h[WAV_HEADER_BYTES];
     build_header(h, 0);
-    if (fwrite(h, 1, sizeof h, w->fp) != sizeof h) {
+    /* Flush the header so an interrupted recording still has a RIFF header. */
+    if (fwrite(h, 1, sizeof h, w->fp) != sizeof h || fflush(w->fp) != 0) {
         fclose(w->fp);
         w->fp = NULL;
         w->failed = 1;
         return -1;
     }
-    /* Flush the header so an interrupted recording still has a RIFF header. */
-    fflush(w->fp);
     return 0;
 }
 
@@ -65,6 +67,10 @@ int wav_append(wav_writer *w, const int16_t *pcm, uint32_t frames)
 {
     if (!w || !w->fp || !pcm || frames == 0) return 0;
     if (w->failed) return -1;
+    if (frames > WAV_MAX_FRAMES - w->frames) {
+        w->failed = 1;
+        return -1;
+    }
 
     /* Supported hosts are little-endian, so host PCM is already in WAV byte order. */
     const size_t n = (size_t)frames * WAV_BLOCK_ALIGN;
@@ -80,16 +86,15 @@ uint32_t wav_close(wav_writer *w)
 {
     if (!w || !w->fp) return w ? w->frames : 0;
 
-    /* Finalize the RIFF and data chunk sizes. */
-    if (!w->failed) {
+    /* Finalize the valid prefix even when an append exceeded the RIFF limit. */
+    if (!ferror(w->fp)) {
         uint8_t h[WAV_HEADER_BYTES];
         build_header(h, w->frames);
-        if (fseek(w->fp, 0, SEEK_SET) == 0)
-            (void)!fwrite(h, 1, sizeof h, w->fp);
-        (void)fseek(w->fp, 0, SEEK_END);
+        if (fseek(w->fp, 0, SEEK_SET) != 0 || fwrite(h, 1, sizeof h, w->fp) != sizeof h)
+            w->failed = 1;
     }
 
-    fclose(w->fp);
+    if (fclose(w->fp) != 0) w->failed = 1;
     w->fp = NULL;
     return w->frames;
 }

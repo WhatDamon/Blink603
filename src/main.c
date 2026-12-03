@@ -2735,7 +2735,10 @@ cold_boot:
             g_capture_simulated_audio = opt.seconds >= 0;
             atexit(bebox_close_wav);
             if (opt.verbose) printf("bebox: recording sound to %s\n", opt.wav);
-        } else fprintf(stderr, "sound: cannot create %s\n", opt.wav);
+        } else {
+            fprintf(stderr, "sound: cannot create %s\n", opt.wav);
+            g_wav.failed = 1;
+        }
     }
     if (g_capture_simulated_audio) {
         m.audio_tick = bebox_capture_audio;
@@ -2823,10 +2826,13 @@ run_machine:
             if (power_off && !bebox_wait_for_power()) {
                 bebox_release_restart_media(&restart_media);
                 plat_video_close();
-                bebox_close_wav();
+                if (g_wav.fp) {
+                    bebox_close_wav();
+                    if (g_wav.failed) fprintf(stderr, "sound: cannot complete %s\n", opt.wav);
+                }
                 plat_input_script_load("");
                 plat_log_flush();
-                return 0;
+                return g_wav.failed ? 1 : 0;
             }
             goto cold_boot;
         }
@@ -2915,8 +2921,8 @@ run_machine:
                g_audio_volume, g_audio_calls);
     }
     if (g_wav.fp) {
-        if (g_wav.failed) fprintf(stderr, "sound: cannot complete %s\n", opt.wav);
         const uint32_t rec = wav_close(&g_wav);
+        if (g_wav.failed) fprintf(stderr, "sound: cannot complete %s\n", opt.wav);
         if (opt.verbose)
             printf("bebox: wav %s, %u frames (%.2f s)\n",
                    opt.wav, rec, (double)rec / (double)PLAT_AUDIO_RATE);
@@ -2927,7 +2933,7 @@ run_machine:
 
     bebox_close_backends();
 
-    int exit_status = 0;
+    int exit_status = g_wav.failed ? 1 : 0;
     if (g_dump_at.failed) {
         fprintf(stderr, "dumpat: cannot write %s\n", g_dump_at.file);
         exit_status = 1;

@@ -4,9 +4,12 @@
  */
 #include "platform/wav.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int failures;
@@ -196,6 +199,67 @@ static void test_empty_recording(void)
     remove(path);
 }
 
+static void test_riff_size_limit(void)
+{
+    const char *path = "limit.wav";
+    wav_writer w;
+    const int opened = wav_open(&w, path);
+    CHECK_EQ(opened, 0);
+    if (opened != 0) return;
+
+    /* Use a sparse prefix to reach the last complete frame without writing 4 GB. */
+    const uint32_t max_frames = (UINT32_MAX - 36u) / WAV_BLOCK_ALIGN;
+    const off_t data_end = WAV_HEADER_BYTES + (off_t)max_frames * WAV_BLOCK_ALIGN;
+    CHECK_EQ(fseeko(w.fp, data_end - WAV_BLOCK_ALIGN, SEEK_SET), 0);
+    w.frames = max_frames - 1;
+    const int16_t sample[2] = { 123, -456 };
+    CHECK_EQ(wav_append(&w, sample, 1), 0);
+    CHECK_EQ(wav_append(&w, sample, 1), -1);
+    CHECK_EQ(wav_close(&w), max_frames);
+    CHECK(w.failed);
+
+    struct stat info;
+    const int stat_result = stat(path, &info);
+    CHECK_EQ(stat_result, 0);
+    if (stat_result == 0) CHECK_EQ(info.st_size, data_end);
+    FILE *file = fopen(path, "rb");
+    CHECK(file != NULL);
+    if (file) {
+        uint8_t header[WAV_HEADER_BYTES];
+        if (fread(header, 1, sizeof header, file) == sizeof header) {
+            CHECK_EQ(le32(header + 4), (uint32_t)(data_end - 8));
+            CHECK_EQ(le32(header + 40), max_frames * WAV_BLOCK_ALIGN);
+        } else CHECK(0 && "could not read WAV header");
+        fclose(file);
+    }
+    remove(path);
+}
+
+static void test_finalize_error(void)
+{
+    const char *path = "finalize.wav";
+    wav_writer w;
+    const int opened = wav_open(&w, path);
+    CHECK_EQ(opened, 0);
+    if (opened != 0) return;
+
+    struct rlimit original;
+    void (*old_signal)(int) = signal(SIGXFSZ, SIG_IGN);
+    if (old_signal != SIG_ERR && getrlimit(RLIMIT_FSIZE, &original) == 0) {
+        struct rlimit limited = original;
+        limited.rlim_cur = 0;
+        if (setrlimit(RLIMIT_FSIZE, &limited) == 0) {
+            wav_close(&w);
+            CHECK_EQ(setrlimit(RLIMIT_FSIZE, &original), 0);
+            CHECK(w.failed);
+            CHECK(w.fp == NULL);
+        } else CHECK(0 && "could not limit WAV writes");
+    } else CHECK(0 && "could not set up WAV finalization failure");
+    if (old_signal != SIG_ERR) signal(SIGXFSZ, old_signal);
+    if (w.fp) wav_close(&w);
+    remove(path);
+}
+
 static void test_null(void)
 {
     wav_writer w;
@@ -227,6 +291,8 @@ int main(void)
     test_size_patched_on_close();
     test_append_accumulates();
     test_empty_recording();
+    test_riff_size_limit();
+    test_finalize_error();
     test_null();
 
     if (chdir("/") != 0 || rmdir(scratch) != 0) {

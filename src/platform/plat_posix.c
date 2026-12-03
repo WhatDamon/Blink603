@@ -27,7 +27,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 
 #if defined(__linux__)
 #include <linux/if_tun.h>
@@ -2788,21 +2787,9 @@ int plat_net_recv(plat_net *n, void *buf, size_t len)
         return got < 0 ? -1 : (int)got;
     }
 
-    /* Poll with a zero timeout so an idle socket cannot stall the guest. */
-    fd_set rfds;
-    FD_ZERO(&rfds);
-    FD_SET(n->fd, &rfds);
-
-    struct timeval tv;
-    tv.tv_sec  = 0;
-    tv.tv_usec = 0;
-
-    int r = select(n->fd + 1, &rfds, NULL, NULL, &tv);
-    if (r <= 0) return 0;    /* Treat select errors as no frame. */
-
-    ssize_t got = recv(n->fd, buf, len, 0);
-    if (got <= 0) return 0;
-    return (int)got;
+    /* Receive without blocking the guest when the socket has no frame. */
+    const ssize_t got = recv(n->fd, buf, len, MSG_DONTWAIT);
+    return got > 0 ? (int)got : 0;
 }
 
 int plat_net_send(plat_net *n, const void *buf, size_t len)

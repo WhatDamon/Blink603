@@ -116,6 +116,12 @@ def check_wav(binary, work):
     make_roms(work)
     base = ("-noconfig", "-headless", "-nosound")
 
+    failed = subprocess.run([binary, *base, "-romdump", "silent.bin", "-seconds", "0.01",
+                             "-wav", "missing/recording.wav"], cwd=work,
+                            capture_output=True, text=True, timeout=10)
+    require(failed.returncode != 0 and "cannot create missing/recording.wav" in failed.stderr,
+            "recording open failure was not reported to the caller")
+
     def run(name, *args):
         run_guest(binary, work, (*base, *args), log=f"{name}.log")
 

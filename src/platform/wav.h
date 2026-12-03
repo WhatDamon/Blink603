@@ -21,10 +21,11 @@ typedef struct {
 int  wav_open(wav_writer *w, const char *path);
 
 /* Append interleaved 16-bit stereo PCM (four bytes per frame).
- * Returns 0 on success or -1 and sets failed on a write error. */
+ * Returns 0 on success or -1 and sets failed on a write error or RIFF size limit. */
 int  wav_append(wav_writer *w, const int16_t *pcm, uint32_t frames);
 
-/* Finalize the RIFF and data sizes, close the stream, and return the frame count. */
+/* Finalize the RIFF and data sizes, close the stream, and return the frame count.
+ * Check failed afterwards for recording and finalization errors. */
 uint32_t wav_close(wav_writer *w);
 
 #endif /* BEEBOX_PLATFORM_WAV_H */
