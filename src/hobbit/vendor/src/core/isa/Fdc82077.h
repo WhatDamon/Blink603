@@ -46,11 +46,13 @@ public:
 			// has an unsupported size.
 	static	bool				SupportsImageSize(u64 size);
 			bool				InsertDisk(int drive,
-									std::unique_ptr<DiskImage> image,
+									std::shared_ptr<DiskImage> image,
 									bool writeProtected, std::string& error);
 			void				EjectDisk(int drive);
 			bool				HasDisk(int drive) const
 									{ return fDrives[drive].image != nullptr; }
+			const std::shared_ptr<DiskImage>& Image(int drive) const
+									{ return fDrives[drive].image; }
 
 	virtual	u8					IoRead8(u32 port);
 	virtual	void				IoWrite8(u32 port, u8 value);
@@ -59,7 +61,7 @@ public:
 private:
 			void				_MediaChanged(int drive);
 	struct Drive {
-		std::unique_ptr<DiskImage> image;
+		std::shared_ptr<DiskImage> image;
 		bool writeProtected = false;
 		bool writeFailing = false;	// logged once until it works
 		int cylinders = 80;

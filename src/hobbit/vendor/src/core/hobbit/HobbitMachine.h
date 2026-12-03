@@ -33,6 +33,7 @@ namespace bebox {
 class HobbitBoard;
 class HobbitCpu;
 class HobbitVideo;
+class DiskImage;
 class IoSpace;
 class Ncr53c94;
 class Uart16550;
@@ -50,6 +51,7 @@ public:
 	virtual						~HobbitMachine();
 
 	virtual	bool				Init(std::string& error);
+			bool				Init(std::string& error, const HobbitMachine* previous);
 	virtual	const MachineConfig& Config() const { return fConfig; }
 
 	virtual	void				PowerOn();
@@ -114,8 +116,9 @@ private:
 	};
 
 			bool				_LoadKernel(std::string& error);
+			std::shared_ptr<DiskImage> _ScsiImage(int id) const;
 			void				_FindIdleLoop(const std::vector<u8>& elf);
-			bool				_ReadKernel(std::vector<u8>& data,
+			bool				_LoadKernelElf(const std::vector<u8>& data,
 									std::string& error);
 			void				_EnterKernel(int cpu);
 			bool				_LoadNvram();

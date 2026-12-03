@@ -190,8 +190,10 @@ int blink_hobbit_boot(blink_hobbit *hobbit, char *error, size_t size)
             report(error, size, reason.c_str());
             return -1;
         }
+        // The old guest stays idle during initialization. If it fails, the
+        // old guest still owns its disks and can resume with the same handles.
         auto machine = std::make_unique<bebox::HobbitMachine>(hobbit->config);
-        if (!machine->Init(reason)) {
+        if (!machine->Init(reason, hobbit->machine.get())) {
             report(error, size, reason.c_str());
             return -1;
         }
@@ -280,7 +282,9 @@ int blink_hobbit_floppy(blink_hobbit *hobbit, const char *image_path,
         }
         std::string name(image_path);
         std::string reason;
-        auto image = bebox::DiskImage::Open(name, false, reason);
+        auto image = bebox::DiskImage::OpenForMount(name, false, reason,
+            hobbit->machine ? hobbit->machine->Floppy()->Image(hobbit->machine->FloppyUnit())
+                            : nullptr);
         if (!image) {
             report(error, size, reason.c_str());
             return -1;

@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -35,6 +36,7 @@ const u64 kIncompatibleCorrupt = 2;
 
 const u32 kExtensionEnd = 0;
 const u32 kExtensionBackingFormat = 0xe2792aca;
+const size_t kMaxBackingChainImages = 32;
 
 
 u64
@@ -65,38 +67,17 @@ Qcow2Image::~Qcow2Image()
 }
 
 
-bool
-Qcow2Image::IsQcow2(int fd)
-{
-	u8 magic[4];
-	return pread(fd, magic, 4, 0) == 4 && LoadBE32(magic) == kMagic;
-}
-
-
 std::unique_ptr<Qcow2Image>
 Qcow2Image::Open(const std::string& path, bool readOnly, std::string& error)
 {
-	int fd = open(path.c_str(), readOnly ? O_RDONLY : O_RDWR);
-	if (fd < 0 && !readOnly && (errno == EACCES || errno == EROFS)) {
-		readOnly = true;
-		fd = open(path.c_str(), O_RDONLY);
-	}
-	if (fd < 0) {
-		error = path + ": " + strerror(errno);
-		return nullptr;
-	}
-	std::unique_ptr<Qcow2Image> image(new Qcow2Image);
-	image->fFd = fd;
-	image->fReadOnly = readOnly;
-	image->fPath = path;
-	if (!image->_Init(error))
-		return nullptr;
-	return image;
+	BackingChain chain;
+	auto image = _Open(path, readOnly, error, chain, true);
+	return std::unique_ptr<Qcow2Image>(static_cast<Qcow2Image*>(image.release()));
 }
 
 
 bool
-Qcow2Image::_Init(std::string& error)
+Qcow2Image::_Init(std::string& error, BackingChain& chain)
 {
 	u8 header[112];
 	memset(header, 0, sizeof(header));
@@ -133,9 +114,10 @@ Qcow2Image::_Init(std::string& error)
 	fL2Entries = fClusterSize / 8;
 	fRefcountOrder = 4;
 	fHeaderLength = 72;
+	u64 autoclear = 0;
 	if (fVersion == 3) {
 		u64 incompatible = LoadBE64(header + 72);
-		u64 autoclear = LoadBE64(header + 88);
+		autoclear = LoadBE64(header + 88);
 		fRefcountOrder = (int)LoadBE32(header + 96);
 		fHeaderLength = LoadBE32(header + 100);
 		u64 known = kIncompatibleDirty | kIncompatibleCorrupt;
@@ -153,12 +135,6 @@ Qcow2Image::_Init(std::string& error)
 		if (fRefcountOrder > 6) {
 			error = fPath + ": bad reference count width";
 			return false;
-		}
-		// Features this writer does not maintain (bitmaps) must be
-		// invalidated when the image is opened for writing.
-		if (autoclear != 0 && !fReadOnly) {
-			u8 zero[8] = { 0 };
-			_WriteAt(88, zero, 8);
 		}
 	}
 	u32 refcountBits = 1u << fRefcountOrder;
@@ -218,9 +194,18 @@ Qcow2Image::_Init(std::string& error)
 		std::string resolved = name[0] == '/' ? name
 			: DirectoryOf(fPath) + "/" + name;
 		std::string backingError;
-		fBacking = DiskImage::Open(resolved, true, backingError);
+		fBacking = _Open(resolved, true, backingError, chain);
 		if (!fBacking) {
 			error = fPath + ": backing file: " + backingError;
+			return false;
+		}
+	}
+	// Invalidate features the writer does not maintain after validating
+	// the image and all its backing files.
+	if (autoclear != 0 && !fReadOnly) {
+		u8 zero[8] = { 0 };
+		if (!_WriteAt(88, zero, sizeof(zero))) {
+			error = fPath + ": cannot clear QCOW2 optional features";
 			return false;
 		}
 	}
@@ -708,18 +693,8 @@ Qcow2Image::_WriteCluster(u64 guestCluster, u32 inCluster, const u8* buffer,
 			_Unappend(newL2);
 			return false;
 		}
-		if (l2Offset != 0) {
-			// the data clusters gain a reference from the copy
-			for (u64 entry : entries) {
-				u64 data = entry & kOffsetMask;
-				if (data != 0 && (entry & kCompressed) == 0) {
-					u64 count;
-					if (!_GetRefcount(data >> fClusterBits, count)
-						|| !_SetRefcount(data >> fClusterBits, count + 1))
-						return false;
-				}
-			}
-		}
+		// Switching the active L1 entry replaces one mapping to each
+		// data cluster with another, preserving its reference count.
 		if (!_WriteU64(fL1Offset + l1Index * 8, newL2 | kCopied)) {
 			_SetRefcount(newL2 >> fClusterBits, 0);
 			return false;
@@ -998,14 +973,73 @@ Qcow2Image::Create(const std::string& path, u64 size, std::string& error,
 std::unique_ptr<DiskImage>
 DiskImage::Open(const std::string& path, bool readOnly, std::string& error)
 {
-	int fd = open(path.c_str(), O_RDONLY);
-	if (fd >= 0) {
-		bool qcow2 = Qcow2Image::IsQcow2(fd);
-		close(fd);
-		if (qcow2)
-			return Qcow2Image::Open(path, readOnly, error);
+	BackingChain chain;
+	return _Open(path, readOnly, error, chain);
+}
+
+
+std::shared_ptr<DiskImage>
+DiskImage::OpenForMount(const std::string& path, bool readOnly,
+	std::string& error, const std::shared_ptr<DiskImage>& mounted)
+{
+	auto* qcow2 = dynamic_cast<Qcow2Image*>(mounted.get());
+	struct stat st;
+	if (qcow2 && (!readOnly || qcow2->IsReadOnly())
+		&& stat(path.c_str(), &st) == 0
+		&& qcow2->fIdentity == FileIdentity{(u64)st.st_dev, (u64)st.st_ino})
+		return mounted;
+	return Open(path, readOnly, error);
+}
+
+
+std::unique_ptr<DiskImage>
+DiskImage::_Open(const std::string& path, bool readOnly, std::string& error,
+	BackingChain& chain, bool qcow2Only)
+{
+	if (chain.size() >= kMaxBackingChainImages) {
+		error = path + ": QCOW2 backing chain exceeds "
+			+ std::to_string(kMaxBackingChainImages) + " images";
+		return nullptr;
 	}
-	return RawImage::Open(path, readOnly, error);
+	auto file = RawImage::Open(path, readOnly, error);
+	if (!file)
+		return nullptr;
+	if (std::find(chain.begin(), chain.end(), file->fIdentity) != chain.end()) {
+		error = path + ": QCOW2 backing chain contains a cycle";
+		return nullptr;
+	}
+	u8 magic[4];
+	if (!file->Read(0, magic, sizeof(magic))) {
+		error = path + ": cannot read the image format";
+		return nullptr;
+	}
+	if (LoadBE32(magic) != kMagic) {
+		if (!qcow2Only)
+			return file;
+		error = path + ": not a QCOW2 image";
+		return nullptr;
+	}
+
+	int lock = (file->fReadOnly ? LOCK_SH : LOCK_EX) | LOCK_NB;
+	int result;
+	do {
+		result = flock(file->fFd, lock);
+	} while (result != 0 && errno == EINTR);
+	if (result != 0) {
+		error = path + (errno == EWOULDBLOCK ? ": QCOW2 image is in use"
+			: std::string(": cannot lock QCOW2 image: ") + strerror(errno));
+		return nullptr;
+	}
+
+	std::unique_ptr<Qcow2Image> image(new Qcow2Image);
+	image->fFd = std::exchange(file->fFd, -1);
+	image->fPath = path;
+	image->fReadOnly = file->fReadOnly;
+	image->fIdentity = file->fIdentity;
+	chain.push_back(image->fIdentity);
+	if (!image->_Init(error, chain))
+		return nullptr;
+	return image;
 }
 
 }	// namespace bebox

@@ -80,11 +80,12 @@ protected:
 
 class ScsiDisk : public ScsiDevice {
 public:
-								ScsiDisk(std::unique_ptr<DiskImage> image,
+								ScsiDisk(std::shared_ptr<DiskImage> image,
 									const std::string& vendor,
 									const std::string& product);
 
 	virtual	const char*			Kind() const { return "disk"; }
+			const std::shared_ptr<DiskImage>& Image() const { return fImage; }
 
 protected:
 	virtual	bool				ExecuteSpecific(ScsiCommand& command);
@@ -95,7 +96,7 @@ protected:
 	virtual	u32					BlockSize() { return 512; }
 
 private:
-			std::unique_ptr<DiskImage> fImage;
+			std::shared_ptr<DiskImage> fImage;
 			std::string			fVendor;
 			std::string			fProduct;
 			u64					fWriteLba;

@@ -129,6 +129,13 @@ HobbitMachine::~HobbitMachine()
 bool
 HobbitMachine::Init(std::string& error)
 {
+	return Init(error, nullptr);
+}
+
+
+bool
+HobbitMachine::Init(std::string& error, const HobbitMachine* previous)
+{
 	fBus.reset(new PhysBus);
 	fIo.reset(new IoSpace);
 
@@ -199,8 +206,8 @@ HobbitMachine::Init(std::string& error)
 		const MachineConfig::ScsiTarget& target = fConfig.scsi[id];
 		if (target.kind == MachineConfig::ScsiTarget::kDisk
 			|| target.kind == MachineConfig::ScsiTarget::kSharedFolder) {
-			std::unique_ptr<DiskImage> image = DiskImage::Open(target.image,
-				target.readOnly, error);
+			auto image = DiskImage::OpenForMount(target.image,
+				target.readOnly, error, previous ? previous->_ScsiImage(id) : nullptr);
 			if (!image)
 				return false;
 			fScsi->AttachDevice(id, std::unique_ptr<ScsiDevice>(
@@ -227,8 +234,9 @@ HobbitMachine::Init(std::string& error)
 		fBoard->SetIoInterrupt(HobbitBoard::kIoFloppy, level);
 	});
 	if (!fConfig.floppyImage.empty()) {
-		std::unique_ptr<DiskImage> image = DiskImage::Open(
-			fConfig.floppyImage, fConfig.floppyWriteProtected, error);
+		auto image = DiskImage::OpenForMount(fConfig.floppyImage,
+			fConfig.floppyWriteProtected, error,
+			previous ? previous->fFloppy->Image(previous->FloppyUnit()) : nullptr);
 		if (!image || !fFloppy->InsertDisk(FloppyUnit(), std::move(image),
 				fConfig.floppyWriteProtected, error))
 			return false;
@@ -267,24 +275,33 @@ HobbitMachine::Init(std::string& error)
 }
 
 
-bool
-HobbitMachine::_ReadKernel(std::vector<u8>& data, std::string& error)
+std::shared_ptr<DiskImage>
+HobbitMachine::_ScsiImage(int id) const
 {
+	auto* disk = dynamic_cast<ScsiDisk*>(fScsi->Device(id));
+	return disk ? disk->Image() : nullptr;
+}
+
+
+bool
+HobbitMachine::_LoadKernel(std::string& error)
+{
+	std::vector<u8> data;
 	if (!fConfig.hobbitKernelPath.empty()) {
 		if (!ReadFile(fConfig.hobbitKernelPath, data)) {
 			error = "cannot read the kernel " + fConfig.hobbitKernelPath;
 			return false;
 		}
-		return true;
+		return _LoadKernelElf(data, error);
 	}
 	// the boot volume: the floppy, else the first SCSI disk
-	std::vector<std::string> volumes;
-	if (!fConfig.floppyImage.empty())
-		volumes.push_back(fConfig.floppyImage);
+	std::vector<std::shared_ptr<DiskImage>> volumes;
+	if (const auto& image = fFloppy->Image(FloppyUnit()))
+		volumes.push_back(image);
 	for (int id = 0; id < 7; id++) {
 		if (fConfig.scsi[id].kind == MachineConfig::ScsiTarget::kDisk
 			&& !fConfig.scsi[id].image.empty())
-			volumes.push_back(fConfig.scsi[id].image);
+			volumes.push_back(_ScsiImage(id));
 	}
 	if (volumes.empty()) {
 		error = "no boot volume: a Hobbit needs a SCSI disk or a floppy "
@@ -292,18 +309,13 @@ HobbitMachine::_ReadKernel(std::vector<u8>& data, std::string& error)
 		return false;
 	}
 	std::string reasons;
-	for (const std::string& path : volumes) {
-		std::string openError;
-		std::unique_ptr<DiskImage> image = DiskImage::Open(path, true,
-			openError);
-		if (!image) {
-			reasons += "\n" + openError;
-			continue;
-		}
+	for (const auto& image : volumes) {
+		const std::string path = image->Path();
 		HobbitVolume volume(*image);
 		std::string volumeError;
 		if (volume.Mount(volumeError)
-			&& volume.ReadFile("system/kernel", data, volumeError)) {
+			&& volume.ReadFile("system/kernel", data, volumeError)
+			&& _LoadKernelElf(data, volumeError)) {
 			BB_LOG(kLogMachine, kLogInfo, "kernel from %s (volume \"%s\")",
 				path.c_str(), volume.Name().c_str());
 			return true;
@@ -317,28 +329,24 @@ HobbitMachine::_ReadKernel(std::vector<u8>& data, std::string& error)
 
 // Reads the kernel; PowerOn() copies it into memory.
 bool
-HobbitMachine::_LoadKernel(std::string& error)
+HobbitMachine::_LoadKernelElf(const std::vector<u8>& data, std::string& error)
 {
-	std::vector<u8> data;
-	if (!_ReadKernel(data, error))
-		return false;
 	if (data.size() < 52 || memcmp(data.data(), "\x7f" "ELF", 4) != 0
 		|| data[4] != 1 || data[5] != 2
 		|| LoadBE16(&data[18]) != kElfMachineHobbit) {
 		error = "the kernel is not a Hobbit ELF file";
 		return false;
 	}
-	fKernelEntry = LoadBE32(&data[24]);
 	u32 programHeaders = LoadBE32(&data[28]);
 	u16 entrySize = LoadBE16(&data[42]);
 	u16 count = LoadBE16(&data[44]);
-	fKernelImage.clear();
+	if (entrySize < 32 || (u64)programHeaders + (u64)count * entrySize > data.size()) {
+		error = "the kernel's program headers are damaged";
+		return false;
+	}
+	std::vector<Segment> segments;
 	for (u16 i = 0; i < count; i++) {
 		u64 offset = programHeaders + (u64)i * entrySize;
-		if (offset + 32 > data.size()) {
-			error = "the kernel's program headers are damaged";
-			return false;
-		}
 		const u8* header = &data[offset];
 		if (LoadBE32(header) != 1)		// PT_LOAD
 			continue;
@@ -357,12 +365,14 @@ HobbitMachine::_LoadKernel(std::string& error)
 		}
 		segment.data.assign(data.begin() + fileOffset,
 			data.begin() + fileOffset + fileSize);
-		fKernelImage.push_back(segment);
+		segments.push_back(std::move(segment));
 	}
-	if (fKernelImage.empty()) {
+	if (segments.empty()) {
 		error = "the kernel has nothing to load";
 		return false;
 	}
+	fKernelEntry = LoadBE32(&data[24]);
+	fKernelImage = std::move(segments);
 	BB_LOG(kLogMachine, kLogInfo, "kernel: %zu segments, entry %08x",
 		fKernelImage.size(), fKernelEntry);
 	_FindIdleLoop(data);

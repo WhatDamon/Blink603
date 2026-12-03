@@ -257,6 +257,18 @@ int main(void)
     CHECK(serial.bytes[0][2] == 'S');
     blink_hobbit_destroy(h);
 
+    /* A volume with an invalid kernel is skipped in favor of the next disk. */
+    FILE *invalid = fopen(floppy, "r+b");
+    CHECK(invalid);
+    CHECK(fseek(invalid, 24 * 512, SEEK_SET) == 0 && fputc(0, invalid) == 0);
+    CHECK(fclose(invalid) == 0);
+    memset(&serial, 0, sizeof serial);
+    h = blink_hobbit_create(&config, error, sizeof error);
+    CHECK(h && blink_hobbit_boot(h, error, sizeof error) == 0);
+    blink_hobbit_run(h, 2500000);
+    CHECK(serial.count[0] == 2 && serial.bytes[0][0] == 'S');
+    blink_hobbit_destroy(h);
+
     config.scsi[2] = missing;
     h = blink_hobbit_create(&config, error, sizeof error);
     CHECK(h);

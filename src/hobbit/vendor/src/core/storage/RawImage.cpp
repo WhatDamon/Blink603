@@ -22,24 +22,24 @@ RawImage::~RawImage()
 std::unique_ptr<RawImage>
 RawImage::Open(const std::string& path, bool readOnly, std::string& error)
 {
-	int fd = open(path.c_str(), readOnly ? O_RDONLY : O_RDWR);
+	std::unique_ptr<RawImage> image(new RawImage);
+	int fd = open(path.c_str(), (readOnly ? O_RDONLY : O_RDWR) | O_CLOEXEC);
 	if (fd < 0 && !readOnly && (errno == EACCES || errno == EROFS)) {
 		readOnly = true;
-		fd = open(path.c_str(), O_RDONLY);
+		fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
 	}
 	if (fd < 0) {
 		error = path + ": " + strerror(errno);
 		return nullptr;
 	}
+	image->fFd = fd;
 	struct stat st;
 	if (fstat(fd, &st) != 0) {
 		error = path + ": " + strerror(errno);
-		close(fd);
 		return nullptr;
 	}
-	std::unique_ptr<RawImage> image(new RawImage);
-	image->fFd = fd;
 	image->fSize = (u64)st.st_size;
+	image->fIdentity = {(u64)st.st_dev, (u64)st.st_ino};
 	image->fReadOnly = readOnly;
 	image->fPath = path;
 	if (S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode)) {
@@ -120,7 +120,7 @@ RawImage::Write(u64 offset, const void* buffer, size_t length)
 bool
 RawImage::Flush()
 {
-	return fsync(fFd) == 0;
+	return fReadOnly || fsync(fFd) == 0;
 }
 
 

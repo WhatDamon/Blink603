@@ -12,6 +12,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace bebox {
 
@@ -32,6 +34,18 @@ public:
 			// Opens raw or QCOW2 images (detected from the header).
 	static	std::unique_ptr<DiskImage> Open(const std::string& path,
 									bool readOnly, std::string& error);
+			// During a transactional restart, reuse the exact QCOW2
+			// handle when the host file is still the mounted image.
+	static	std::shared_ptr<DiskImage> OpenForMount(const std::string& path,
+									bool readOnly, std::string& error,
+									const std::shared_ptr<DiskImage>& mounted);
+
+protected:
+	using FileIdentity = std::pair<u64, u64>;
+	using BackingChain = std::vector<FileIdentity>;
+	static	std::unique_ptr<DiskImage> _Open(const std::string& path,
+									bool readOnly, std::string& error,
+									BackingChain& chain, bool qcow2Only = false);
 };
 
 class RawImage : public DiskImage {
@@ -53,10 +67,12 @@ public:
 	virtual	const char*			Format() const { return "raw"; }
 
 private:
+	friend class DiskImage;
 								RawImage() {}
 
 			int					fFd = -1;
 			u64					fSize = 0;
+			FileIdentity		fIdentity;
 			bool				fReadOnly = false;
 			std::string			fPath;
 };

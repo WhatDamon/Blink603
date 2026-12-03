@@ -7,9 +7,8 @@
  * the end of the file and reference counted. Supported: reading and
  * writing normal clusters, reading deflate compressed clusters, zero
  * clusters, backing files (copy on write overlays). Not supported:
- * encryption, external data files, extended L2 entries, zstd compression
- * and writing images with internal snapshots' shared clusters is done by
- * copying (the old cluster's reference count drops).
+ * encryption, external data files, extended L2 entries and zstd compression.
+ * Writes copy shared clusters when internal snapshots reference them.
  *
  * A write that fails (a full disk) leaves the image consistent: new
  * clusters are written at the end of the file and counted before anything
@@ -29,7 +28,6 @@ class Qcow2Image : public DiskImage {
 public:
 								~Qcow2Image();
 
-	static	bool				IsQcow2(int fd);
 	static	std::unique_ptr<Qcow2Image> Open(const std::string& path,
 									bool readOnly, std::string& error);
 	// Creates an empty image (cluster size 64 KB, version 3); with a
@@ -63,9 +61,10 @@ public:
 			bool				IsAllocated(u64 offset);
 
 private:
+	friend class DiskImage;
 								Qcow2Image() {}
 
-			bool				_Init(std::string& error);
+			bool				_Init(std::string& error, BackingChain& chain);
 			bool				_ReadAt(u64 offset, void* buffer,
 									size_t length);
 			bool				_WriteAt(u64 offset, const void* buffer,
@@ -95,6 +94,7 @@ private:
 
 			int					fFd = -1;
 			bool				fReadOnly = false;
+			FileIdentity		fIdentity;
 			std::string			fPath;
 			int					fVersion = 0;
 			u64					fSize = 0;

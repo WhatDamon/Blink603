@@ -200,7 +200,6 @@ ScsiDevice::Execute(ScsiCommand& command)
 			return;
 		case 0x1d:		// SEND DIAGNOSTIC
 		case 0x2f:		// VERIFY(10)
-		case 0x35:		// SYNCHRONIZE CACHE
 		case 0x0b:		// SEEK(6)
 		case 0x2b:		// SEEK(10)
 		case 0x01:		// REZERO UNIT
@@ -226,7 +225,7 @@ ScsiDevice::DataOut(ScsiCommand& command, const std::vector<u8>& data)
 // #pragma mark - disk
 
 
-ScsiDisk::ScsiDisk(std::unique_ptr<DiskImage> image,
+ScsiDisk::ScsiDisk(std::shared_ptr<DiskImage> image,
 	const std::string& vendor, const std::string& product)
 	:
 	fImage(std::move(image)),
@@ -270,6 +269,10 @@ ScsiDisk::ExecuteSpecific(ScsiCommand& command)
 		case 0x04:		// FORMAT UNIT
 		case 0x1b:		// START STOP UNIT
 		case 0x1e:		// PREVENT ALLOW MEDIUM REMOVAL
+			return true;
+		case 0x35:		// SYNCHRONIZE CACHE(10)
+			if (!fImage->Flush())
+				CheckCondition(command, kSenseMediumError, 0x0c);
 			return true;
 		case 0x25:		// READ CAPACITY
 		{
@@ -583,6 +586,7 @@ ScsiCd::ExecuteSpecific(ScsiCommand& command)
 	}
 	switch (opcode) {
 		case 0x00:		// TEST UNIT READY
+		case 0x35:		// SYNCHRONIZE CACHE (read-only)
 			return true;
 		case 0x1b:		// START STOP UNIT
 			if ((cdb[4] & 3) == 2) {	// LoEj without Start: eject

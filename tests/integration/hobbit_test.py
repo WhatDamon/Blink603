@@ -3,9 +3,26 @@
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+
+
+def make_kernel():
+    # Write a byte to RTC NVRAM, then loop forever.
+    def port(number):
+        return 0x00800003 + 4 * number
+
+    code = (struct.pack(">HII", 0xC6F0, 0x38, port(0x70))
+            + struct.pack(">HII", 0xC6F0, 0x5A, port(0x71))
+            + struct.pack(">H", 0x0C00))
+    entry = 0x08000100
+    ident = b"\x7fELF\x01\x02\x01" + bytes(9)
+    header = ident + struct.pack(">HHIIIIIHHHHHH", 2, 0x39D, 1, entry, 52,
+                                 0, 0, 52, 32, 1, 0, 0, 0)
+    segment = struct.pack(">IIIIIIII", 1, 84, entry, entry, len(code), len(code), 7, 0)
+    return header + segment + code
 
 
 binary = Path(sys.argv[1]).resolve()
@@ -23,6 +40,25 @@ with tempfile.TemporaryDirectory(prefix="blink603-hobbit-test-") as temp:
     assert missing.returncode != 0 and "missing.img" in missing.stderr, missing
     snapshot = launch("-noconfig", "-hobbit", "-headless", "-suspend", "-seconds", "0")
     assert snapshot.returncode == 2 and "suspend" in snapshot.stderr, snapshot
+
+    (work / "test-kernel").write_bytes(make_kernel())
+    synthetic = ("-noconfig", "-hobbit", "-headless", "-hobbit-kernel", "test-kernel")
+    shot_path = work / "test.ppm"
+    shot_path.write_bytes(b"previous screenshot")
+    shot = launch(*synthetic, "-seconds", "0", "-shot", shot_path.name)
+    assert shot.returncode != 0 and "cannot save screenshot" in shot.stderr, shot
+    assert shot_path.read_bytes() == b"previous screenshot"
+
+    failed_path = work / "directory.ppm"
+    failed_path.mkdir()
+    shot = launch(*synthetic, "-seconds", "1", "-shot", failed_path.name)
+    assert shot.returncode != 0 and "cannot save screenshot" in shot.stderr, shot
+    assert failed_path.is_dir()
+    assert (work / "hobbit_nvram.bin").read_bytes()[0x38] == 0x5A
+    assert not list(work.glob(".blink603-shot.*"))
+
+    shot = launch(*synthetic, "-seconds", "1", "-shot", shot_path.name)
+    assert shot.returncode == 0 and shot_path.read_bytes().startswith(b"P6\n"), shot
 
     image = os.environ.get("BLINK603_HOBBIT_TEST_DISK")
     if image:

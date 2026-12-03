@@ -11,13 +11,18 @@
 #include "core/hobbit/HobbitCpu.h"
 #include "core/hobbit/HobbitDisasm.h"
 #include "core/hobbit/HobbitVolume.h"
+#include "core/pci/ScsiDevice.h"
 #include "core/storage/DiskImage.h"
+#include "core/storage/Qcow2Image.h"
+#include "hobbit.h"
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 using namespace bebox;
 
@@ -529,6 +534,10 @@ public:
 	}
 	virtual std::string Path() const { return "memory"; }
 	virtual const char* Format() const { return "memory"; }
+	virtual bool Flush() { flushCount++; return flushSucceeds; }
+
+	int flushCount = 0;
+	bool flushSucceeds = true;
 
 	u8* Sector(u32 sector) { return fData.data() + (size_t)sector * 512; }
 
@@ -633,6 +642,108 @@ TestVolume()
 }
 
 
+static void
+TestScsiFlush()
+{
+	auto image = std::make_unique<MemoryImage>(512);
+	MemoryImage* backing = image.get();
+	ScsiDisk disk(std::move(image), "test", "test disk");
+	ScsiCommand sync;
+	sync.cdb[0] = 0x35;
+	disk.Execute(sync);
+	CHECK(backing->flushCount == 1 && sync.status == kScsiStatusGood,
+		"SYNCHRONIZE CACHE did not flush");
+	backing->flushSucceeds = false;
+	disk.Execute(sync);
+	CHECK(backing->flushCount == 2 && sync.status == kScsiStatusCheckCondition,
+		"SYNCHRONIZE CACHE did not report a flush failure");
+	ScsiCommand sense;
+	sense.cdb[0] = 0x03;
+	sense.cdb[4] = 18;
+	disk.Execute(sense);
+	CHECK(sense.dataIn.size() == 18 && sense.dataIn[2] == 0x03
+		&& sense.dataIn[12] == 0x0c, "flush failure sense does not report a write error");
+}
+
+
+static void
+TestQcowRestart()
+{
+	char temporary[] = "/tmp/blink603-hobbit-qcow.XXXXXX";
+	char* created = mkdtemp(temporary);
+	CHECK(created, "cannot create temporary directory");
+	if (!created)
+		return;
+	const std::filesystem::path directory(created);
+	const std::string path = directory / "disk.qcow2";
+	const std::string alias = directory / "alias.qcow2";
+	const std::string kernel = directory / "kernel";
+	const std::string hiddenKernel = directory / "kernel.hidden";
+	std::string reason;
+	CHECK(Qcow2Image::Create(path, 1 << 20, reason), "%s", reason.c_str());
+	CHECK(link(path.c_str(), alias.c_str()) == 0, "cannot create image alias");
+	u8 elf[86] = {};
+	memcpy(elf, "\x7f" "ELF\x01\x02\x01", 7);
+	StoreBE16(elf + 18, 0x39d);
+	StoreBE32(elf + 24, kRam);
+	StoreBE32(elf + 28, 52);
+	StoreBE16(elf + 42, 32);
+	StoreBE16(elf + 44, 1);
+	StoreBE32(elf + 52, 1);
+	StoreBE32(elf + 56, 84);
+	StoreBE32(elf + 60, kRam);
+	StoreBE32(elf + 68, 2);
+	StoreBE32(elf + 72, 2);
+	StoreBE16(elf + 84, 0x0c00);  // JMP .
+	FILE* file = fopen(kernel.c_str(), "wb");
+	CHECK(file, "cannot create test kernel");
+	if (!file) {
+		std::filesystem::remove_all(directory);
+		return;
+	}
+	CHECK(fwrite(elf, 1, sizeof(elf), file) == sizeof(elf), "cannot write kernel");
+	CHECK(fclose(file) == 0, "cannot close kernel");
+
+	blink_hobbit_config config = {};
+	config.ram_mb = 4;
+	config.kernel = kernel.c_str();
+	config.scsi[0] = path.c_str();
+	config.scsi[1] = alias.c_str();
+	char error[1024];
+	std::unique_ptr<blink_hobbit, decltype(&blink_hobbit_destroy)> guest(
+		blink_hobbit_create(&config, error, sizeof(error)), blink_hobbit_destroy);
+	CHECK(guest && blink_hobbit_boot(guest.get(), error, sizeof(error)) != 0
+		&& strstr(error, "in use"), "duplicate mount: %s", error);
+	guest.reset();
+
+	config.scsi[1] = nullptr;
+	guest.reset(blink_hobbit_create(&config, error, sizeof(error)));
+	CHECK(guest && blink_hobbit_boot(guest.get(), error, sizeof(error)) == 0,
+		"cannot boot with QCOW2: %s", error);
+	CHECK(!DiskImage::Open(alias, false, reason), "second QCOW2 writer was admitted");
+	blink_hobbit_run(guest.get(), 2500000);
+	const uint32_t* frame = nullptr;
+	CHECK(blink_hobbit_frame(guest.get(), nullptr, nullptr, &frame),
+		"guest did not render before restart");
+	CHECK(rename(kernel.c_str(), hiddenKernel.c_str()) == 0, "cannot hide kernel");
+	CHECK(blink_hobbit_boot(guest.get(), error, sizeof(error)) != 0
+		&& strstr(error, "cannot read the kernel"), "failed reboot: %s", error);
+	const uint32_t* previousFrame = nullptr;
+	CHECK(blink_hobbit_frame(guest.get(), nullptr, nullptr, &previousFrame)
+		&& previousFrame == frame, "failed reboot discarded guest frame");
+	CHECK(!DiskImage::Open(alias, false, reason), "failed reboot released QCOW2 lock");
+	CHECK(rename(hiddenKernel.c_str(), kernel.c_str()) == 0, "cannot restore kernel");
+	CHECK(blink_hobbit_boot(guest.get(), error, sizeof(error)) == 0,
+		"cannot restart with QCOW2: %s", error);
+	CHECK(!blink_hobbit_frame(guest.get(), nullptr, nullptr, nullptr),
+		"successful reboot retained old guest frame");
+	CHECK(!DiskImage::Open(alias, false, reason), "successful reboot released QCOW2 lock");
+	guest.reset();
+	CHECK(DiskImage::Open(alias, false, reason), "destroy did not release QCOW2 lock");
+	std::filesystem::remove_all(directory);
+}
+
+
 int
 main()
 {
@@ -646,6 +757,8 @@ main()
 	TestInterrupts();
 	TestDisassembler();
 	TestVolume();
+	TestScsiFlush();
+	TestQcowRestart();
 	printf("hobbit-tests: %d checks, %d failures\n", sChecks, sFailures);
 	return sFailures == 0 ? 0 : 1;
 }

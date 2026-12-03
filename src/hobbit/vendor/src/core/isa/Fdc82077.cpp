@@ -123,7 +123,7 @@ Fdc82077::SupportsImageSize(u64 size)
 
 
 bool
-Fdc82077::InsertDisk(int drive, std::unique_ptr<DiskImage> image,
+Fdc82077::InsertDisk(int drive, std::shared_ptr<DiskImage> image,
 	bool writeProtected, std::string& error)
 {
 	FloppyGeometry geometry = GeometryForSize(image->Size());

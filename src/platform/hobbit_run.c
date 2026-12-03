@@ -62,8 +62,10 @@ static int write_shot(blink_hobbit *guest, FILE *file)
 {
     unsigned w, h;
     const uint32_t *frame;
-    if (!blink_hobbit_frame(guest, &w, &h, &frame) || !w || !h || w > 2048 || h > 2048)
+    if (!blink_hobbit_frame(guest, &w, &h, &frame) || !w || !h || w > 2048 || h > 2048) {
+        errno = ENODATA;
         return -1;
+    }
     if (fprintf(file, "P6\n%u %u\n255\n", w, h) < 0) return -1;
     uint8_t row[2048 * 3];
     for (unsigned y = 0; y < h; ++y) {
@@ -76,6 +78,45 @@ static int write_shot(blink_hobbit *guest, FILE *file)
         if (fwrite(row, 3, w, file) != w) return -1;
     }
     return 0;
+}
+
+static int save_shot(blink_hobbit *guest, const char *path)
+{
+    const char suffix[] = ".blink603-shot.XXXXXX";
+    const char *slash = strrchr(path, '/');
+    const size_t directory = slash ? (size_t)(slash - path) + 1 : 0;
+    char *temporary = malloc(directory + sizeof suffix);
+    if (!temporary) return -1;
+    memcpy(temporary, path, directory);
+    memcpy(temporary + directory, suffix, sizeof suffix);
+
+    const int fd = mkstemp(temporary);
+    if (fd < 0) {
+        const int saved_errno = errno;
+        free(temporary);
+        errno = saved_errno;
+        return -1;
+    }
+
+    int result = -1;
+    FILE *file = fdopen(fd, "wb");
+    if (file) {
+        result = write_shot(guest, file);
+        const int write_error = errno;
+        if (fclose(file) != 0) result = -1;
+        else if (result != 0) errno = write_error;
+    } else {
+        const int open_error = errno;
+        close(fd);
+        errno = open_error;
+    }
+    if (result == 0) result = rename(temporary, path);
+
+    const int saved_errno = errno;
+    if (result != 0) unlink(temporary);
+    free(temporary);
+    errno = saved_errno;
+    return result;
 }
 
 static void hobbit_host_action(void *user, host_ui_action action)
@@ -228,8 +269,14 @@ int hobbit_run(const hobbit_run_options *opt)
         if (plat_input_poll() < 0 || host.stop) break;
         if (host.restart) {
             host.restart = 0;
-            host.paused = 0;
-            if (blink_hobbit_boot(host.guest, error, sizeof error) != 0) goto done;
+            char restart_error[2048];
+            if (blink_hobbit_boot(host.guest, restart_error, sizeof restart_error) == 0) {
+                host.paused = 0;
+            } else {
+                fprintf(stderr, "hobbit: restart failed: %s\n", restart_error);
+                if (host.windowed)
+                    plat_video_offer("Hobbit restart failed", restart_error, "OK", NULL, NULL);
+            }
         }
         if (!host.paused) {
             const uint64_t batch = hz / 60;
@@ -247,21 +294,11 @@ int hobbit_run(const hobbit_run_options *opt)
             if (elapsed < 16) plat_delay(16 - elapsed);
         }
     }
-    if (opt->shot) {
-        FILE *shot = fopen(opt->shot, "wb");
-        if (!shot) {
-            snprintf(error, sizeof error, "Cannot open screenshot %s (%s).", opt->shot, strerror(errno));
-            goto done;
-        }
-        const int result = write_shot(host.guest, shot);
-        if (fclose(shot) != 0 || result != 0) {
-            unlink(opt->shot);
-            snprintf(error, sizeof error, "Could not save the Hobbit screenshot.");
-            goto done;
-        }
-    }
+    const int shot_failed = opt->shot && save_shot(host.guest, opt->shot) != 0;
+    if (shot_failed)
+        fprintf(stderr, "hobbit: cannot save screenshot %s (%s)\n", opt->shot, strerror(errno));
     if (blink_hobbit_save(host.guest, error, sizeof error) != 0) goto done;
-    status = 0;
+    status = shot_failed ? 1 : 0;
 
 done:
     if (*error) fprintf(stderr, "hobbit: %s\n", error);

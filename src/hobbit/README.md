@@ -6,16 +6,20 @@
 
 Call `blink_hobbit_create` to copy the configuration and `blink_hobbit_boot`
 to open media and start execution. For a restart, call `blink_hobbit_boot`
-again. It saves dirty NVRAM, rereads boot media, and installs a fresh machine
-only if the boot succeeds. A failed restart leaves the previous machine
-running. Call `blink_hobbit_save` before destroying a machine whose NVRAM
-changes should persist.
+again. It saves dirty NVRAM, loads the boot kernel again, and installs a fresh
+machine only if the boot succeeds. During restart, the replacement machine
+reuses the mounted QCOW2 handles for files that still have the same identity.
+A failed restart leaves the previous machine and its disks available. Call
+`blink_hobbit_save` before destroying a machine whose NVRAM changes should
+persist.
 
 The kernel override takes precedence over boot media. With no override, boot
-looks for `/system/kernel` on the floppy and then on SCSI disks in ID order.
-SCSI and floppy paths refer to raw or QCOW2 disk images. Floppy insertion or
-ejection takes effect on drive 1 and is reflected in the next boot. No guest
-ROMs, kernels, or disk images are bundled.
+looks for a loadable `/system/kernel` on the floppy and then on SCSI disks in
+ID order. SCSI and floppy paths refer to raw or QCOW2 disk images. QCOW2 writers
+hold an exclusive advisory lock, and read-only handles hold a shared advisory
+lock. A QCOW2 backing chain may contain at most 32 images, including its top
+image and base. Floppy insertion or ejection takes effect on drive 1 and is
+reflected in the next boot. No guest ROMs, kernels, or disk images are bundled.
 
 Build and run the synthetic suites independently of the host app:
 
@@ -41,9 +45,19 @@ Blink603 carries these local changes under `vendor/src/core/`.
 - `isa/Kbc8042.cpp` and `isa/Kbc8042.h` decode the Blink scan-code stream and report
   whether the controller accepted input.
 - `isa/Fdc82077.cpp` and `isa/Fdc82077.h` validate floppy image geometry and cancel
-  in-flight commands when the media changes.
-- `pci/ScsiDevice.cpp` uses bounded formatting for the SCSI MODE SELECT
-  debug log.
+  in-flight commands when the media changes. They allow QCOW2 handles to pass
+  between machines during a transactional restart.
+- `pci/ScsiDevice.cpp` and `pci/ScsiDevice.h` use bounded formatting for the SCSI
+  MODE SELECT debug log, flush disk storage on SYNCHRONIZE CACHE, and allow
+  QCOW2 handles to pass between machines during restart.
+- `hobbit/HobbitMachine.cpp` and `hobbit/HobbitMachine.h` load and validate
+  each candidate kernel in boot order and retain mounted QCOW2 handles
+  through restart.
+- `storage/DiskImage.h`, `storage/RawImage.cpp`, `storage/Qcow2Image.cpp`,
+  and `storage/Qcow2Image.h` detect images on the mounted descriptor, lock
+  QCOW2 images, bound backing chains and reject cycles by file identity,
+  and preserve snapshot data reference counts when replacing shared L2
+  tables. The raw backend treats a flush of read-only media as successful.
 
 ### Update the upstream snapshot
 
