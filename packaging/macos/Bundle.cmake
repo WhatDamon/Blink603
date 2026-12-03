@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 
 include(BundleUtilities)
+include("${CMAKE_CURRENT_LIST_DIR}/VerifyDeploymentTarget.cmake")
+
+if(NOT BLINK_DEPLOYMENT_TARGET MATCHES "^[0-9]+(\\.[0-9]+)+$")
+    message(FATAL_ERROR "Set CMAKE_OSX_DEPLOYMENT_TARGET to a numeric macOS version.")
+endif()
 
 set(staging "${BLINK_BUNDLE}.stage")
 set(app "${staging}/Blink603.app")
@@ -22,6 +27,8 @@ configure_file("${project_root}/assets/fonts/Atkinson-Hyperlegible-OFL.txt"
 configure_file("${CMAKE_CURRENT_LIST_DIR}/THIRD-PARTY-NOTICES.md"
                "${legal}/THIRD-PARTY-NOTICES.md" COPYONLY)
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/licenses/" DESTINATION "${legal}")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/glib-macos-pipe2.patch"
+               "${legal}/glib-macos-pipe2.patch" COPYONLY)
 
 # Keep the credits readable outside the source tree.
 file(READ "${project_root}/docs/ACKNOWLEDGEMENTS.md" acknowledgements)
@@ -40,9 +47,6 @@ file(WRITE "${legal}/ACKNOWLEDGEMENTS.md" "${acknowledgements}")
 
 set(icon_source "${CMAKE_CURRENT_LIST_DIR}/../../assets/icons")
 set(icon_info "${staging}/IconInfo.plist")
-if(NOT BLINK_DEPLOYMENT_TARGET)
-    set(BLINK_DEPLOYMENT_TARGET 11.0)
-endif()
 execute_process(
     COMMAND /usr/bin/xcrun actool --compile "${resources}" --platform macosx
             --minimum-deployment-target "${BLINK_DEPLOYMENT_TARGET}" --app-icon Blink603
@@ -84,6 +88,7 @@ endforeach()
 
 set(BU_CHMOD_BUNDLE_ITEMS ON)
 fixup_bundle("${app}" "${runtime_libraries}" "")
+verify_macos_deployment_target("${app}" "${BLINK_DEPLOYMENT_TARGET}")
 
 file(GLOB_RECURSE dylibs LIST_DIRECTORIES FALSE "${frameworks}/*.dylib")
 foreach(library IN LISTS dylibs)

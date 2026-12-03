@@ -6,6 +6,7 @@ import ctypes
 import errno
 import os
 from pathlib import Path
+import platform
 import shlex
 import socket
 import struct
@@ -32,6 +33,9 @@ def pkg_config(*args):
 def build(directory, with_slirp):
     output = Path(directory) / ("nat.so" if with_slirp else "nat_stub.so")
     command = shlex.split(os.environ.get("CC", "cc"))
+    if platform.system() == "Darwin":
+        # ctypes loads the fixture into this Python process, including under Rosetta.
+        command += ["-arch", platform.machine()]
     command += ["-shared", "-fPIC", "-std=c11", "-Wall", "-Wextra", "-Werror"]
     if with_slirp:
         command += ["-DBEBOX_HAVE_SLIRP=1", "-I", pkg_config("--variable=includedir")]

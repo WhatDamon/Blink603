@@ -1,4 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
+if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(_macos_target "$ENV{MACOSX_DEPLOYMENT_TARGET}")
+    if(NOT _macos_target)
+        set(_macos_target 12.0)
+    endif()
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${_macos_target}" CACHE STRING
+        "Minimum macOS deployment version" FORCE)
+    unset(_macos_target)
+endif()
 project(blink603 LANGUAGES C CXX)
 set(BLINK603_BUILD_NUMBER 1)
 
@@ -21,6 +30,9 @@ if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
 endif()
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+if(APPLE)
+    add_compile_options(-Werror=unguarded-availability)
+endif()
 
 # ---------------------------------------------------------------------------
 # Host platform

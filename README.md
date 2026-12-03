@@ -21,6 +21,9 @@ user-mode NAT on either platform.
 
 ### macOS
 
+The Apple Silicon and Intel builds target macOS 12 Monterey or later. Use the
+dependency setup in the [build guide](docs/BUILD.md) before configuring.
+
 ```sh
 cmake --preset release
 cmake --build --preset macos-app

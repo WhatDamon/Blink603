@@ -7,26 +7,33 @@ development files.
 
 ## macOS
 
-Install Xcode Command Line Tools if you need a compiler and macOS SDK.
-The SDK supplies zlib.
+The macOS app targets macOS 12 Monterey or later. CI produces separate
+Apple Silicon (`arm64`) and Intel (`x86_64`) archives.
+On the build host, install Xcode Command Line Tools if you need a compiler and
+macOS SDK. The SDK supplies zlib.
 
 ```sh
 xcode-select --install
 ```
 
-With Homebrew, install the remaining build tools and libraries. The app bundle
-build requires libslirp 4.7 or later. Homebrew’s `sdl2-compat` formula provides
-the SDL2 API and pulls in SDL3.
+Install the build tools, then use the same dependency build as CI. It builds
+SDL and the NAT libraries for Monterey in a private prefix. The initial build
+downloads the dependency sources.
 
 ```sh
-brew install cmake ninja pkgconf sdl2-compat libslirp
+brew install cmake ninja pkgconf meson
+bash packaging/macos/build-dependencies.sh build-macos-deps
+unset PKG_CONFIG_PATH
+export PKG_CONFIG_LIBDIR="$PWD/build-macos-deps/prefix/lib/pkgconfig"
 cmake --preset release
 cmake --build --preset macos-app
 open build-release/Blink603.app
 ```
 
-The packaging target collects the runtime libraries and signs the resulting
-app bundle for local use.
+Build with tools and libraries that match the architecture of your terminal.
+Use a separate dependency prefix and build directory for each architecture.
+The packaging target checks that every packaged binary supports the app's
+architecture and minimum macOS version, then signs the bundle for local use.
 
 ## Linux
 
@@ -69,10 +76,11 @@ especially on Apple Silicon when using a terminal under Rosetta.
 
 ### The macOS packager cannot find `libSDL3.dylib`
 
-Install SDL3 with `brew install sdl3` when using `sdl2-compat`.
-Check that `pkg-config --variable=libdir sdl3` points to the directory that
-contains `libSDL3.dylib`, then rerun the release configure and app build
-commands.
+Check that `pkg-config --variable=libdir sdl3` points to the private prefix's
+`lib` directory and that it contains `libSDL3.dylib`. If packaging reports that
+a library requires a newer macOS version, check that pkg-config and CMake
+are both using the private prefix. Reconfigure in a fresh build directory
+after switching prefixes.
 
 ### CMake keeps using an old compiler or dependency path
 

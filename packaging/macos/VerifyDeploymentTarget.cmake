@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.20)
+
+function(verify_macos_deployment_target app target)
+    set(contents "${app}/Contents")
+    execute_process(COMMAND /usr/bin/xcrun lipo -archs "${contents}/MacOS/blink603"
+                    OUTPUT_VARIABLE architectures OUTPUT_STRIP_TRAILING_WHITESPACE
+                    COMMAND_ERROR_IS_FATAL ANY)
+    separate_arguments(architectures UNIX_COMMAND "${architectures}")
+    file(GLOB_RECURSE bundle_files LIST_DIRECTORIES FALSE "${contents}/*")
+    foreach(binary IN LISTS bundle_files)
+        file(READ "${binary}" magic LIMIT 4 HEX)
+        if(NOT magic MATCHES "^(feedface|feedfacf|cefaedfe|cffaedfe|cafebabe|bebafeca|cafebabf|bfbafeca)$")
+            continue()
+        endif()
+
+        file(RELATIVE_PATH member "${app}" "${binary}")
+        execute_process(COMMAND /usr/bin/xcrun lipo -verify_arch ${architectures} "${binary}"
+                        RESULT_VARIABLE arch_result)
+        if(NOT arch_result EQUAL 0)
+            message(FATAL_ERROR "${member} must contain the application architectures: ${architectures}.")
+        endif()
+        execute_process(COMMAND /usr/bin/xcrun vtool -show-build "${binary}"
+                        OUTPUT_VARIABLE build_versions COMMAND_ERROR_IS_FATAL ANY)
+        if(build_versions MATCHES "LC_VERSION_MIN_(IPHONEOS|TVOS|WATCHOS)")
+            message(FATAL_ERROR "${member} contains a non-macOS binary.")
+        endif()
+        string(REGEX MATCHALL "platform +[A-Z0-9_]+" platforms "${build_versions}")
+        list(FILTER platforms EXCLUDE REGEX "^platform +MACOS$")
+        if(platforms)
+            message(FATAL_ERROR "${member} contains a non-macOS binary.")
+        endif()
+        string(REGEX MATCHALL
+               "(minos|LC_VERSION_MIN_MACOSX\n[ \t]+cmdsize +[0-9]+\n[ \t]+version) +[0-9]+(\\.[0-9]+)+"
+               minimums "${build_versions}")
+        if(NOT minimums)
+            message(FATAL_ERROR "${member} has no Mach-O deployment target.")
+        endif()
+        foreach(minimum IN LISTS minimums)
+            string(REGEX MATCH "[0-9]+(\\.[0-9]+)+$" version "${minimum}")
+            if(version VERSION_GREATER target)
+                message(FATAL_ERROR "${member} requires macOS ${version}, above the bundle target ${target}.")
+            endif()
+        endforeach()
+    endforeach()
+endfunction()

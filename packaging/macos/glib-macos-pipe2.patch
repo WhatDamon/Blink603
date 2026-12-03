@@ -1,0 +1,20 @@
+--- a/meson.build
++++ b/meson.build
+@@ -749,5 +749,4 @@
+   'mmap',
+   'newlocale',
+-  'pipe2',
+   'poll',
+   'prlimit',
+@@ -831,4 +830,10 @@
+   functions += ['sysinfo']
+ endif
+-
++
++if host_system != 'darwin' or cc.compiles(
++    '#include <unistd.h>\nint main(void) { int fds[2]; return pipe2(fds, 0); }',
++    args: '-Werror=unguarded-availability', name: 'pipe2 in the deployment target')
++  functions += ['pipe2']
++endif
++
+ foreach f : functions

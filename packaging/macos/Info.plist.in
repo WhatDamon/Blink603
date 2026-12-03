@@ -18,6 +18,8 @@
     <string>APPL</string>
     <key>CFBundleVersion</key>
     <string>@BLINK603_BUILD_NUMBER@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@BLINK_DEPLOYMENT_TARGET@</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

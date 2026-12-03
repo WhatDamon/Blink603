@@ -24,7 +24,13 @@ jobs:
             archive: tar.gz
           - name: macOS arm64
             runner: macos-26
+            arch: arm64
             artifact: macos-arm64
+            archive: zip
+          - name: macOS x86_64
+            runner: macos-26-intel
+            arch: x86_64
+            artifact: macos-x86_64
             archive: zip
 
     steps:
@@ -44,7 +50,15 @@ jobs:
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install cmake ninja pkgconf sdl2-compat libslirp
+        run: |
+          brew install cmake ninja pkgconf meson
+          export MACOSX_DEPLOYMENT_TARGET=12.0
+          bash packaging/macos/build-dependencies.sh "$RUNNER_TEMP/blink603-deps"
+          {
+            echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
+            echo "PKG_CONFIG_PATH="
+            echo "PKG_CONFIG_LIBDIR=$RUNNER_TEMP/blink603-deps/prefix/lib/pkgconfig"
+          } >> "$GITHUB_ENV"
 
       - name: Check test and runtime dependencies
         run: |
@@ -77,14 +91,19 @@ jobs:
 
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
+        env:
+          BLINK_MACOS_ARCH: ${{ matrix.arch }}
+          BLINK_ARTIFACT: ${{ matrix.artifact }}
         run: |
           cmake --build --preset macos-app --parallel 4
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - build-release/Blink603.app/Contents/Info.plist)" = "$MACOSX_DEPLOYMENT_TARGET"
+          test "$(xcrun lipo -archs build-release/Blink603.app/Contents/MacOS/blink603)" = "$BLINK_MACOS_ARCH"
           codesign --verify --deep --strict build-release/Blink603.app
           test -s build-release/Blink603.app/Contents/Resources/Legal/LICENSE
           test -s build-release/Blink603.app/Contents/Resources/Legal/THIRD-PARTY-NOTICES.md
           build-release/Blink603.app/Contents/MacOS/blink603 -noconfig -h
           ditto -c -k --sequesterRsrc --keepParent \
-            build-release/Blink603.app build-release/Blink603-macos-arm64.zip
+            build-release/Blink603.app "build-release/Blink603-$BLINK_ARTIFACT.zip"
 
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
