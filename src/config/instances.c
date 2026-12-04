@@ -249,38 +249,68 @@ int bebox_instance_rename(const char *directory, const char *name)
     return -1;
 }
 
-int bebox_instance_create(const char *root, const char *name, const bebox_machine_setup *setup,
-                          char id[BEBOX_INSTANCE_ID_SIZE], char *error, size_t error_size)
+static int publish_instance(const char *temporary, const char *directory)
 {
+#if defined(__APPLE__)
+    return renamex_np(temporary, directory, RENAME_EXCL);
+#else
+    return renameat2(AT_FDCWD, temporary, AT_FDCWD, directory, RENAME_NOREPLACE);
+#endif
+}
+
+int bebox_instance_create_progress(const char *root, const char *name, const bebox_machine_setup *setup,
+                                   const bebox_setup_progress *progress,
+                                   char id[BEBOX_INSTANCE_ID_SIZE], char *error, size_t error_size)
+{
+    *id = 0;
     if (!bebox_instance_valid_name(name)) {
         snprintf(error, error_size, "Enter an instance name.");
         return -1;
     }
-    char directory[PATH_MAX];
-    if (join(directory, sizeof directory, root, "instance-XXXXXX") != 0 ||
-        !mkdtemp(directory)) {
+    if (progress && progress->report(progress->context, BEBOX_SETUP_PREPARING, 0, 0))
+        return BEBOX_SETUP_CANCELLED;
+    char temporary[PATH_MAX];
+    if (join(temporary, sizeof temporary, root, ".instance-XXXXXX") != 0 || !mkdtemp(temporary)) {
         snprintf(error, error_size, "Could not create the instance directory.");
         return -1;
     }
-    char config[PATH_MAX], disk[PATH_MAX];
-    const int paths_fit = join(config, sizeof config, directory, "bebox.cfg") == 0 &&
-                          join(disk, sizeof disk, directory, "beos.img") == 0;
-    if (paths_fit && bebox_cfg_create_default(config) == 0 &&
-        bebox_setup_apply_managed(config, setup, error, error_size) == 0) {
-        if (bebox_instance_rename(directory, name) == 0) {
-            strcpy(id, strrchr(directory, '/') + 1);
-            return 0;
-        }
-        snprintf(error, error_size, "Could not save the instance name.");
-    } else if (!*error) {
+    const char *name_in_library = strrchr(temporary, '/') + 2;
+    char config[PATH_MAX], disk[PATH_MAX], name_file[PATH_MAX], directory[PATH_MAX];
+    int result = -1;
+    const int paths_fit = join(config, sizeof config, temporary, "bebox.cfg") == 0 &&
+                          join(disk, sizeof disk, temporary, "beos.img") == 0 &&
+                          join(name_file, sizeof name_file, temporary, "name") == 0 &&
+                          join(directory, sizeof directory, root, name_in_library) == 0;
+    if (!paths_fit || bebox_cfg_create_default(config) != 0) {
         snprintf(error, error_size, "Could not save the instance configuration.");
-    }
-    if (paths_fit) {
+    } else {
+        result = bebox_setup_apply_managed(config, setup, progress, error, error_size);
+        if (result == 0) {
+            if (bebox_instance_rename(temporary, name) != 0) {
+                snprintf(error, error_size, "Could not save the instance name.");
+                result = -1;
+            } else if (progress && progress->report(progress->context, BEBOX_SETUP_FINISHING, 0, 0)) {
+                result = BEBOX_SETUP_CANCELLED;
+            } else if (publish_instance(temporary, directory) != 0) {
+                snprintf(error, error_size, "Could not add the instance to the library.");
+                result = -1;
+            } else {
+                strcpy(id, name_in_library);
+                return 0;
+            }
+        }
+        unlink(name_file);
         unlink(config);
         unlink(disk);
     }
-    rmdir(directory);
-    return -1;
+    rmdir(temporary);
+    return result;
+}
+
+int bebox_instance_create(const char *root, const char *name, const bebox_machine_setup *setup,
+                          char id[BEBOX_INSTANCE_ID_SIZE], char *error, size_t error_size)
+{
+    return bebox_instance_create_progress(root, name, setup, NULL, id, error, error_size);
 }
 
 static int compare_instances(const void *left, const void *right)

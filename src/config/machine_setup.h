@@ -2,6 +2,7 @@
 #define BEBOX_MACHINE_SETUP_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
     BEBOX_DISPLAY_CIRRUS, BEBOX_DISPLAY_BBVIDEO, BEBOX_DISPLAY_S3, BEBOX_DISPLAY_COUNT
@@ -24,8 +25,16 @@ int bebox_setup_resolve_firmware(const char *path, char *resolved, size_t capaci
 int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
                       char *error, size_t error_size);
 
+typedef enum { BEBOX_SETUP_PREPARING, BEBOX_SETUP_COPYING, BEBOX_SETUP_FINISHING } bebox_setup_phase;
+enum { BEBOX_SETUP_CANCELLED = 1 };
+typedef struct {
+    /* Return nonzero to cancel before the instance is published. */
+    int (*report)(void *context, bebox_setup_phase phase, uint64_t copied, uint64_t total);
+    void *context;
+} bebox_setup_progress;
+
 int bebox_setup_apply_managed(const char *config, const bebox_machine_setup *setup,
-                              char *error, size_t error_size);
+                              const bebox_setup_progress *progress, char *error, size_t error_size);
 
 int bebox_setup_replace_install_cd(const char *config, const char *image,
                                    char *error, size_t error_size);

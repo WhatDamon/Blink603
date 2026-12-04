@@ -3,6 +3,7 @@
 #include "config/instances.h"
 #include "disk/bfs.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,78 @@ static int create_boot_image(const char *path)
     return written && closed ? 0 : -1;
 }
 
+struct import_observation {
+    uint64_t copied, total;
+    int cancel, observations, published_early;
+};
+
+static int observe_import(void *context, bebox_setup_phase phase, uint64_t copied, uint64_t total)
+{
+    struct import_observation *observation = context;
+    bebox_instance *instances = NULL;
+    size_t count = 0;
+    if (bebox_instances_list("instances", &instances, &count) != 0 || count != 0)
+        observation->published_early = 1;
+    free(instances);
+    if (phase == BEBOX_SETUP_COPYING) {
+        if (observation->observations && (copied < observation->copied || total != observation->total))
+            observation->published_early = 1;
+        observation->copied = copied;
+        observation->total = total;
+        ++observation->observations;
+        if (copied && copied < total && observation->cancel) return 1;
+    }
+    return 0;
+}
+
+static int test_cancellable_import(void)
+{
+    CHECK(mkdir("instances", 0700) == 0);
+    CHECK(create_boot_image("import.img") == 0);
+    FILE *source = fopen("import.img", "r+b");
+    CHECK(source != NULL);
+    CHECK(ftruncate(fileno(source), 320 * 1024) == 0 && fclose(source) == 0);
+    bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
+    strcpy(setup.image, "import.img");
+    char id[BEBOX_INSTANCE_ID_SIZE] = "", error[128] = "";
+    struct import_observation observation = {.cancel = 1};
+    const bebox_setup_progress progress = {observe_import, &observation};
+
+    CHECK(bebox_instance_create_progress("instances", "Cancelled import", &setup, &progress,
+                                         id, error, sizeof error) == BEBOX_SETUP_CANCELLED);
+    CHECK(observation.observations >= 2 && observation.copied > 0 &&
+          observation.copied < observation.total && !observation.published_early);
+    CHECK(!*id);
+    DIR *directory = opendir("instances");
+    CHECK(directory != NULL);
+    int empty = 1;
+    for (const struct dirent *entry = readdir(directory); entry; entry = readdir(directory)) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) empty = 0;
+    }
+    closedir(directory);
+    CHECK(empty);
+
+    observation = (struct import_observation){0};
+    CHECK(bebox_instance_create_progress("instances", "Imported disk", &setup, &progress,
+                                         id, error, sizeof error) == 0);
+    CHECK(observation.copied == 320 * 1024 && observation.total == observation.copied &&
+          !observation.published_early);
+    bebox_instance *instances = NULL;
+    size_t count = 0;
+    CHECK(bebox_instances_list("instances", &instances, &count) == 0);
+    CHECK(count == 1 && !strcmp(instances[0].id, id) && !strcmp(instances[0].name, "Imported disk"));
+    free(instances);
+    char managed_disk[PATH_MAX];
+    CHECK(snprintf(managed_disk, sizeof managed_disk, "instances/%s/beos.img", id) < (int)sizeof managed_disk);
+    struct stat original, copy;
+    CHECK(stat("import.img", &original) == 0 && stat(managed_disk, &copy) == 0);
+    CHECK(original.st_size == copy.st_size && original.st_ino != copy.st_ino);
+    char remaining[BEBOX_INSTANCE_ID_SIZE];
+    CHECK(bebox_instance_delete("instances", id, "Imported disk", remaining) == 0);
+    CHECK(unlink("import.img") == 0 && rmdir("instances") == 0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--write-boot-image")) {
@@ -91,6 +164,7 @@ int main(int argc, char **argv)
     CHECK(argc == 1);
     char directory[] = "/tmp/bebox-setup.XXXXXX";
     CHECK(mkdtemp(directory) && chdir(directory) == 0);
+    CHECK(test_cancellable_import() == 0);
     CHECK(bebox_cfg_create_default("bebox.cfg") == 0);
     CHECK(create_boot_image("installer.iso") == 0);
     CHECK(create_boot_image("existing.img") == 0);

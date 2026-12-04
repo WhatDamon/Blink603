@@ -105,27 +105,40 @@ static int validate_boot_image(const char *image, int hobbit, int s3,
     return 0;
 }
 
-static int copy_installation_disk(const char *source, int target)
+static int copy_installation_disk(const char *source, int target, const bebox_setup_progress *progress)
 {
     const int input = open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (input < 0) return -1;
     struct stat info;
-    int ok = fstat(input, &info) == 0 && S_ISREG(info.st_mode);
+    int result = fstat(input, &info) == 0 && S_ISREG(info.st_mode) ? 0 : -1;
+    uint64_t copied = 0;
     char buffer[65536];
-    while (ok) {
+    while (result == 0) {
+        if (progress && progress->report(progress->context, BEBOX_SETUP_COPYING, copied, (uint64_t)info.st_size)) {
+            result = BEBOX_SETUP_CANCELLED;
+            break;
+        }
         const ssize_t count = read(input, buffer, sizeof buffer);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) { ok = count == 0; break; }
+        if (count <= 0) {
+            if (count < 0 || copied != (uint64_t)info.st_size) result = -1;
+            break;
+        }
+        if ((uint64_t)count > (uint64_t)info.st_size - copied) {
+            result = -1;
+            break;
+        }
         ssize_t offset = 0;
         while (offset < count) {
             const ssize_t written = write(target, buffer + offset, (size_t)(count - offset));
             if (written < 0 && errno == EINTR) continue;
-            if (written <= 0) { ok = 0; break; }
+            if (written <= 0) { result = -1; break; }
             offset += written;
         }
+        copied += (uint64_t)offset;
     }
     close(input);
-    return ok && fsync(target) == 0 ? 0 : -1;
+    return result;
 }
 
 static int firmware_file(const char *directory, const char *name, off_t exact_size)
@@ -181,6 +194,7 @@ unsigned bebox_hardware_step_ram(int hobbit, unsigned ram_mb, int direction)
 }
 
 static int apply_setup(const char *config, const bebox_machine_setup *setup, int managed,
+                       const bebox_setup_progress *progress,
                        char *error, size_t error_size)
 {
     const char *image = setup->image;
@@ -230,11 +244,15 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
         }
         const int fd = open(disk_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0) return failed(error, error_size, "Could not create the instance disk image.");
-        const int result = cd ? ftruncate(fd, (off_t)setup->disk_mb * 1024 * 1024)
-                              : copy_installation_disk(image, fd);
+        int result = cd ? ftruncate(fd, (off_t)setup->disk_mb * 1024 * 1024)
+                        : copy_installation_disk(image, fd, progress);
+        if (result == 0 && progress && progress->report(progress->context, BEBOX_SETUP_FINISHING, 0, 0))
+            result = BEBOX_SETUP_CANCELLED;
+        if (result == 0 && fsync(fd) != 0) result = -1;
         const int closed = close(fd);
         if (result != 0 || closed != 0) {
             unlink(disk_path);
+            if (result == BEBOX_SETUP_CANCELLED) return result;
             return failed(error, error_size, cd ? "Could not size the installation disk."
                                                 : "Could not copy the disk image.");
         }
@@ -261,13 +279,13 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
 int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
                       char *error, size_t error_size)
 {
-    return apply_setup(config, setup, 0, error, error_size);
+    return apply_setup(config, setup, 0, NULL, error, error_size);
 }
 
 int bebox_setup_apply_managed(const char *config, const bebox_machine_setup *setup,
-                              char *error, size_t error_size)
+                              const bebox_setup_progress *progress, char *error, size_t error_size)
 {
-    return apply_setup(config, setup, 1, error, error_size);
+    return apply_setup(config, setup, 1, progress, error, error_size);
 }
 
 int bebox_setup_replace_install_cd(const char *config, const char *image,
