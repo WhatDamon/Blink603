@@ -258,7 +258,7 @@ static void test_boot_sequence(void)
         CHECK_EQ(f->cfg[0x12], 0x00);
         CHECK_EQ(f->cfg[0x13], 0x00);
         CHECK_EQ(f->cfg[0x04], 0x00);
-        CHECK_EQ(f->cfg[0x05], 0x02);
+        CHECK_EQ(f->cfg[0x05], 0x03);
     }
 
     machine_free(&m);
@@ -309,7 +309,9 @@ static void test_indexed_device_configuration(void)
     CHECK_EQ(machine_pci_boot_init(&m), 0);
     const ppc_bus bus = m.cpu.bus;
     CHECK_EQ(m.vga.bar0, 0x10000000u);
-    CHECK_EQ(m.vga.pci_cmd, 2);
+    CHECK_EQ(m.vga.pci_cmd, 3);
+    CHECK_EQ(bus.write(bus.user, 0x80000cf8u, 4, 0x04680080u), 0);
+    CHECK_EQ(read_bus_word(&m, 0x80000cfcu), 0x03000000u);
     m.vga.sr[7] = 1;
     CHECK_EQ(bus.write(bus.user, 0xd0000100u, 4, 0x12345678u), 0);
     CHECK_EQ(read_bus_word(&m, 0xd0000100u), 0x12345678u);

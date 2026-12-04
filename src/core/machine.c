@@ -2703,7 +2703,9 @@ int machine_pci_boot_init(machine *m)
     for (unsigned i = 0; i < sizeof graphics / sizeof graphics[0]; i++) {
         const uint32_t bar = graphics[i].bar | (graphics[i].prefetchable ? 8u : 0);
         boot_pci_bar(bus, graphics[i].slot, 0x10, bar);
-        boot_pci_write(bus, graphics[i].slot, 0x04, 2, 2);
+        /* BeBox firmware enables Cirrus VGA I/O as well as its memory aperture. */
+        const unsigned command = graphics[i].slot == cirrus ? 3 : 2;
+        boot_pci_write(bus, graphics[i].slot, 0x04, command, 2);
     }
     machine_pci_sync_devices(m);
     return 0;
