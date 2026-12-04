@@ -94,7 +94,9 @@ ctest --preset dev
 
 Use `ctest --preset dev -L unit` for native tests or `ctest --preset dev -R '<name>'`
 to select tests by name. To verify the headless build without SDL, libslirp, or
-GIO, use the same three commands with the `headless` preset.
+GIO, use the same three commands with the `headless` preset. Use the
+`sanitized` preset with Clang to run the headless suite with AddressSanitizer
+and UndefinedBehaviorSanitizer.
 
 On Linux, install Xvfb, xauth, and xdotool to run the offline instance manager
 test with `ctest --preset dev -L x11`. It uses a synthetic boot volume.
