@@ -5,6 +5,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* Private instance-manager launch protocol. An empty report means ready. */
+#define BEBOX_MANAGER_NOTIFY_ARG "-manager-notify"
+enum { BEBOX_MANAGER_REPORT_CAPACITY = 192 };
+
 /* Host video */
 
 typedef struct {

@@ -113,7 +113,7 @@ typedef struct {
 typedef struct {
     const bebox_instance *const *items;
     size_t total, count, offset, selected;
-    const char *running, *running_name, *message, *library, *instance_path, *query;
+    const char *running, *running_name, *running_status, *message, *library, *instance_path, *query;
     host_path_edit search_edit;
     int searching, menu, menu_focus, can_add_cd;
     const bebox_hardware_settings *hardware;

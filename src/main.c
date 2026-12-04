@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -491,6 +492,17 @@ static uint64_t g_host_epoch_ms, g_guest_epoch_clocks, g_input_epoch_clocks;
 static uint64_t g_input_prior_clocks;
 static _Atomic int g_muted;
 static volatile sig_atomic_t g_stop_requested;
+static int g_manager_notify_fd = -1;
+
+static void bebox_report_startup(const char *error)
+{
+    if (g_manager_notify_fd < 0) return;
+    char report[BEBOX_MANAGER_REPORT_CAPACITY];
+    snprintf(report, sizeof report, "%s", error ? error : "");
+    (void)send(g_manager_notify_fd, report, strlen(report) + 1, 0);
+    close(g_manager_notify_fd);
+    g_manager_notify_fd = -1;
+}
 static void bebox_stop_signal(int signal_number)
 {
     (void)signal_number;
@@ -1901,16 +1913,26 @@ int main(int argc, char **argv)
                                  (argc >= 3 && !strcmp(argv[1], "-instance"));
     g_managed_instance = managed_instance;
     if (managed_instance) {
+        const int notified = argc >= 5 && !strcmp(argv[3], BEBOX_MANAGER_NOTIFY_ARG);
+        if (notified) {
+            int fd;
+            if (parse_int(BEBOX_MANAGER_NOTIFY_ARG, argv[4], 3, INT_MAX, &fd) != 0 ||
+                fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)
+                return 2;
+            g_manager_notify_fd = fd;
+        }
         char name[BEBOX_INSTANCE_NAME_SIZE];
         struct stat config;
         if (chdir(argv[2]) != 0) {
             fprintf(stderr, "bebox: cannot open instance %s\n", argv[2]);
+            bebox_report_startup("The instance folder could not be opened.");
             return 2;
         }
         /* Keep this exclusive lock for the life of the emulator process. */
         if (bebox_instance_lock(".") < 0) {
             fprintf(stderr, "bebox: %s\n", errno == EWOULDBLOCK
                 ? "the instance is already running or being edited" : "could not lock the instance");
+            bebox_report_startup("Close any other window using this instance, then try again.");
             return 2;
         }
         if (bebox_instance_read_name(".", name) != 0 ||
@@ -1919,9 +1941,10 @@ int main(int argc, char **argv)
             return 2;
         }
         plat_set_instance_title(name);
-        argv[2] = argv[0];
-        argv += 2;
-        argc -= 2;
+        const int consumed = notified ? 4 : 2;
+        argv[consumed] = argv[0];
+        argv += consumed;
+        argc -= consumed;
     }
     const int interactive_config_launch = argc == 1 ||
         (managed_instance && argc == 3 && !strcmp(argv[1], "-log"));
@@ -1959,6 +1982,7 @@ int main(int argc, char **argv)
         } else {
             char msg[512];
             fprintf(stderr, "%s\n", bebox_cfg_error_text(&cfg, msg, sizeof msg));
+            bebox_report_startup(msg);
             if (cfg.err_kind == BEBEX_CFG_ERR_UNKNOWN_OPTION) usage();
             return 2;
         }
@@ -2040,7 +2064,8 @@ int main(int argc, char **argv)
             .floppy = opt.floppy, .kernel = opt.hobbit_kernel,
             .serial = opt.serial, .serial_port = {opt.serial_port[0], opt.serial_port[1]},
             .shot = opt.shot, .seconds = opt.seconds, .headless = opt.headless,
-            .noui = opt.noui, .fast = opt.fast, .interrupted = bebox_interrupted
+            .noui = opt.noui, .fast = opt.fast, .interrupted = bebox_interrupted,
+            .report_startup = bebox_report_startup
         };
         bebox_install_stop_handlers();
         return hobbit_run(&hobbit);
@@ -2396,6 +2421,7 @@ cold_boot:
 
     m.startup_media = NULL;
     if (media_in_use && !resume && !hardware_trial) {
+        bebox_report_startup("A disk image is already in use by another mount.");
         machine_free(&m);
         goto cold_boot_failed;
     }
@@ -2447,6 +2473,8 @@ cold_boot:
                 prepared_machine = 1;
                 goto cold_boot;
             }
+            bebox_report_startup(media_error ? "Check the configured disk or installation image."
+                                            : "No bootable BeOS volume was found.");
             goto cold_boot_failed;
         }
         printf("hle: booting from volume '%s'%s\n", vol.sb.name, booted_from_disk ? "" : " (CD)");
@@ -2675,6 +2703,7 @@ cold_boot:
     if (bebox_open_backends(&opt, &m, restarted) != 0) {
         if (resume_file) fclose(resume_file);
         hardware_error = "Could not open the configured network or serial backend.";
+        bebox_report_startup(hardware_error);
         g_share = NULL;
         machine_free(&m);
         share_free(&shv);
@@ -2837,6 +2866,7 @@ cold_boot:
         }
     }
 
+    bebox_report_startup(NULL);
     int saved_checkpoint = 0;
 run_machine:
     if (opt.seconds != 0) {

@@ -248,9 +248,9 @@ static void manager_path_text(struct panel p, unsigned x, unsigned y, const char
     }
 }
 
-static const char *manager_status(const bebox_instance *item, const char *running)
+static const char *manager_status(const bebox_instance *item, const host_manager_view *view)
 {
-    if (!strcmp(item->id, running)) return "Running";
+    if (!strcmp(item->id, view->running)) return view->running_status;
     return item->suspended ? "Suspended" : "Stopped";
 }
 
@@ -280,7 +280,7 @@ static void manager_draw_list(struct panel p, const host_manager_view *view)
         const uint32_t state = active ? UINT32_C(0xff7ed7a7) :
                                item->suspended ? UINT32_C(0xfff0bd76) : dialog_muted;
         rectangle(p, 47, y + 25, 5, 5, state);
-        text(p, 58, y + 19, manager_status(item, view->running), state);
+        text(p, 58, y + 19, manager_status(item, view), state);
     }
     if (!view->count) {
         text(p, MANAGER_MARGIN, MANAGER_LIST_Y + 10,
@@ -314,7 +314,7 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
     }
 
     const bebox_instance *selected = view->items[view->selected];
-    const char *status = manager_status(selected, view->running);
+    const char *status = manager_status(selected, view);
     struct panel title = p;
     title.width = right - text_width(status) - 12;
     heading(title, left, 58, selected->name, dialog_ink);
@@ -436,7 +436,7 @@ static void manager_draw_status(struct panel p, const host_manager_view *view)
     if (*view->message) manager_short_text(notice, notice_x, text_y, view->message, dialog_accent);
     else if (*view->running_name) {
         char status[BEBOX_INSTANCE_NAME_SIZE + 12];
-        snprintf(status, sizeof status, "Running: %s", view->running_name);
+        snprintf(status, sizeof status, "%s: %s", view->running_status, view->running_name);
         manager_short_text(notice, notice_x, text_y, status, dialog_muted);
     }
 

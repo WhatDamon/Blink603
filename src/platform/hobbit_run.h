@@ -8,6 +8,7 @@ typedef struct {
     double seconds;
     int headless, noui, fast;
     int (*interrupted)(void);
+    void (*report_startup)(const char *error);
 } hobbit_run_options;
 
 int hobbit_run(const hobbit_run_options *opt);

@@ -317,14 +317,30 @@ static SDL_Surface *manager_load_preview(const char *directory)
     return preview;
 }
 
-static int manager_spawn(pid_t *child, const char *executable, char *directory, const char *mode)
+static int manager_spawn(pid_t *child, int *startup_fd, const char *executable,
+                         char *directory, const char *mode)
 {
     const int lock = bebox_instance_lock(directory);
     if (lock < 0) return errno;
     close(lock);
 
-    char *const arguments[] = {(char *)executable, (char *)mode, directory, "-log", "run.log", NULL};
-    return posix_spawnp(child, executable, NULL, NULL, arguments, environ);
+    int report[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, report) != 0) return errno;
+    if (fcntl(report[0], F_SETFD, FD_CLOEXEC) == -1) {
+        const int error = errno;
+        close(report[0]);
+        close(report[1]);
+        return error;
+    }
+    char descriptor[24];
+    snprintf(descriptor, sizeof descriptor, "%d", report[1]);
+    char *const arguments[] = {(char *)executable, (char *)mode, directory,
+        BEBOX_MANAGER_NOTIFY_ARG, descriptor, "-log", "run.log", NULL};
+    const int error = posix_spawnp(child, executable, NULL, NULL, arguments, environ);
+    close(report[1]);
+    if (error) close(report[0]);
+    else *startup_fd = report[0];
+    return error;
 }
 
 static int manager_settings(SDL_Window *owner, const char *directory, char *message, size_t size)
@@ -524,6 +540,8 @@ int plat_run_instance_manager(const char *executable)
     size_t total = 0, count = 0, selected = 0, offset = 0, capacity = 0;
     SDL_Surface *preview = NULL;
     pid_t child = 0;
+    int startup_fd = -1, child_ready = 0, child_resuming = 0;
+    char startup_error[BEBOX_MANAGER_REPORT_CAPACITY] = "";
     struct ui_dialog dialog = {0};
     struct sigaction handler = {0}, old_int, old_term;
     int installed_int = 0, installed_term = 0;
@@ -558,10 +576,25 @@ int plat_run_instance_manager(const char *executable)
         if (child) {
             int status;
             const pid_t ended = waitpid(child, &status, WNOHANG);
+            if (startup_fd >= 0) {
+                const ssize_t received = recv(startup_fd, startup_error, sizeof startup_error - 1,
+                                              MSG_DONTWAIT);
+                if (received > 0) {
+                    startup_error[received] = 0;
+                    child_ready = !*startup_error;
+                    close(startup_fd);
+                    startup_fd = -1;
+                    redraw = 1;
+                }
+            }
             if (ended == child || (ended < 0 && errno == ECHILD)) {
                 const int success = ended == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
                 memcpy(wanted, running, sizeof wanted);
                 child = 0;
+                if (startup_fd >= 0) {
+                    close(startup_fd);
+                    startup_fd = -1;
+                }
                 const char *reason = ended < 0 || !WIFEXITED(status)
                     ? NULL : manager_resume_error(WEXITSTATUS(status));
                 if (reason) {
@@ -577,14 +610,23 @@ int plat_run_instance_manager(const char *executable)
                             if (recovered == 0) {
                                 const char *mode = choice == 1 ? BEBOX_INSTANCE_RESUME_ARG
                                                                : BEBOX_INSTANCE_COLD_START_ARG;
-                                if (manager_spawn(&child, executable, directory, mode) != 0)
+                                child_ready = 0;
+                                child_resuming = choice == 1;
+                                startup_error[0] = 0;
+                                if (manager_spawn(&child, &startup_fd, executable, directory, mode) != 0)
                                     snprintf(message, sizeof message, "Could not launch the instance.");
+                                else
+                                    message[0] = 0;
                             }
                         }
                     }
                     if (!*message && !child) snprintf(message, sizeof message, "%s", reason);
+                } else if (*startup_error) {
+                    snprintf(message, sizeof message, "%s", startup_error);
                 } else if (!success) {
-                    snprintf(message, sizeof message, "The instance ended with an error. See its run.log.");
+                    snprintf(message, sizeof message, "%s", child_ready
+                        ? "The instance ended with an error. See its run.log."
+                        : "The instance could not start. See its run.log.");
                 } else {
                     message[0] = 0;
                 }
@@ -637,6 +679,7 @@ int plat_run_instance_manager(const char *executable)
             const host_manager_view view = {
                 .items = shown, .total = total, .count = count, .offset = offset, .selected = selected,
                 .running = running, .running_name = running_name, .message = message,
+                .running_status = child_ready ? "Running" : child_resuming ? "Resuming" : "Starting",
                 .library = root, .instance_path = instance_path, .query = query,
                 .search_edit = search_edit, .searching = searching,
                 .menu = menu, .menu_focus = menu_focus, .can_add_cd = can_add_cd,
@@ -932,9 +975,12 @@ int plat_run_instance_manager(const char *executable)
             if (recovered == -2) { result = 0; break; }
             if (recovered > 0) continue;
             char directory[PATH_MAX];
+            child_ready = 0;
+            child_resuming = shown[selected]->suspended;
+            startup_error[0] = 0;
             const int error = bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0
-                ? errno : manager_spawn(&child, executable, directory,
-                    shown[selected]->suspended ? BEBOX_INSTANCE_RESUME_ARG : "-instance");
+                ? errno : manager_spawn(&child, &startup_fd, executable, directory,
+                    child_resuming ? BEBOX_INSTANCE_RESUME_ARG : "-instance");
             if (error) {
                 child = 0;
                 snprintf(message, sizeof message, "%s", error == EWOULDBLOCK
@@ -950,6 +996,7 @@ int plat_run_instance_manager(const char *executable)
 
 done:
     manager_stop_child(child);
+    if (startup_fd >= 0) close(startup_fd);
     if (installed_int) sigaction(SIGINT, &old_int, NULL);
     if (installed_term) sigaction(SIGTERM, &old_term, NULL);
     SDL_FreeSurface(preview);

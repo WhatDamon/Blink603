@@ -4,6 +4,8 @@
 import argparse
 import os
 import re
+import socket
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -121,6 +123,26 @@ def run_checks(binary, work):
         owner.terminate()
         owner.wait(timeout=5)
     check(run(*machine, "-seconds", "0", "-hd0", hardlink.name), "ide: drive 0:")
+
+    (work / "name").write_text("Startup test\n")
+
+    def startup_report(*extra, expected_exit=0):
+        receiver, sender = socket.socketpair(type=socket.SOCK_DGRAM)
+        with receiver, sender:
+            receiver.settimeout(5)
+            result = subprocess.run(
+                [binary, "-instance", work, "-manager-notify", str(sender.fileno()),
+                 "-romdump", "idle.rom", "-headless", "-nosound", "-seconds", "0", *extra],
+                cwd=work, pass_fds=(sender.fileno(),), capture_output=True, timeout=10,
+            )
+            require(result.returncode == expected_exit, result.stderr.decode(errors="replace"))
+            return receiver.recv(192)
+
+    require(startup_report() == bytes(1), "successful initialization did not report ready")
+    report = startup_report("-serial1", "device:missing-tty", expected_exit=1)
+    require(b"serial" in report and b"backend" in report, "missing backend failure details")
+    report = startup_report("-wav", "missing/fail.wav", "-seconds", "0.01", expected_exit=1)
+    require(report == bytes(1), "a run that failed after startup was not marked ready")
 
     nvram = work / "bebox_nvram.bin"
     launch = ("-noconfig", "-headless", "-nosound", "-romdump", "idle.rom", "-seconds", "0")

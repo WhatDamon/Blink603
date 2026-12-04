@@ -261,6 +261,11 @@ int hobbit_run(const hobbit_run_options *opt)
         snprintf(error, sizeof error, "Invalid BEBOX_KEYS input sequence.");
         goto done;
     }
+    if (!opt->headless && present_hobbit(&host) != 0) {
+        snprintf(error, sizeof error, "Cannot open the Hobbit display. Use -headless for a windowless run.");
+        goto done;
+    }
+    opt->report_startup(NULL);
     const uint64_t hz = blink_hobbit_ticks_per_second(host.guest);
     const uint64_t budget = opt->seconds < 0 ? UINT64_MAX : (uint64_t)(opt->seconds * hz);
     uint64_t advanced = 0;
@@ -301,7 +306,10 @@ int hobbit_run(const hobbit_run_options *opt)
     status = shot_failed ? 1 : 0;
 
 done:
-    if (*error) fprintf(stderr, "hobbit: %s\n", error);
+    if (*error) {
+        fprintf(stderr, "hobbit: %s\n", error);
+        opt->report_startup(error);
+    }
     plat_input_script_load("");
     plat_input_reset();
     if (host.windowed) plat_video_close();
