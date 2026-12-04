@@ -334,8 +334,7 @@ static void vga_state(stream *s, vga_dev *v)
     I32(v->ar_flip); U8(v->status_mono); U8(v->status_color); RAW(v->palette);
     if (v->dac_component > 2 || v->vram_size != VGA_VRAM_SIZE) s->failed = 1;
     U16(v->status_reads); U32(v->retrace_clocks);
-    if (v->status_reads > 511 || v->retrace_clocks >= BEBUS_CLOCK_HZ_603E / 60u)
-        s->failed = 1;
+    if (v->status_reads > 511) s->failed = 1;
     U8(v->hidden_dac); U8(v->dac_mask_reads);
     if (v->dac_mask_reads > 4) s->failed = 1;
     vga_host_blt *blt = &v->host_blt;
@@ -409,8 +408,6 @@ static void video_state(stream *s, machine *m)
 {
     vga_state(s, &m->vga);
     if (m->s3_enabled) s3_state(s, &m->s3);
-    const unsigned frame = m->clock_hz / 60u;
-    if (m->vga.retrace_clocks >= frame) s->failed = 1;
     if (m->bbvideo.present) bbvideo_state(s, &m->bbvideo);
     if (!m->voodoo_tmu_count || s->failed) return;
     voodoo_state *v = &m->voodoo;

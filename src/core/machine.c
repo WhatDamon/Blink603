@@ -317,7 +317,8 @@ int machine_io_read(machine *m, uint16_t port, uint8_t *out, uint32_t pc)
     if (m->bbvideo.present && bbvideo_io_read(&m->bbvideo, port, out)) return 1;
     if (!(m->dev_disable & MACH_DEV_VGA)) {
         if (m->s3_enabled && s3_io_read(&m->s3, &m->vga, port, out)) return 1;
-        if (vga_io_read(&m->vga, port, out)) return 1;
+        const unsigned video_clocks = m->video_tick_clocks + m->video_slice_clocks;
+        if (vga_io_read_timed(&m->vga, port, out, video_clocks, m->clock_hz)) return 1;
     }
 
     if (!(m->dev_disable & MACH_DEV_IDE) && ide_claims(port)) {
@@ -1703,10 +1704,12 @@ static int mach_run_slice(machine *m, ppc_state *s, uint32_t clocks, int cpu_ind
         }
 
         m->cur_cpu = cpu_index;
+        m->video_slice_clocks = (unsigned)total;
         const unsigned fast_charge = mach_try_ide_slice(m, s, budget);
         const unsigned charge = fast_charge ? fast_charge : 1;
         const int r = fast_charge ? 1 : mach_execute_instruction(m, s, (unsigned)cpu_index);
         m->cur_cpu = 0;
+        m->video_slice_clocks = 0;
 
         if (fast_charge) {
             s->spin_pc = 0;

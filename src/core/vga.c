@@ -1,5 +1,6 @@
 #include "core/vga.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -395,7 +396,92 @@ int vga_io_write(vga_dev *v, uint16_t port, uint8_t val)
     }
 }
 
-int vga_io_read(vga_dev *v, uint16_t port, uint8_t *out)
+typedef struct {
+    unsigned line_characters, frame_lines;
+    unsigned horizontal_start, horizontal_end;
+    unsigned vertical_start, vertical_end;
+    unsigned sync_start, sync_end;
+    unsigned dot_hz, character_dots, scanline_divisor;
+} vga_timing;
+
+static unsigned vga_video_clock(const vga_dev *v)
+{
+    const unsigned clock = (v->misc >> 2) & 3u;
+    unsigned numerator = v->sr[0x0b + clock] & 127u;
+    unsigned divider = v->sr[0x1b + clock];
+    const unsigned denominator_mask = clock == 0 && (divider & 128u) ? 63u : 31u;
+    unsigned denominator = (divider >> 1) & denominator_mask;
+
+    if (v->sr[0x1f] & 0x40) {
+        /* MCLK can bypass the VCLK synthesizer. Its step is 14.31818 MHz / 8. */
+        numerator = v->sr[0x1f] & 63u;
+        denominator = 8;
+        divider = v->sr[0x1e];
+    } else if (!numerator || !denominator) {
+        static const uint8_t reset_n[] = {102, 91, 69, 126};
+        static const uint8_t reset_d[] = {0x3b, 0x2f, 0x30, 0x33};
+        numerator = reset_n[clock];
+        divider = reset_d[clock];
+        denominator = divider >> 1;
+    }
+
+    return (14318180u * numerator) / (denominator << (divider & 1u));
+}
+
+static unsigned vga_timing_frame(const vga_dev *v, unsigned clock_hz, vga_timing *t)
+{
+    const uint8_t *cr = v->cr;
+    if (!(cr[0x17] & 0x80) || !clock_hz) return 0;
+
+    /* CR7 and CR9 carry the overflow bits of the VGA scanline counters. */
+    t->line_characters = cr[0] + 5u;
+    t->frame_lines = (cr[6] | ((cr[7] & 1u) << 8) | ((cr[7] & 0x20u) << 4)) + 2u;
+    t->horizontal_start = cr[2];
+    t->vertical_start = cr[0x15] | ((cr[7] & 8u) << 5) | ((cr[9] & 0x20u) << 4);
+    t->sync_start = cr[0x10] | ((cr[7] & 4u) << 6) | ((cr[7] & 0x80u) << 2);
+    t->sync_end = t->sync_start + ((cr[0x11] - t->sync_start) & 15u);
+
+    const int extended = (cr[0x1b] & 0xa0) != 0;
+    unsigned horizontal_end = (cr[3] & 31u) | ((cr[5] & 0x80u) >> 2);
+    unsigned vertical_end = cr[0x16];
+    if (extended) {
+        horizontal_end |= (cr[0x1a] & 0x30u) << 2;
+        vertical_end |= (cr[0x1a] & 0xc0u) << 2;
+    }
+    t->horizontal_end = t->horizontal_start +
+        ((horizontal_end - t->horizontal_start) & (extended ? 255u : 63u));
+    t->vertical_end = t->vertical_start +
+        ((vertical_end - t->vertical_start) & (extended ? 1023u : 255u));
+
+    t->dot_hz = vga_video_clock(v);
+    t->character_dots = (v->sr[1] & 1u ? 8u : 9u) << ((v->sr[1] >> 3) & 1u);
+    t->scanline_divisor = cr[0x17] & 4u ? 2u : 1u;
+    if (!t->dot_hz || t->horizontal_start >= t->line_characters ||
+        t->vertical_start >= t->frame_lines || t->sync_start >= t->frame_lines)
+        return 0;
+
+    const uint64_t frame_dots = (uint64_t)t->line_characters * t->character_dots *
+                                t->frame_lines * t->scanline_divisor;
+    const uint64_t frame = (frame_dots * clock_hz + t->dot_hz - 1) / t->dot_hz;
+    return frame <= UINT_MAX ? (unsigned)frame : 0;
+}
+
+static uint8_t vga_timing_status(const vga_dev *v, const vga_timing *t,
+                                 unsigned phase, unsigned clock_hz)
+{
+    const uint64_t dots = (uint64_t)phase * t->dot_hz / clock_hz;
+    const uint64_t characters = dots / t->character_dots;
+    const unsigned line = (unsigned)(characters / t->line_characters) / t->scanline_divisor;
+    const unsigned column = (unsigned)(characters % t->line_characters);
+    const int sync = line >= t->sync_start && line < t->sync_end;
+    const int blank = (v->sr[1] & 0x20) ||
+                      (line >= t->vertical_start && line < t->vertical_end) ||
+                      (column >= t->horizontal_start && column < t->horizontal_end);
+    return (uint8_t)((sync ? 8 : 0) | blank);
+}
+
+int vga_io_read_timed(vga_dev *v, uint16_t port, uint8_t *out,
+                      unsigned elapsed, unsigned clock_hz)
 {
     switch (port) {
     case VGA_CRTC_INDEX:
@@ -470,28 +556,47 @@ int vga_io_read(vga_dev *v, uint16_t port, uint8_t *out)
         return 1;
 
     case VGA_STATUS_MONO:
-    case VGA_STATUS_COLOR:
+    case VGA_STATUS_COLOR: {
         if (((v->misc & 1) != 0) != (port == VGA_STATUS_COLOR)) {
             *out = 0xff;
             return 1;
         }
         v->ar_flip = 0;
+        vga_timing timing;
+        const unsigned frame = vga_timing_frame(v, clock_hz, &timing);
+        if (frame) {
+            const unsigned phase = (unsigned)(((uint64_t)v->retrace_clocks + elapsed) % frame);
+            *out = vga_timing_status(v, &timing, phase, clock_hz);
+            return 1;
+        }
+        if (v->cr[0x17] & 0x80) {
+            *out = v->status_color;
+            return 1;
+        }
         v->status_reads = (v->status_reads + 1) & 0x1ff;
         *out = v->status_reads < 32 ? 9 : (v->status_color & 8) | (v->status_reads & 1);
         return 1;
+    }
 
     default:
         return 0;
     }
 }
 
+int vga_io_read(vga_dev *v, uint16_t port, uint8_t *out)
+{
+    return vga_io_read_timed(v, port, out, 0, 0);
+}
+
 void vga_retrace_tick(vga_dev *v, unsigned clocks, unsigned clock_hz)
 {
-    const unsigned frame = clock_hz / 60;
+    vga_timing timing;
+    const unsigned programmed = vga_timing_frame(v, clock_hz, &timing);
+    const unsigned frame = programmed ? programmed : clock_hz / 60u;
     if (!frame) return;
-    v->retrace_clocks += clocks;
-    if (v->retrace_clocks >= frame) v->retrace_clocks %= frame;
-    v->status_color = v->retrace_clocks < frame / 20 ? 8 : 0;
+    v->retrace_clocks = (uint32_t)(((uint64_t)v->retrace_clocks + clocks) % frame);
+    v->status_color = programmed ? vga_timing_status(v, &timing, v->retrace_clocks, clock_hz)
+                                 : v->retrace_clocks < frame / 20 ? 8 : 0;
 }
 
 /* The PCI BAR contains four 4 MiB views of the same linear VRAM. */

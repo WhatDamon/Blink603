@@ -73,7 +73,7 @@ typedef struct {
     int      ar_flip;               /* The attribute controller alternates index/data on writes to 0x3c0. */
 
     uint8_t  status_mono;           /* 0x3ba */
-    uint8_t  status_color;          /* Vertical retrace bit */
+    uint8_t  status_color;          /* Last input status sampled by the video tick. */
     uint16_t status_reads;
     uint32_t retrace_clocks;
 
@@ -107,6 +107,9 @@ void vga_free(vga_dev *v);
 /* Port accesses return 1 when claimed. */
 int  vga_io_write(vga_dev *v, uint16_t port, uint8_t val);
 int  vga_io_read(vga_dev *v, uint16_t port, uint8_t *out);
+/* Read status at the given number of guest clocks past the last video tick. */
+int  vga_io_read_timed(vga_dev *v, uint16_t port, uint8_t *out,
+                       unsigned elapsed, unsigned clock_hz);
 
 int  vga_claims(uint16_t port);
 

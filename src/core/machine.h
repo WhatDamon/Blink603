@@ -76,6 +76,7 @@ typedef struct {
     voodoo_state voodoo;
     unsigned voodoo_slot;
     unsigned video_tick_clocks;
+    unsigned video_slice_clocks; /* CPU-local offset during a sliced step. */
     unsigned clock_hz;
     unsigned voodoo_tmu_count; /* 0 when the PCI function is absent */
     int      pci_table_funcs;  /* Number of 120-byte HLE PCI records */

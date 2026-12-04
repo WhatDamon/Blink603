@@ -641,6 +641,74 @@ static void test_retrace_status(void)
     CHECK_EQ(status, 0);
 }
 
+static void write_sr(vga_dev *v, uint8_t index, uint8_t value)
+{
+    vga_io_write(v, VGA_SEQ_INDEX, index);
+    vga_io_write(v, VGA_SEQ_DATA, value);
+}
+
+static void write_cr(vga_dev *v, uint8_t index, uint8_t value)
+{
+    vga_io_write(v, VGA_CRTC_INDEX2, index);
+    vga_io_write(v, VGA_CRTC_DATA2, value);
+}
+
+static void test_programmed_retrace(void)
+{
+    static const struct {
+        uint8_t horizontal_total, horizontal_blank, horizontal_end;
+        uint8_t total, overflow, blank, blank_end, sync, sync_end, numerator;
+        unsigned clocks_per_line, clocks_per_character;
+        unsigned vertical_blank, vertical_sync, vertical_sync_end, last_line;
+    } modes[] = {
+        /* 800 dots x 525 lines, then 1056 dots x 628 lines. */
+        {95, 80, 36, 11, 0x2c, 224, 12, 234, 12, 60,
+         400, 4, 480, 490, 492, 524},
+        {127, 100, 4, 114, 0xa0, 88, 115, 89, 13, 120,
+         264, 2, 600, 601, 605, 627},
+    };
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
+        vga_dev v = {0};
+        vga_reset(&v);
+        /* SR1 chooses eight dots, and the documented PLL derives either
+         * 2 or 4 dot clocks per reference clock in these synthetic modes. */
+        write_sr(&v, 0x01, 1);
+        write_sr(&v, 0x0b, modes[i].numerator);
+        write_sr(&v, 0x1b, 60);
+        write_cr(&v, 0x00, modes[i].horizontal_total);
+        write_cr(&v, 0x02, modes[i].horizontal_blank);
+        write_cr(&v, 0x03, modes[i].horizontal_end & 31u);
+        write_cr(&v, 0x05, modes[i].horizontal_end & 32u ? 128 : 0);
+        write_cr(&v, 0x06, modes[i].total);
+        write_cr(&v, 0x07, modes[i].overflow);
+        write_cr(&v, 0x09, i ? 0x20 : 0);
+        write_cr(&v, 0x10, modes[i].sync);
+        write_cr(&v, 0x11, modes[i].sync_end);
+        write_cr(&v, 0x15, modes[i].blank);
+        write_cr(&v, 0x16, modes[i].blank_end);
+        write_cr(&v, 0x17, 0x80);
+        const unsigned line = modes[i].clocks_per_line;
+        const unsigned horizontal_start = modes[i].horizontal_blank * modes[i].clocks_per_character;
+        const unsigned samples[][2] = {
+            {0, 0}, {horizontal_start - 1, 0}, {horizontal_start, 1}, {line, 0},
+            {modes[i].vertical_blank * line, 1}, {modes[i].vertical_sync * line, 9},
+            {modes[i].vertical_sync_end * line - 1, 9}, {modes[i].vertical_sync_end * line, 1},
+            {modes[i].last_line * line, 0}, {(modes[i].last_line + 1) * line, 0},
+            {(modes[i].last_line + 1 + modes[i].vertical_sync) * line, 9},
+        };
+        unsigned previous = 0;
+        for (unsigned j = 0; j < sizeof samples / sizeof samples[0]; ++j) {
+            vga_retrace_tick(&v, samples[j][0] - previous, 14318180);
+            previous = samples[j][0];
+            uint8_t status = 0;
+            for (unsigned read = 0; read < 36; ++read) {
+                CHECK_EQ(vga_io_read(&v, VGA_STATUS_COLOR, &status), 1);
+                CHECK_EQ(status & 9, samples[j][1]);
+            }
+        }
+    }
+}
+
 int main(void)
 {
     test_claims();
@@ -663,6 +731,7 @@ int main(void)
     test_blt_linear_copy();
     test_linear_color_expand();
     test_retrace_status();
+    test_programmed_retrace();
 
     if (failures) {
         fprintf(stderr, "test_vga: %d failure(s) out of %d checks\n",
