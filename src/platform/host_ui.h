@@ -95,6 +95,9 @@ typedef struct {
 size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
 void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
                      unsigned selected, host_path_edit edit, const char *error, int managed);
+void host_setup_draw_progress(host_ui_canvas canvas, bebox_setup_phase phase, unsigned percent,
+                              int cancelling);
+int host_setup_progress_cancel_hit(int x, int y);
 
 enum {
     HOST_MANAGER_WIDTH = 870, HOST_MANAGER_HEIGHT = 514,

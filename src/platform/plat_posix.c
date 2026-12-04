@@ -1023,6 +1023,85 @@ static void setup_change(bebox_machine_setup *setup, unsigned row, int direction
     }
 }
 
+typedef struct {
+    const char *root, *name;
+    const bebox_machine_setup *setup;
+    char *id, *error;
+    size_t error_size;
+    SDL_atomic_t cancelled, done, phase, percent;
+    int result;
+} setup_create_job;
+
+static int setup_create_progress(void *context, bebox_setup_phase phase, uint64_t copied, uint64_t total)
+{
+    setup_create_job *job = context;
+    if (phase == BEBOX_SETUP_COPYING && total)
+        SDL_AtomicSet(&job->percent, (int)(100.0 * (double)copied / (double)total));
+    SDL_AtomicSet(&job->phase, phase);
+    return SDL_AtomicGet(&job->cancelled);
+}
+
+static int setup_create_worker(void *context)
+{
+    setup_create_job *job = context;
+    const bebox_setup_progress progress = {setup_create_progress, job};
+    job->result = bebox_instance_create_progress(job->root, job->name, job->setup, &progress,
+                                                 job->id, job->error, job->error_size);
+    SDL_AtomicSet(&job->done, 1);
+    return 0;
+}
+
+/* Return 1 for completion, 0 to return to setup, or -2 to close setup. */
+static int setup_create_instance(struct ui_dialog *dialog, const char *root, const char *name,
+                                 const bebox_machine_setup *setup, char *id, char *error,
+                                 size_t error_size, int (*interrupted)(void))
+{
+    setup_create_job job = {.root = root, .name = name, .setup = setup, .id = id,
+                            .error = error, .error_size = error_size};
+    SDL_Thread *worker = SDL_CreateThread(setup_create_worker, "instance creation", &job);
+    if (!worker) {
+        snprintf(error, error_size, "Could not begin creating the instance.");
+        return 0;
+    }
+    const Uint32 window = SDL_GetWindowID(dialog->window);
+    int close_result = 0, pressed = 0;
+    while (!SDL_AtomicGet(&job.done)) {
+        if (interrupted && interrupted()) { close_result = -2; break; }
+        const int cancelling = SDL_AtomicGet(&job.cancelled);
+        host_ui_canvas canvas = ui_dialog_begin(dialog);
+        if (!canvas.pixels) { close_result = -1; break; }
+        host_setup_draw_progress(canvas, SDL_AtomicGet(&job.phase), (unsigned)SDL_AtomicGet(&job.percent),
+                                 cancelling);
+        if (ui_dialog_present(dialog) != 0) { close_result = -1; break; }
+
+        SDL_Event event;
+        const int next = ui_modal_wait(dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) { close_result = next == UI_DIALOG_ABORTED ? -2 : -3; break; }
+        if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) SDL_free(event.drop.file);
+        if (cancelling) continue;
+        if (event.type == SDL_KEYDOWN && event.key.windowID == window && !event.key.repeat &&
+            (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_RETURN ||
+             event.key.keysym.sym == SDLK_KP_ENTER || event.key.keysym.sym == SDLK_SPACE)) {
+            SDL_AtomicSet(&job.cancelled, 1);
+        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+                   event.button.windowID == window && event.button.button == SDL_BUTTON_LEFT) {
+            const int hit = host_setup_progress_cancel_hit(event.button.x, event.button.y);
+            if (event.type == SDL_MOUSEBUTTONDOWN) pressed = hit;
+            else {
+                if (pressed && hit) SDL_AtomicSet(&job.cancelled, 1);
+                pressed = 0;
+            }
+        } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == window &&
+                   event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = 0;
+    }
+    if (close_result) SDL_AtomicSet(&job.cancelled, 1);
+    SDL_WaitThread(worker, NULL);
+    if (close_result == -3) return job.result == 0 ? 1 : -3;
+    if (close_result) return close_result;
+    return job.result == 0;
+}
+
 static int run_setup(SDL_Window *owner, const char *config_path, char *replacement, size_t replacement_size,
                      const char *instance_root, const char *instance_name, char *instance_id,
                      int (*interrupted)(void))
@@ -1168,8 +1247,10 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             memcpy(replacement, setup.image, length);
         } else if (instance_root) {
             error[0] = 0;
-            if (bebox_instance_create(instance_root, instance_name, &setup, instance_id,
-                                      error, sizeof error) != 0) continue;
+            const int created = setup_create_instance(&dialog, instance_root, instance_name, &setup,
+                                                       instance_id, error, sizeof error, interrupted);
+            if (!created) continue;
+            if (created < 0) { result = created == -3 ? 0 : created; break; }
         } else if (bebox_setup_apply(config_path, &setup, error, sizeof error) != 0) continue;
         result = 1;
         break;

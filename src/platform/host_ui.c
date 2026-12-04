@@ -700,6 +700,32 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
                   1, selected == HOST_SETUP_START, 1);
 }
 
+int host_setup_progress_cancel_hit(int x, int y)
+{
+    return dialog_hit(x, y, SETUP_START_X, SETUP_ACTION_Y, 152, DIALOG_BUTTON_HEIGHT);
+}
+
+void host_setup_draw_progress(host_ui_canvas canvas, bebox_setup_phase phase, unsigned percent,
+                              int cancelling)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_SETUP_HEIGHT, canvas.scale};
+    const unsigned bar_width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    heading(p, SETUP_LEFT, 30, cancelling ? "Cancelling..." : "Creating instance", dialog_ink);
+    char detail[64];
+    if (phase == BEBOX_SETUP_COPYING) {
+        snprintf(detail, sizeof detail, "Copying system disk   %u%%", percent);
+        text(p, SETUP_LEFT, 66, detail, dialog_muted);
+        dialog_box(p, SETUP_LEFT, 92, bar_width, 10, dialog_surface, dialog_border);
+        rectangle(p, SETUP_LEFT + 1, 93, (bar_width - 2) * percent / 100, 8, dialog_accent);
+    } else {
+        text(p, SETUP_LEFT, 66, phase == BEBOX_SETUP_FINISHING
+             ? "Saving the instance..." : "Checking the selected media...", dialog_muted);
+    }
+    dialog_footer(p, SETUP_ACTION_Y);
+    dialog_button(p, SETUP_START_X, SETUP_ACTION_Y, 152, "Cancel", 0, !cancelling, !cancelling);
+}
+
 void host_recovery_draw(host_ui_canvas canvas, const char *image,
                         unsigned selected, host_path_edit edit, const char *error)
 {
