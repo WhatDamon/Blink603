@@ -80,7 +80,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'rom: using dump fallback.rom' in output, output
     assert (work / 'fallback.ram').stat().st_size == 32 * 1024 * 1024
     assert save.read_bytes() == original[:-1]
-    save.unlink()
+    # The instance manager's Resume action must never silently cold boot.
+    (work / 'name').write_text('Resume test\n')
+    output = run(binary, work, '-instance-resume', str(work), ok=False)
+    assert 'state: cannot restore bebox.sav' in output, output
+    assert 'rom: using dump fallback.rom' not in output, output
+    assert save.read_bytes() == original[:-1]
+    save.write_bytes(original)
+    output = run(binary, work, '-instance-resume', str(work))
+    assert 'state: resumed native checkpoint bebox.sav' in output, output
+    assert not save.exists()
     save.mkdir()
     output = run(binary, work, '-local')
     assert 'rom: using dump fallback.rom' in output, output

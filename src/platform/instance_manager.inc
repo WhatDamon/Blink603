@@ -317,13 +317,14 @@ static SDL_Surface *manager_load_preview(const char *directory)
     return preview;
 }
 
-static int manager_spawn(pid_t *child, const char *executable, char *directory)
+static int manager_spawn(pid_t *child, const char *executable, char *directory, int resume)
 {
     const int lock = bebox_instance_lock(directory);
     if (lock < 0) return errno;
     close(lock);
 
-    char *const arguments[] = {(char *)executable, "-instance", directory, "-log", "run.log", NULL};
+    char *const arguments[] = {(char *)executable, resume ? BEBOX_INSTANCE_RESUME_ARG : "-instance",
+                               directory, "-log", "run.log", NULL};
     return posix_spawnp(child, executable, NULL, NULL, arguments, environ);
 }
 
@@ -877,7 +878,7 @@ int plat_run_instance_manager(const char *executable)
             if (recovered > 0) continue;
             char directory[PATH_MAX];
             const int error = bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0
-                ? errno : manager_spawn(&child, executable, directory);
+                ? errno : manager_spawn(&child, executable, directory, shown[selected]->suspended);
             if (error) {
                 child = 0;
                 snprintf(message, sizeof message, "%s", error == EWOULDBLOCK

@@ -8,6 +8,7 @@
 
 enum { BEBOX_INSTANCE_NAME_SIZE = 96, BEBOX_INSTANCE_ID_SIZE = NAME_MAX + 1 };
 #define BEBOX_INSTANCE_CHECKPOINT "bebox.sav"
+#define BEBOX_INSTANCE_RESUME_ARG "-instance-resume"
 
 typedef struct {
     char id[BEBOX_INSTANCE_ID_SIZE];

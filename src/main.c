@@ -1891,7 +1891,8 @@ int main(int argc, char **argv)
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "-manager")))
         return plat_run_instance_manager(argv[0]) == 0 ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "-local")) argc = 1;
-    const int managed_instance = argc >= 3 && !strcmp(argv[1], "-instance");
+    const int instance_resume = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_RESUME_ARG);
+    const int managed_instance = instance_resume || (argc >= 3 && !strcmp(argv[1], "-instance"));
     g_managed_instance = managed_instance;
     if (managed_instance) {
         char name[BEBOX_INSTANCE_NAME_SIZE];
@@ -2009,7 +2010,7 @@ int main(int argc, char **argv)
         return bebox_cmd_bfsget(opt.bfsget[0], opt.bfsget[1], opt.bfsget[2]);
     }
     if (opt.hobbit) {
-        if (opt.resume_path || opt.suspend) {
+        if (instance_resume || opt.resume_path || opt.suspend) {
             fputs("hobbit: -resume and -suspend are unavailable for this machine\n", stderr);
             return 2;
         }
@@ -2108,15 +2109,17 @@ int main(int argc, char **argv)
     }
 
     const int explicit_resume = opt.resume_path != NULL;
-    const char *resume_path = explicit_resume ? opt.resume_path : default_snapshot_path;
+    const int required_resume = instance_resume || explicit_resume;
+    const char *resume_path = instance_resume || !explicit_resume ? default_snapshot_path : opt.resume_path;
     const bebox_options startup_options = opt;
     native_state_info native_info;
     FILE *resume_file = NULL;
-    if (!opt.noresume && (explicit_resume || (!opt.headless && bebox_instance_has_checkpoint(".")))) {
+    if (instance_resume || (!opt.noresume &&
+        (explicit_resume || (!opt.headless && bebox_instance_has_checkpoint("."))))) {
         char error[256] = {0};
-        resume_file = open_resume(resume_path, explicit_resume, &native_info, error, sizeof error);
+        resume_file = open_resume(resume_path, required_resume, &native_info, error, sizeof error);
         if (!resume_file && error[0]) fprintf(stderr, "state: %s\n", error);
-        if (!resume_file && explicit_resume) return 1;
+        if (!resume_file && required_resume) return 1;
     }
     int resume = resume_file != NULL;
     if (resume) {
@@ -2635,7 +2638,7 @@ cold_boot:
             fprintf(stderr, "state: cannot restore %s (invalid state or mismatched media)\n", resume_path);
             machine_free(&m);
             share_free(&shv);
-            if (explicit_resume) return 1;
+            if (required_resume) return 1;
             puts("state: starting with the configured hardware");
             opt = startup_options;
             resume = 0;
@@ -2666,7 +2669,7 @@ cold_boot:
         goto cold_boot_failed;
     }
     if (resume_file) {
-        if (!explicit_resume) consume_default_snapshot(resume_file);
+        if (instance_resume || !explicit_resume) consume_default_snapshot(resume_file);
         fclose(resume_file);
         resume_file = NULL;
         printf("state: resumed native checkpoint %s\n", resume_path);
