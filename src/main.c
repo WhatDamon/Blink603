@@ -1765,16 +1765,20 @@ static void bebox_dump_instruction(void *user, unsigned index)
 }
 
 static FILE *open_resume(const char *path, int explicit_resume, native_state_info *info,
-                         char *error, size_t size)
+                         char *error, size_t size, int *failure)
 {
+    *failure = BEBOX_RESUME_UNAVAILABLE;
     FILE *file = fopen(path, "rb");
     if (!file) {
         if (explicit_resume || errno != ENOENT)
             snprintf(error, size, "cannot open %s: %s", path, strerror(errno));
         return NULL;
     }
-    if (native_state_probe(file, info) == 0) return file;
-    snprintf(error, size, "%s: unsupported native checkpoint or machine configuration", path);
+    const int probed = native_state_probe_result(file, info);
+    if (probed == 0) return file;
+    *failure = probed == NATIVE_LOAD_UNSUPPORTED ? BEBOX_RESUME_UNSUPPORTED : BEBOX_RESUME_CORRUPT;
+    snprintf(error, size, "%s: %s", path, probed == NATIVE_LOAD_UNSUPPORTED
+             ? "unsupported native checkpoint" : "invalid native checkpoint");
     fclose(file);
     return NULL;
 }
@@ -1892,7 +1896,9 @@ int main(int argc, char **argv)
         return plat_run_instance_manager(argv[0]) == 0 ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "-local")) argc = 1;
     const int instance_resume = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_RESUME_ARG);
-    const int managed_instance = instance_resume || (argc >= 3 && !strcmp(argv[1], "-instance"));
+    const int instance_cold_start = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_COLD_START_ARG);
+    const int managed_instance = instance_resume || instance_cold_start ||
+                                 (argc >= 3 && !strcmp(argv[1], "-instance"));
     g_managed_instance = managed_instance;
     if (managed_instance) {
         char name[BEBOX_INSTANCE_NAME_SIZE];
@@ -2114,12 +2120,13 @@ int main(int argc, char **argv)
     const bebox_options startup_options = opt;
     native_state_info native_info;
     FILE *resume_file = NULL;
-    if (instance_resume || (!opt.noresume &&
+    if (instance_resume || (!instance_cold_start && !opt.noresume &&
         (explicit_resume || (!opt.headless && bebox_instance_has_checkpoint("."))))) {
         char error[256] = {0};
-        resume_file = open_resume(resume_path, required_resume, &native_info, error, sizeof error);
+        int failure;
+        resume_file = open_resume(resume_path, required_resume, &native_info, error, sizeof error, &failure);
         if (!resume_file && error[0]) fprintf(stderr, "state: %s\n", error);
-        if (!resume_file && required_resume) return 1;
+        if (!resume_file && required_resume) return instance_resume ? failure : 1;
     }
     int resume = resume_file != NULL;
     if (resume) {
@@ -2130,7 +2137,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "state: missing or invalid Guest Tools ISO %s. Locate the original ISO from the instance manager.\n",
                         cd->path);
                 fclose(resume_file);
-                return 1;
+                return instance_resume ? BEBOX_RESUME_MEDIA_UNAVAILABLE : 1;
             }
         }
     }
@@ -2631,14 +2638,19 @@ cold_boot:
     }
 
     if (resume) {
-        const int restored = !media_error && native_state_load(resume_file, &m, &native_info) == 0;
-        if (!restored) {
+        const int restored = media_error ? NATIVE_LOAD_MEDIA_MISMATCH
+                                         : native_state_load_result(resume_file, &m, &native_info);
+        if (restored != 0) {
             fclose(resume_file);
             resume_file = NULL;
-            fprintf(stderr, "state: cannot restore %s (invalid state or mismatched media)\n", resume_path);
+            const int failure = media_error ? BEBOX_RESUME_MEDIA_UNAVAILABLE :
+                restored == NATIVE_LOAD_MEDIA_MISMATCH ? BEBOX_RESUME_MEDIA_MISMATCH : BEBOX_RESUME_CORRUPT;
+            const char *reason = media_error ? "unavailable media" :
+                restored == NATIVE_LOAD_MEDIA_MISMATCH ? "mismatched media" : "invalid state";
+            fprintf(stderr, "state: cannot restore %s (%s)\n", resume_path, reason);
             machine_free(&m);
             share_free(&shv);
-            if (required_resume) return 1;
+            if (required_resume) return instance_resume ? failure : 1;
             puts("state: starting with the configured hardware");
             opt = startup_options;
             resume = 0;
@@ -2666,6 +2678,7 @@ cold_boot:
         g_share = NULL;
         machine_free(&m);
         share_free(&shv);
+        if (instance_resume && resume) return BEBOX_RESUME_BACKEND_FAILED;
         goto cold_boot_failed;
     }
     if (resume_file) {

@@ -17,7 +17,7 @@
 
 typedef struct {
     FILE *file;
-    int reading, failed;
+    int reading, failed, unsupported, media_mismatch;
 } stream;
 
 static void bytes(stream *s, void *p, size_t size)
@@ -77,13 +77,17 @@ static void sparse(stream *s, void *buffer, size_t size)
 
 static void config(stream *s, native_state_info *info)
 {
-    block_tag(s, NATIVE_STATE_MAGIC);
+    char magic[] = NATIVE_STATE_MAGIC;
+    bytes(s, magic, 8);
     uint32_t version = NATIVE_VERSION;
     U32(version);
+    if (!s->failed && (memcmp(magic, NATIVE_STATE_MAGIC, 8) || version != NATIVE_VERSION)) {
+        s->unsupported = s->failed = 1;
+        return;
+    }
     U32(info->ram_mb); U32(info->clock_hz); U32(info->tmu_count);
     I32(info->bbvideo); I32(info->net);
-    if (version != NATIVE_VERSION ||
-        info->ram_mb != bebus_round_ram(info->ram_mb) ||
+    if (info->ram_mb != bebus_round_ram(info->ram_mb) ||
         (info->clock_hz != BEBUS_CLOCK_HZ_603 && info->clock_hz != BEBUS_CLOCK_HZ_603E) ||
         info->tmu_count > 2 || (unsigned)info->bbvideo > 1 || (unsigned)info->net > 1)
         s->failed = 1;
@@ -117,12 +121,18 @@ static void config(stream *s, native_state_info *info)
     if ((unsigned)info->s3 > 1) s->failed = 1;
 }
 
-int native_state_probe(FILE *file, native_state_info *info)
+int native_state_probe_result(FILE *file, native_state_info *info)
 {
     stream io = {.file = file, .reading = 1};
     *info = (native_state_info){0};
     config(&io, info);
-    return io.failed ? -1 : 0;
+    if (io.unsupported) return NATIVE_LOAD_UNSUPPORTED;
+    return io.failed ? NATIVE_LOAD_INVALID : 0;
+}
+
+int native_state_probe(FILE *file, native_state_info *info)
+{
+    return native_state_probe_result(file, info) == 0 ? 0 : -1;
 }
 
 int native_state_attach_scsi(machine *m, int id, const char *configured,
@@ -135,7 +145,8 @@ int native_state_attach_scsi(machine *m, int id, const char *configured,
         return -1;
     if (cd->mode == NATIVE_CD_EJECTED) return machine_attach_empty_cd(m, id, cd->block_size);
     if (cd->mode == NATIVE_CD_REPLACED) {
-        if (machine_attach_scsi(m, id, cd->path) != 0) return -1;
+        const int attached = machine_attach_scsi(m, id, cd->path);
+        if (attached != 0) return attached;
         snprintf(m->scsi.tgt[id].replacement_cd, sizeof m->scsi.tgt[id].replacement_cd,
                  "%s", cd->path);
         return 0;
@@ -462,18 +473,24 @@ static uint32_t mtime_nsec(const struct stat *info)
 #endif
 }
 
+static void media_mismatch(stream *s)
+{
+    if (!s->failed) s->media_mismatch = 1;
+    s->failed = 1;
+}
+
 static void optical_layout_state(stream *s, const bebox_disk *disk)
 {
     const unsigned files = bebox_disk_cd_file_count(disk);
     const unsigned tracks = bebox_disk_cd_track_count(disk);
     uint8_t saved_files = (uint8_t)files, saved_tracks = (uint8_t)tracks;
     U8(saved_files); U8(saved_tracks);
-    if (saved_files != files || saved_tracks != tracks) { s->failed = 1; return; }
+    if (saved_files != files || saved_tracks != tracks) { media_mismatch(s); return; }
     const uint32_t disc_end = bebox_disk_cd_leadout(disk);
     if (tracks) {
         uint32_t leadout = disc_end;
         U32(leadout);
-        if (leadout != disc_end) { s->failed = 1; return; }
+        if (leadout != disc_end) { media_mismatch(s); return; }
     }
     for (unsigned i = 0; i < files; ++i) {
         void *handle = NULL;
@@ -485,7 +502,7 @@ static void optical_layout_state(stream *s, const bebox_disk *disk)
         U64(size); U64(mtime); U32(nsec);
         if (size != (uint64_t)info.st_size || mtime != (uint64_t)info.st_mtime ||
             nsec != mtime_nsec(&info)) {
-            s->failed = 1;
+            media_mismatch(s);
             return;
         }
     }
@@ -500,10 +517,10 @@ static void optical_layout_state(stream *s, const bebox_disk *disk)
         for (unsigned j = 0; j < sizeof fields / sizeof fields[0]; ++j) {
             uint32_t value = fields[j];
             U32(value);
-            if (value != fields[j]) { s->failed = 1; return; }
+            if (value != fields[j]) { media_mismatch(s); return; }
         }
         U64(offset); I32(data_offset);
-        if (offset != file_offset || data_offset != track->data_offset) { s->failed = 1; return; }
+        if (offset != file_offset || data_offset != track->data_offset) { media_mismatch(s); return; }
     }
 }
 
@@ -519,14 +536,16 @@ static void media_state(stream *s, bebox_disk *disk, int scsi)
     }
     uint8_t saved = present;
     U8(saved);
-    if (saved != present) { s->failed = 1; return; }
+    if (saved > MEDIA_MEMORY) { s->failed = 1; return; }
+    if (saved != present) { media_mismatch(s); return; }
     if (present == MEDIA_ABSENT || s->failed) return;
     if (present == MEDIA_MEMORY) {
         uint64_t key = disk->memory_checkpoint_key, size = disk->size_bytes;
         uint8_t dirty = disk->memory_changed != 0;
         U64(key); U64(size); U8(dirty);
-        if (key != disk->memory_checkpoint_key || size != disk->size_bytes || dirty > 1) {
-            s->failed = 1;
+        if (dirty > 1) { s->failed = 1; return; }
+        if (key != disk->memory_checkpoint_key || size != disk->size_bytes) {
+            media_mismatch(s);
             return;
         }
         if (dirty) sparse(s, disk->memory_write, (size_t)size);
@@ -556,7 +575,7 @@ static void media_state(stream *s, bebox_disk *disk, int scsi)
         blocks != restored.blocks || offset != (uint32_t)restored.data_offset || track != restored.track_start ||
         view != restored.logical_offset || block_size != restored.block_size ||
         kind != (uint32_t)restored.kind || read_only != (uint32_t)restored.read_only) {
-        s->failed = 1;
+        media_mismatch(s);
         return;
     }
     uint32_t length = (uint32_t)strlen(disk->path);
@@ -572,7 +591,7 @@ static void media_state(stream *s, bebox_disk *disk, int scsi)
     if (s->failed) return;
     name[length] = 0;
     if (memchr(name, 0, length)) { s->failed = 1; return; }
-    if (strcmp(name, disk->path)) s->failed = 1;
+    if (strcmp(name, disk->path)) media_mismatch(s);
     if (!s->failed) optical_layout_state(s, &restored);
     if (!s->failed) *disk = restored;
 }
@@ -713,13 +732,19 @@ static void machine_state(stream *s, machine *m)
     block_tag(s, "EndState");
 }
 
-int native_state_load(FILE *file, machine *m, const native_state_info *info)
+int native_state_load_result(FILE *file, machine *m, const native_state_info *info)
 {
     if (info->s3 != m->s3_enabled) return -1;
     stream io = {.file = file, .reading = 1};
     machine_state(&io, m);
     if (!io.failed && (fgetc(file) != EOF || ferror(file))) io.failed = 1;
-    return io.failed ? -1 : 0;
+    if (io.media_mismatch) return NATIVE_LOAD_MEDIA_MISMATCH;
+    return io.failed ? NATIVE_LOAD_INVALID : 0;
+}
+
+int native_state_load(FILE *file, machine *m, const native_state_info *info)
+{
+    return native_state_load_result(file, m, info) == 0 ? 0 : -1;
 }
 
 int native_state_save(const char *path, machine *m)

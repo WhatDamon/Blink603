@@ -455,6 +455,25 @@ def exercise(binary, image, work, env, *, offline):
         log = (first / "run.log").read_text(errors="replace")
         assert "resumed native checkpoint bebox.sav" in log
         assert "ram 48 MB" in log
+
+        checkpoint = first / "bebox.sav"
+        intact = checkpoint.read_bytes()
+        checkpoint.write_bytes(intact[:-1])
+        key(win, "Return")
+        recovery = window("Could not resume instance")
+        assert not xdo("search", "--onlyvisible", "--name",
+                       "^BeOS A renamed - Blink603$", check=False)
+        assert checkpoint.read_bytes() == intact[:-1]
+        key(recovery, "Right", "Return")
+        confirmation = window("Start from power off\?")
+        key(confirmation, "Escape")
+        assert checkpoint.read_bytes() == intact[:-1]
+
+        checkpoint.write_bytes(intact)
+        key(win, "Return")
+        guest = window("BeOS A renamed - Blink603")
+        wait_for(lambda: not checkpoint.exists(), "retry did not consume its checkpoint")
+        suspend(guest)
         assert (first / "bebox_nvram.bin").is_file()
         assert not (second / "bebox_nvram.bin").exists()
         key(win, "Escape")

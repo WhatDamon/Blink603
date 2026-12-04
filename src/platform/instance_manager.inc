@@ -317,14 +317,13 @@ static SDL_Surface *manager_load_preview(const char *directory)
     return preview;
 }
 
-static int manager_spawn(pid_t *child, const char *executable, char *directory, int resume)
+static int manager_spawn(pid_t *child, const char *executable, char *directory, const char *mode)
 {
     const int lock = bebox_instance_lock(directory);
     if (lock < 0) return errno;
     close(lock);
 
-    char *const arguments[] = {(char *)executable, resume ? BEBOX_INSTANCE_RESUME_ARG : "-instance",
-                               directory, "-log", "run.log", NULL};
+    char *const arguments[] = {(char *)executable, (char *)mode, directory, "-log", "run.log", NULL};
     return posix_spawnp(child, executable, NULL, NULL, arguments, environ);
 }
 
@@ -453,6 +452,41 @@ static int manager_recover_guest_tools(SDL_Window *owner, const char *directory,
     return 0;
 }
 
+static const char *manager_resume_error(int status)
+{
+    switch (status) {
+    case BEBOX_RESUME_UNAVAILABLE: return "The checkpoint is missing or could not be opened.";
+    case BEBOX_RESUME_UNSUPPORTED: return "This version of Blink603 cannot read the checkpoint format.";
+    case BEBOX_RESUME_CORRUPT: return "The checkpoint is damaged or incomplete.";
+    case BEBOX_RESUME_MEDIA_UNAVAILABLE: return "Reconnect the disks and discs used at suspend, then retry.";
+    case BEBOX_RESUME_MEDIA_MISMATCH: return "The current media differ from the media used at suspend.";
+    case BEBOX_RESUME_BACKEND_FAILED: return "A configured serial or network backend could not open.";
+    default: return NULL;
+    }
+}
+
+static int manager_resume_recovery(SDL_Window *window, const char *reason, int can_cold_start)
+{
+    const SDL_MessageBoxButtonData actions[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+        {0, 2, "Cold Start..."},
+        {0, 1, "Retry"},
+    };
+    const SDL_MessageBoxButtonData retry[] = {actions[0], actions[2]};
+    const int choice = paint_offer(window, "Could not resume instance", reason,
+        can_cold_start ? actions : retry, can_cold_start ? 3 : 2, manager_interrupted);
+    if (choice != 2) return choice;
+
+    const SDL_MessageBoxButtonData confirm[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"},
+        {0, 1, "Cold Start"},
+    };
+    const int proceed = paint_offer(window, "Start from power off?",
+        "A cold start can change the instance disks and make this checkpoint unusable.",
+        confirm, sizeof confirm / sizeof confirm[0], manager_interrupted);
+    return proceed == 1 ? 2 : proceed;
+}
+
 static void manager_stop_child(pid_t child)
 {
     if (!child) return;
@@ -527,13 +561,34 @@ int plat_run_instance_manager(const char *executable)
             if (ended == child || (ended < 0 && errno == ECHILD)) {
                 const int success = ended == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
                 memcpy(wanted, running, sizeof wanted);
-                running[0] = 0;
-                running_name[0] = 0;
                 child = 0;
-                if (!success)
+                const char *reason = ended < 0 || !WIFEXITED(status)
+                    ? NULL : manager_resume_error(WEXITSTATUS(status));
+                if (reason) {
+                    char directory[PATH_MAX];
+                    if (bebox_instance_path(directory, sizeof directory, root, running) == 0) {
+                        const int choice = manager_resume_recovery(window, reason,
+                            bebox_instance_has_checkpoint(directory));
+                        if (choice == -2) { result = 0; break; }
+                        if (choice > 0) {
+                            const int recovered = choice == 1
+                                ? manager_recover_guest_tools(window, directory, message, sizeof message) : 0;
+                            if (recovered == -2) { result = 0; break; }
+                            if (recovered == 0) {
+                                const char *mode = choice == 1 ? BEBOX_INSTANCE_RESUME_ARG
+                                                               : BEBOX_INSTANCE_COLD_START_ARG;
+                                if (manager_spawn(&child, executable, directory, mode) != 0)
+                                    snprintf(message, sizeof message, "Could not launch the instance.");
+                            }
+                        }
+                    }
+                    if (!*message && !child) snprintf(message, sizeof message, "%s", reason);
+                } else if (!success) {
                     snprintf(message, sizeof message, "The instance ended with an error. See its run.log.");
-                else
+                } else {
                     message[0] = 0;
+                }
+                if (!child) running[0] = running_name[0] = 0;
                 if (bebox_instances_list(root, &items, &total) != 0)
                     snprintf(message, sizeof message, "Could not refresh the instance library.");
                 refilter = redraw = details_stale = 1;
@@ -878,7 +933,8 @@ int plat_run_instance_manager(const char *executable)
             if (recovered > 0) continue;
             char directory[PATH_MAX];
             const int error = bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0
-                ? errno : manager_spawn(&child, executable, directory, shown[selected]->suspended);
+                ? errno : manager_spawn(&child, executable, directory,
+                    shown[selected]->suspended ? BEBOX_INSTANCE_RESUME_ARG : "-instance");
             if (error) {
                 child = 0;
                 snprintf(message, sizeof message, "%s", error == EWOULDBLOCK

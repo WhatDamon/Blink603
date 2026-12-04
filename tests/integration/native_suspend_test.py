@@ -9,10 +9,12 @@ import sys
 import tempfile
 
 
-def run(binary, work, *args, ok=True):
+def run(binary, work, *args, ok=True, status=None):
     result = subprocess.run([binary, *args], cwd=work, text=True, capture_output=True,
                             env=dict(os.environ, SDL_VIDEODRIVER='dummy'), timeout=30)
     assert (result.returncode == 0) == ok, result.stdout + result.stderr
+    if status is not None:
+        assert result.returncode == status, (result.returncode, result.stdout + result.stderr)
     return result.stdout + result.stderr
 
 
@@ -51,10 +53,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'instruction stepping' in output, output
     assert save.read_bytes() == original
     config = work / 'bebox.cfg'
+    (work / 'name').write_text('Resume test\n')
     config.write_text('seconds = 0\nnosound = yes\nserial1 = device:missing-tty\n')
     output = run(binary, work, '-local', ok=False)
     assert 'cannot open serial port 1 backend' in output, output
     assert save.read_bytes() == original, 'failed host initialization removed the checkpoint'
+    run(binary, work, '-instance-resume', str(work), ok=False, status=45)
+    assert save.read_bytes() == original
     for flag in ('-resume-win32', '-import-beboxsav', '-nojit', '-nonojit'):
         output = run(binary, work, '-noconfig', '-headless', flag, save.name, ok=False)
         assert flag not in run(binary, work, '-noconfig', '-h'), output
@@ -81,11 +86,15 @@ with tempfile.TemporaryDirectory() as directory:
     assert (work / 'fallback.ram').stat().st_size == 32 * 1024 * 1024
     assert save.read_bytes() == original[:-1]
     # The instance manager's Resume action must never silently cold boot.
-    (work / 'name').write_text('Resume test\n')
-    output = run(binary, work, '-instance-resume', str(work), ok=False)
+    output = run(binary, work, '-instance-resume', str(work), ok=False, status=42)
     assert 'state: cannot restore bebox.sav' in output, output
     assert 'rom: using dump fallback.rom' not in output, output
     assert save.read_bytes() == original[:-1]
+    output = run(binary, work, '-instance-cold-start', str(work))
+    assert 'rom: using dump fallback.rom' in output, output
+    assert save.read_bytes() == original[:-1]
+    save.write_bytes((work / 'older.sav').read_bytes())
+    run(binary, work, '-instance-resume', str(work), ok=False, status=41)
     save.write_bytes(original)
     output = run(binary, work, '-instance-resume', str(work))
     assert 'state: resumed native checkpoint bebox.sav' in output, output
@@ -106,6 +115,11 @@ with tempfile.TemporaryDirectory() as directory:
     disk.write_bytes(b'changed' + bytes(1017))
     os.utime(disk, ns=(stamp, stamp + 1_000_000))
     assert 'cannot restore' in run(binary, work, *switches, '-resume', save.name, ok=False)
+    disk_checkpoint = save.read_bytes()
+    run(binary, work, '-instance-resume', str(work), *switches, ok=False, status=44)
+    disk.unlink()
+    run(binary, work, '-instance-resume', str(work), *switches, ok=False, status=43)
+    assert save.read_bytes() == disk_checkpoint
 
     empty_cd = ('-noconfig', '-headless', '-nosound', '-seconds', '0', '-scsi3', 'empty-cd')
     run(binary, work, *empty_cd, '-romdump', 'fallback.rom', '-suspend')

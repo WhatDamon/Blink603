@@ -18,14 +18,22 @@ typedef struct {
     char floppy[1024];
 } native_state_info;
 
+enum {
+    NATIVE_LOAD_INVALID = -1,
+    NATIVE_LOAD_UNSUPPORTED = -2,
+    NATIVE_LOAD_MEDIA_MISMATCH = -3
+};
+
 /* Read the machine configuration, leaving the file at the device payload. */
 int native_state_probe(FILE *file, native_state_info *info);
+int native_state_probe_result(FILE *file, native_state_info *info);
 /* Use the live optical state from the checkpoint, or the configured medium. */
 int native_state_attach_scsi(machine *m, int id, const char *configured,
                              const native_state_info *info);
 /* Load into a newly initialized machine with its configured media attached.
  * The caller discards the machine on failure. */
 int native_state_load(FILE *file, machine *m, const native_state_info *info);
+int native_state_load_result(FILE *file, machine *m, const native_state_info *info);
 enum {
     NATIVE_SAVE_FAILED = -1,
     NATIVE_SAVE_OK = 0,
