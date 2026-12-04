@@ -40,6 +40,8 @@ int plat_video_write_bmp(FILE *file, uint32_t *pixels, int width, int height);
 /* Return 1 to accept, 2 to disable, 0 to dismiss, or -1 on failure. */
 int plat_video_offer(const char *title, const char *message,
                        const char *accept, const char *dismiss, const char *disable);
+int plat_video_offer_until(const char *title, const char *message, const char *accept,
+                           const char *dismiss, int (*interrupted)(void));
 int plat_video_about(int (*interrupted)(void));
 
 /* Interactive first-run setup. Returns 1 on save, 0 on cancel, -1 if unavailable. */

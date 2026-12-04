@@ -2961,13 +2961,14 @@ run_machine:
                     ? "The checkpoint was replaced, but its directory could not be synced."
                     : "The checkpoint could not be saved. The guest is paused.";
                 fprintf(stderr, "state: cannot suspend to %s: %s\n", default_snapshot_path, message);
-                result = plat_video_offer("Could not suspend Blink603", message,
-                                          "Retry", "Continue", NULL);
+                result = plat_video_offer_until("Could not suspend Blink603", message,
+                                                "Retry", "Continue", bebox_interrupted);
             } while (result == 1 && !g_stop_requested);
             if (!saved_checkpoint && !g_stop_requested) {
                 g_paused = result < 0;
                 m.stop = 0;
                 plat_audio_pause(g_paused);
+                if (g_paused) bebox_poll_input(&m);
                 goto run_machine;
             }
         }

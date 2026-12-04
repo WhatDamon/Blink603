@@ -873,8 +873,8 @@ int plat_video_write_bmp(FILE *file, uint32_t *pixels, int width, int height)
 #endif
 }
 
-int plat_video_offer(const char *title, const char *message,
-                       const char *accept, const char *dismiss, const char *disable)
+static int video_offer(const char *title, const char *message, const char *accept,
+                       const char *dismiss, const char *disable, int (*interrupted)(void))
 {
 #if defined(BEBOX_HAVE_SDL2)
     const char *driver = SDL_GetCurrentVideoDriver();
@@ -888,11 +888,23 @@ int plat_video_offer(const char *title, const char *message,
     if (disable) buttons[count++] = (SDL_MessageBoxButtonData){0, 2, disable};
     buttons[count++] = (SDL_MessageBoxButtonData){dismiss ? 0 : SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,
                                                   1, accept};
-    const int result = paint_offer(g_video.win, title, message, buttons, count, NULL);
+    const int result = paint_offer(g_video.win, title, message, buttons, count, interrupted);
     return result == -2 ? 0 : result;
 #else
     return -1;
 #endif
+}
+
+int plat_video_offer(const char *title, const char *message,
+                     const char *accept, const char *dismiss, const char *disable)
+{
+    return video_offer(title, message, accept, dismiss, disable, NULL);
+}
+
+int plat_video_offer_until(const char *title, const char *message, const char *accept,
+                           const char *dismiss, int (*interrupted)(void))
+{
+    return video_offer(title, message, accept, dismiss, NULL, interrupted);
 }
 
 int plat_video_about(int (*interrupted)(void))

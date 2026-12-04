@@ -186,7 +186,30 @@ def exercise(binary, image, work, env, *, offline):
             placeholder.rmdir()
         assert local_config.read_text() == "headless = yes\nseconds = 0\n"
 
+    def verify_failed_suspend_shutdown():
+        probe = work / "suspend-probe"
+        probe.mkdir()
+        (probe / "name").write_text("Suspend signal probe\n")
+        (probe / "probe.rom").write_bytes(bytes(256) + bytes.fromhex("48000000"))
+        (probe / "bebox.cfg").write_text("romdump = probe.rom\nnosound = yes\n")
+        blocked = probe / "bebox.sav"
+        blocked.mkdir()
+        with (probe / "run.log").open("wb") as log, subprocess.Popen(
+                [binary, "-instance", probe], cwd=work, env=env,
+                stdout=log, stderr=subprocess.STDOUT) as guest_proc:
+            try:
+                guest = window("Suspend signal probe - Blink603")
+                request_window_close(env["DISPLAY"], guest)
+                key(window("Close Blink603"), "Right", "Return")
+                window("Could not suspend Blink603")
+                guest_proc.terminate()
+                assert guest_proc.wait(timeout=3) == 0
+                assert blocked.is_dir()
+            finally:
+                stop_child(guest_proc)
+
     if offline:
+        verify_failed_suspend_shutdown()
         with manager() as proc:
             win = window("Blink603 Instances")
             first = create(win, "BeOS A")
@@ -421,12 +444,21 @@ def exercise(binary, image, work, env, *, offline):
         key(guest, "F4", "Up", "Return")
         key(window("Guest Tools Disc Inserted"), "Return")
 
+        def checkpoint_closed():
+            with (first / ".run.lock").open("rb") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    return False
+
         def suspend(guest):
             key(guest, "F4", "Down", "Down", "Down", "Down", "Return")
             checkpoint = first / "bebox.sav"
             wait_for(checkpoint.is_file, "suspend did not save in the instance")
             wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
                                       "^BeOS A renamed - Blink603$", check=False), "guest did not close")
+            wait_for(checkpoint_closed, "guest did not release the instance lock")
 
         # A directory at the checkpoint path forces the final rename to fail.
         blocked_checkpoint = first / "bebox.sav"
@@ -468,7 +500,7 @@ def exercise(binary, image, work, env, *, offline):
                        "^BeOS A renamed - Blink603$", check=False)
         assert checkpoint.read_bytes() == intact[:-1]
         key(recovery, "Right", "Return")
-        confirmation = window("Start from power off\?")
+        confirmation = window(r"Start from power off\?")
         key(confirmation, "Escape")
         assert checkpoint.read_bytes() == intact[:-1]
 
