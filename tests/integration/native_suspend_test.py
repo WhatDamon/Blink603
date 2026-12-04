@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check restart from a native save with its ROM, RAM and device state."""
 import os
+import resource
+import signal
 import socket
 from pathlib import Path
 import struct
@@ -32,6 +34,19 @@ with tempfile.TemporaryDirectory() as directory:
     save = work / 'bebox.sav'
     original = save.read_bytes()
     assert original[:8] == b'BeBoxPrt'
+
+    def limit_checkpoint_size():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+
+    limited = subprocess.run(
+        [binary, '-noconfig', '-headless', '-nosound', '-romdump', 'probe.rom',
+         '-ram', '16', '-seconds', '0', '-suspend'],
+        cwd=work, text=True, capture_output=True, timeout=10, preexec_fn=limit_checkpoint_size,
+    )
+    assert limited.returncode == 1 and 'cannot suspend' in limited.stderr, limited.stderr
+    assert save.read_bytes() == original
+    assert not list(work.glob('bebox.sav.*'))
     version = struct.unpack_from('<I', original, 8)[0]
     for name, header in (('older.sav', original[:8] + struct.pack('<I', version - 1)),
                          ('foreign.sav', b'BeBoxSav' + struct.pack('<I', 1))):
@@ -120,6 +135,19 @@ with tempfile.TemporaryDirectory() as directory:
     disk.unlink()
     run(binary, work, '-instance-resume', str(work), *switches, ok=False, status=43)
     assert save.read_bytes() == disk_checkpoint
+
+    original_cd = work / 'original.iso'
+    moved_cd = work / 'moved.iso'
+    original_cd.write_bytes(bytes(2048))
+    optical = ('-noconfig', '-headless', '-nosound', '-seconds', '0', '-scsi3', original_cd.name)
+    run(binary, work, *optical, '-romdump', 'fallback.rom', '-suspend')
+    optical_checkpoint = save.read_bytes()
+    original_cd.rename(moved_cd)
+    run(binary, work, '-instance-resume', str(work), *optical, ok=False, status=43)
+    assert save.read_bytes() == optical_checkpoint
+    moved_cd.rename(original_cd)
+    assert 'resumed native checkpoint' in run(binary, work, '-instance-resume', str(work), *optical)
+    assert not save.exists()
 
     empty_cd = ('-noconfig', '-headless', '-nosound', '-seconds', '0', '-scsi3', 'empty-cd')
     run(binary, work, *empty_cd, '-romdump', 'fallback.rom', '-suspend')
