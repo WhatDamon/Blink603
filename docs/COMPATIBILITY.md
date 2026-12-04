@@ -1,55 +1,40 @@
 # Tested Guest Compatibility
 
-These results come from BeOS guest tests on earlier Blink603 builds. Each
-result applies to the media, firmware, and host configuration used in the
-test. A disk-only cold boot starts a fresh emulator process with the
-installed disk attached and the installation media detached.
+**✓** Verified with the listed setup · **—** No completed check recorded
 
 ## PowerPC BeBox
 
-Each release below completed installation and reached the desktop on a
-disk-only cold boot. The firmware and media notes describe the setups that
-passed.
+| BeOS | Boot setup | Installer reached | Install complete | Disk-only cold boot |
+| --- | --- | :---: | :---: | --- |
+| DR6 (1.1d6) | BeBox 1.1d7 ROM + S3 Vision864 | ✓ | ✓ | ✓ Browser |
+| DR8 | BeBox 1.1d7 ROM | ✓ | ✓ | ✓ Desktop |
+| PR2 | Built-in ROM-free boot | ✓ | ✓ | ✓ Tracker |
+| R3 | BeBox boot nub + R3 CD boot main | ✓ | ✓ | ✓ Tracker and Deskbar |
+| R3 | Built-in ROM-free boot | ✓ BFS initialization dialog | — | — |
+| R4 | R4 ROM | ✓ | ✓ | ✓ First-run instructions |
+| R4 | Built-in ROM-free boot + Cirrus VGA | ✓ | ✓ | ✓ Deskbar and first-run instructions |
+| R4.5.2 | Built-in ROM-free boot | ✓ | ✓ | ✓ Tracker and Deskbar |
+| R5.0.3 Professional | Built-in ROM-free boot + CUE/BIN | ✓ | ✓ | ✓ Tracker and Deskbar |
 
-| BeOS release | Tested boot setup | Verified result |
-| --- | --- | --- |
-| Developer Release 6 (1.1d6) | BeBox 1.1d7 firmware, S3 Vision864, and a SCSI installation CD | The Installer formatted a blank SCSI disk and completed the installation. A disk-only cold boot reached the Browser desktop. Mouse input and suspend/resume worked during the install. |
-| Developer Release 8 (DR8) | BeBox 1.1d7 firmware and a SCSI installation CD | On Linux, the Installer completed the copy and the installed disk cold-booted to the desktop. Mouse input opened guest applications. Keyboard input executed commands in Terminal, and the guest shut down from Terminal. |
-| Preview Release 2 (PR2) | Built-in ROM-free boot and a SCSI installation CD | On Linux, the Installer formatted and populated a blank BFS disk. A disk-only cold boot reached Tracker. The installed kernel, Tracker, and Deskbar matched the CD copies. |
-| Release 3 (R3) | A BeBox boot nub and the `beos/etc/bebox_bootmain.image` from the R3 CD, used as `bootmain.rom`, or built-in ROM-free boot | On Linux, the original firmware completed installation and a disk-only cold boot reached Tracker and Deskbar. A later ROM-free check reached the Installer, detected the blank SCSI target, and opened the BFS initialization dialog. |
-| Release 4 (R4) | R4 firmware or built-in ROM-free boot with Cirrus VGA, and a copy of the test ISO padded by 4 KiB to match its declared BFS volume size | Installation completed with both firmware paths. With ROM-free boot, the Linux installer initialized a blank SCSI disk and copied the system. A disk-only cold boot on macOS reached Deskbar and opened the Release 4 first-run instructions. |
-| Release 4.5.2 | Built-in ROM-free boot and a SCSI installation CD | Installation and disk-only startup reached Tracker and Deskbar. The installed image serves as the desktop regression baseline on macOS and Linux. |
-| Release 5.0.3 Professional | Built-in ROM-free boot and a SCSI CUE/BIN installation disc | Installation, guest shutdown, and a disk-only cold boot to Tracker and Deskbar passed on Linux and native arm64 macOS. About BeOS reported R5.0.3. Four installed system files matched the CD copies. |
-
-For the SCSI installation setups, the target disk was attached at ID 0 and the
-installation disc at ID 3. The first mouse capture under Xvfb could move the
-DR8 guest pointer to the edge of the screen.
+- **Media.** SCSI disk at ID 0 and installation disc at ID 3. The R4 test ISO needed 4 KiB of padding to match its declared BFS volume size.
+- **R3 ROM.** Use the CD’s `beos/etc/bebox_bootmain.image` as `bootmain.rom`.
+- **Additional checks.** DR6 passed mouse input and suspend/resume during installation. DR8 passed input and Terminal shutdown. Its first pointer capture under Xvfb could move the cursor to the screen edge. PR2 and R5.0.3 passed system-file comparisons against the installation media.
+- **Cold boot.** Start a fresh emulator process with only the installed disk. R4.5.2 and R5.0.3 have desktop regression coverage on macOS and Linux.
 
 ## AT&T Hobbit Prototype
 
-The Hobbit backend completed the base seven-disk installation through
-Blink603’s C API on macOS arm64 with 16 MiB of guest RAM. The test booted
-an existing system disk and formatted a blank 120 MiB target disk at SCSI
-ID 1 from the guest. It then booted the installer floppy with the prepared
-disk at ID 0, booted from that disk to launch `/Installer`, loaded disks 1
-through 7, and confirmed installation. A fresh process booted only the
-installed SCSI disk and reached `newsh` with the November 1994 kernel.
-Running `/system/browser &` opened the Browser.
+| Guest | Seven-disk install | Disk-only cold boot | Serial shell | Desktop |
+| --- | :---: | :---: | --- | --- |
+| November 1994 kernel | ✓ | ✓ | ✓ `newsh` | ✓ Browser |
 
-## Reproducing the Boot Checks
+**Test setup.** macOS arm64, 16 MiB RAM, 120 MiB SCSI target. Format the target at ID 1 from an existing guest. Move the target to ID 0 for the installer floppy, then boot the target to run `/Installer` and load disks 1–7.
 
-Set the CMake cache variable `BLINK603_TEST_DISK` to an installed BeOS
-R4.5.2 PowerPC disk image when configuring the `dev` preset. Build the
-preset and run `ctest --preset dev -L media`. These tests boot a disposable
-copy of the supplied disk and check the desktop alongside storage and
-instance workflows.
+## Reproduce the checks
 
-Set `BLINK603_R503_TEST_DISK` to an installed BeOS R5.0.3 Professional
-PowerPC disk to add `desktop_r503`. The test boots a copy of the disk through
-the built-in ROM-free path with the installation media detached. It checks
-the PowerPC kernel version and verifies that Tracker and Deskbar render.
+| Guest | Set to an installed disk image | Run after building |
+| --- | --- | --- |
+| BeOS R4.5.2 | CMake cache `BLINK603_TEST_DISK` | `ctest --preset dev -L media` |
+| BeOS R5.0.3 | CMake cache `BLINK603_R503_TEST_DISK` | `ctest --preset dev -R '^desktop_r503$'` |
+| Hobbit | Environment `BLINK603_HOBBIT_TEST_DISK` | `ctest --preset dev -R '^hobbit$'` |
 
-For Hobbit, set `BLINK603_HOBBIT_TEST_DISK` to a compatible system disk
-image and run `ctest --preset dev -R '^hobbit$'` after building the
-`dev` preset. With the disk set, the test checks for `newsh` on serial
-output and a rendered guest display. [Build instructions](BUILD.md)
+The tests boot disposable disk copies. [Build instructions](BUILD.md)
