@@ -1663,6 +1663,16 @@ static uint64_t mach_idle_dec_deadline(const ppc_state *cpu, uint32_t divisor);
 static void mach_idle_cpu_advance(machine *m, ppc_state *cpu, unsigned index,
                                   uint32_t divisor, uint32_t clocks);
 
+static void mach_deliver_interrupt(machine *m, ppc_state *cpu, unsigned index)
+{
+    /* MPC603e Table 4-3 ranks SMI and external interrupts above DEC. */
+    if (irq_deliver(&m->irq, index)) return;
+    if (ppc_dec_irq_pending(cpu)) {
+        ppc_raise(cpu, PPC_VEC_DECREMENTER);
+        cpu->dec_pending = 0;
+    }
+}
+
 static int mach_run_slice(machine *m, ppc_state *s, uint32_t clocks, int cpu_index)
 {
     uint32_t budget;
@@ -1677,13 +1687,7 @@ static int mach_run_slice(machine *m, ppc_state *s, uint32_t clocks, int cpu_ind
     while (budget > 0) {
         if (m->stop || s->exit_code) break;
 
-        /* Check interrupts before fetching the next instruction. */
-        if (irq_ready_cpu(&m->irq, cpu_index)) irq_deliver(&m->irq, cpu_index);
-
-        if (ppc_dec_irq_pending(s)) {
-            ppc_raise(s, PPC_VEC_DECREMENTER);
-            s->dec_pending = 0;
-        }
+        mach_deliver_interrupt(m, s, (unsigned)cpu_index);
 
         /* The peer and devices run at slice boundaries. Only DEC can
          * interrupt a verified idle branch before the end of this turn. */
@@ -1855,9 +1859,8 @@ int machine_step(machine *m)
     if (m->stop) return 0;
     mach_kbc_reset_cpu(m);
 
-    /* Deliver at the instruction boundary using each CPU's EE and mask. */
-    if (irq_ready_cpu(&m->irq, 0)) irq_deliver(&m->irq, 0);
-    if (m->cpu1_started && irq_ready_cpu(&m->irq, 1)) irq_deliver(&m->irq, 1);
+    mach_deliver_interrupt(m, &m->cpu, 0);
+    if (m->cpu1_started) mach_deliver_interrupt(m, &m->cpu1, 1);
 
     /* An unimplemented instruction has already advanced PC. Stop CPU1 at that failure. */
     if (m->cpu1_started) {
@@ -1904,15 +1907,6 @@ int machine_step(machine *m)
 
     scsi_run(&m->scsi);
     mach_ncr_irq(m);
-
-    if (ppc_dec_irq_pending(&m->cpu)) {
-        ppc_raise(&m->cpu, PPC_VEC_DECREMENTER);
-        m->cpu.dec_pending = 0;
-    }
-    if (m->cpu1_started && ppc_dec_irq_pending(&m->cpu1)) {
-        ppc_raise(&m->cpu1, PPC_VEC_DECREMENTER);
-        m->cpu1.dec_pending = 0;
-    }
 
     return cycles;
 }

@@ -1659,6 +1659,85 @@ static void test_idle_batches(void)
 
 static unsigned idle_trace_count;
 
+static void test_external_interrupt_before_decrementer(void)
+{
+    char directory[] = "/tmp/bebox-interrupt-priority.XXXXXX";
+    if (!mkdtemp(directory)) { CHECK(0); return; }
+    char checkpoint[128];
+    snprintf(checkpoint, sizeof checkpoint, "%s/checkpoint", directory);
+    const unsigned slices[] = {0, 7, 1000};
+    const uint32_t code[] = {
+        0x60000000u, /* nop, during which DEC underflows */
+        0x7c600124u, /* mtmsr r3, enabling both interrupt sources */
+        0x48000000u,
+    };
+    const uint32_t external[] = {LI(4, 0x500), 0x48000000u};
+    const uint32_t decrementer[] = {LI(4, 0x900), 0x48000000u};
+    machine m;
+    for (unsigned model = 0; model < 2; ++model) {
+        if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); break; }
+        machine_set_cpu_model(&m, model != 0);
+        m.cpu1_started = 1;
+        put_guest_words(&m, 0x2000, code, sizeof code / sizeof code[0]);
+        put_guest_words(&m, PPC_VEC_EXTERNAL, external, sizeof external / sizeof external[0]);
+        put_guest_words(&m, PPC_VEC_DECREMENTER, decrementer,
+                        sizeof decrementer / sizeof decrementer[0]);
+        ppc_state *cpus[] = {&m.cpu, &m.cpu1};
+        for (unsigned index = 0; index < 2; ++index) {
+            ppc_state *cpu = cpus[index];
+            cpu->pc = 0x2000;
+            cpu->msr = 0;
+            cpu->mmu_603 = 1;
+            cpu->gpr[3] = PPC_MSR_EE;
+            cpu->dec = 0;
+            cpu->tb_clock_remainder = model ? 15 : 7;
+            irq_set_imask(&m.irq, index, 1u << 21);
+        }
+        irq_line_routed(&m.irq, 21, -1, 1);
+        CHECK_EQ(machine_run(&m, 1), 1);
+        CHECK(m.cpu.dec_pending && m.cpu1.dec_pending);
+        const int saved = native_state_save(checkpoint, &m);
+        CHECK_EQ(saved, 0);
+        machine_free(&m);
+        if (saved != 0) break;
+
+        for (unsigned i = 0; i < sizeof slices / sizeof slices[0]; ++i) {
+            FILE *file = fopen(checkpoint, "rb");
+            if (!file) { CHECK(0); break; }
+            native_state_info info;
+            if (native_state_probe(file, &info) != 0 || machine_init(&m, info.ram_mb, NULL, 0) != 0) {
+                CHECK(0);
+                fclose(file);
+                break;
+            }
+            machine_set_cpu_model(&m, model != 0);
+            const int loaded = native_state_load(file, &m, &info);
+            fclose(file);
+            CHECK_EQ(loaded, 0);
+            if (loaded == 0) {
+                m.slice_clocks = slices[i];
+                CHECK_EQ(machine_run(&m, 1000), 1000);
+                for (unsigned index = 0; index < 2; ++index) {
+                    CHECK_EQ(cpus[index]->gpr[4], 0x500);
+                    CHECK_EQ(cpus[index]->srr0, 0x2008);
+                    CHECK_EQ(cpus[index]->dec_pending, 1);
+                }
+                irq_line_routed(&m.irq, 21, -1, 0);
+                CHECK_EQ(bebus_write(&m.bus, PPC_VEC_EXTERNAL + 4, 4, 0x4c000064u), BEBUS_OK); /* rfi */
+                CHECK_EQ(machine_run(&m, 2), 2);
+                for (unsigned index = 0; index < 2; ++index) {
+                    CHECK_EQ(cpus[index]->gpr[4], 0x900);
+                    CHECK_EQ(cpus[index]->srr0, 0x2008);
+                    CHECK_EQ(cpus[index]->dec_pending, 0);
+                }
+            }
+            machine_free(&m);
+        }
+    }
+    unlink(checkpoint);
+    rmdir(directory);
+}
+
 static void test_sliced_cpu_order(void)
 {
     machine m;
@@ -2122,6 +2201,7 @@ int main(void)
     test_unmapped_ports();
     test_port_read();
     test_irq_path();
+    test_external_interrupt_before_decrementer();
     test_isa_interrupt_acknowledge();
     test_wide_isa_interrupt_acknowledge();
     test_reset();
