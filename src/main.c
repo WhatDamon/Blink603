@@ -7,6 +7,7 @@
 #include "platform/wav.h"
 #include "config/bebox_cfg.h"
 #include "config/instances.h"
+#include "config/guest_tools.h"
 #include "core/machine.h"
 #include "core/native_state.h"
 #include "core/share.h"
@@ -516,6 +517,7 @@ static bebox_hardware_settings g_hardware, g_hardware_pending;
 static int g_hardware_restart;
 static const char *g_live_config;
 static int g_live_enabled;
+static int g_managed_instance;
 static int g_can_suspend;
 static int g_power_off_requested, g_power_action;
 static share_vol *g_share;
@@ -763,12 +765,22 @@ static void bebox_host_action(void *user, host_ui_action action)
         }
         break;
     case HOST_UI_CD:
+    case HOST_UI_INSTALL_GUEST_TOOLS:
         if (g_live_enabled) {
             plat_cd_slot slots[SCSI_MAX_ID];
             const unsigned count = bebox_optical_slots(m, slots);
-            if (!count) break;
             plat_audio_pause(1);
-            const int result = plat_run_cd_picker(slots, count, bebox_select_disc, m, bebox_interrupted, 0);
+            int result = 0;
+            if (action == HOST_UI_INSTALL_GUEST_TOOLS)
+                result = plat_install_guest_tools(slots, count, g_managed_instance ? "." : NULL,
+                                                  bebox_select_disc, m, bebox_interrupted);
+            else if (count)
+                result = plat_run_cd_picker(slots, count, bebox_select_disc, m, bebox_interrupted, 0);
+            else
+                plat_video_offer("No SCSI CD drive",
+                    g_managed_instance ? "Shut down BeOS, then choose Add CD drive from the instance's menu."
+                                       : "Configure an empty SCSI CD drive, for example scsi3 = empty-cd.",
+                    "OK", NULL, NULL);
             plat_audio_pause(g_paused);
             if (result == -2) m->stop = 1;
             bebox_reset_pacing(m);
@@ -1224,7 +1236,7 @@ static void bebox_present_frame(void *user)
             .paused = g_paused, .muted = atomic_load_explicit(&g_muted, memory_order_relaxed),
             .audio_enabled = g_host_audio_enabled,
             .settings_enabled = g_live_enabled,
-            .cd_enabled = g_live_enabled && bebox_optical_slots(m, NULL) != 0,
+            .cd_enabled = g_live_enabled,
             .fast = g_live.fast,
             .fullscreen = plat_video_is_fullscreen(),
             .panel_leds = machine_sample_panel_leds(m),
@@ -1878,6 +1890,7 @@ int main(int argc, char **argv)
         return plat_run_instance_manager(argv[0]) == 0 ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "-local")) argc = 1;
     const int managed_instance = argc >= 3 && !strcmp(argv[1], "-instance");
+    g_managed_instance = managed_instance;
     if (managed_instance) {
         char name[BEBOX_INSTANCE_NAME_SIZE];
         struct stat config;
@@ -2104,6 +2117,18 @@ int main(int argc, char **argv)
         if (!resume_file && explicit_resume) return 1;
     }
     int resume = resume_file != NULL;
+    if (resume) {
+        for (unsigned i = 0; i < SCSI_MAX_ID; ++i) {
+            const native_cd_info *cd = &native_info.cd[i];
+            if (cd->mode != NATIVE_CD_REPLACED || !bebox_guest_tools_is_pinned_path(cd->path)) continue;
+            if (bebox_guest_tools_check_pin(".", cd->path) != 0) {
+                fprintf(stderr, "state: missing or invalid Guest Tools ISO %s. Locate the original ISO from the instance manager.\n",
+                        cd->path);
+                fclose(resume_file);
+                return 1;
+            }
+        }
+    }
     if (resume) {
         opt.ram_mb = (int)native_info.ram_mb;
         opt.cpu_603e = native_info.clock_hz == BEBUS_CLOCK_HZ_603E;
@@ -2381,7 +2406,7 @@ cold_boot:
             const int recover_install = !hardware_trial && interactive_config_launch && cfg_path &&
                 !opt.headless && !opt.noui &&
                 opt.seconds < 0 && bebox_disk_writable(&m.scsi_media[0]) &&
-                (!opt.scsi[3] || bebox_path_is_cd(opt.scsi[3]));
+                (!opt.scsi[3] || !strcmp(opt.scsi[3], BEBOX_EMPTY_SCSI_CD) || bebox_path_is_cd(opt.scsi[3]));
             machine_free(&m);
             if (recover_install &&
                 plat_recover_install_cd(cfg_path, cfg.scsi[3], sizeof cfg.scsi[3]) > 0) {

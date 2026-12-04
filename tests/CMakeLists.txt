@@ -1,6 +1,6 @@
 set(unit_tests
     audio audio_chain bbvideo bfs bfs_modslot bfs_module bootparams bus cfg
-    cliwiring cpu cs4231 devwin disasm disk dma_audio ear fdc frame gameport
+    cliwiring cpu cs4231 devwin disasm disk dma_audio ear fdc frame gameport guest_tools
     host_joystick ide iolog irq irqlog kbc keys machine machine_setup mailbox
     ne2000 ne2000_net nodev pci pcilog pef pef_load pef_unpack pic pit plat
     s3 scsi segment_addr serial_backend share spin tlb uart vga voodoo wav
@@ -25,6 +25,11 @@ if(NOT Python3_Interpreter_FOUND)
     message(STATUS "Python 3.8+ not found: integration tests are disabled")
     return()
 endif()
+
+add_test(NAME guest_tools_packaging
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/integration/guest_tools_packaging_test.py"
+        "${CMAKE_COMMAND}" "${PROJECT_SOURCE_DIR}")
+set_tests_properties(guest_tools_packaging PROPERTIES LABELS integration TIMEOUT 30)
 
 function(blink_integration_test name script)
     add_test(NAME ${name} COMMAND "${Python3_EXECUTABLE}" -B

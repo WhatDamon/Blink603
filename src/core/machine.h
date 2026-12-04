@@ -235,6 +235,7 @@ int  machine_enable_s3(machine *m);
 /* Register the Voodoo PCI function for HLE. */
 int machine_enable_voodoo(machine *m, unsigned tmu_count);
 
+#define BEBOX_EMPTY_SCSI_CD "empty-cd"
 int  machine_attach_scsi(machine *m, int id, const char *path);
 /* Change the disc in an existing optical target. NULL ejects the disc. */
 int  machine_change_scsi_cd(machine *m, int id, const char *path);

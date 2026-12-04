@@ -98,6 +98,10 @@ with tempfile.TemporaryDirectory() as directory:
     os.utime(disk, ns=(stamp, stamp + 1_000_000))
     assert 'cannot restore' in run(binary, work, *switches, '-resume', save.name, ok=False)
 
+    empty_cd = ('-noconfig', '-headless', '-nosound', '-seconds', '0', '-scsi3', 'empty-cd')
+    run(binary, work, *empty_cd, '-romdump', 'fallback.rom', '-suspend')
+    assert 'state: resumed native checkpoint' in run(binary, work, *empty_cd, '-resume', save.name)
+
 
 def network_rom():
     def d(op, rd, ra, imm):

@@ -11,7 +11,7 @@ enum { HOST_UI_TOP = 30, HOST_UI_BOTTOM = 24, HOST_UI_ROWS = HOST_UI_TOP + HOST_
 enum { HOST_UI_IDLE_RGB = 0x10151d };
 enum {
     HOST_UI_MENU_X = 166, HOST_UI_MENU_Y = HOST_UI_TOP, HOST_UI_MENU_WIDTH = 196,
-    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 6, HOST_UI_MENU_PAD = 4,
+    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 7, HOST_UI_MENU_PAD = 4,
     HOST_UI_MENU_HEIGHT = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * HOST_UI_MENU_COUNT
 };
 
@@ -32,6 +32,7 @@ typedef enum {
     HOST_UI_HARDWARE,
     HOST_UI_FLOPPY,
     HOST_UI_ABOUT,
+    HOST_UI_INSTALL_GUEST_TOOLS,
     HOST_UI_ACTION_COUNT
 } host_ui_action;
 
@@ -103,8 +104,7 @@ enum {
     HOST_MANAGER_START, HOST_MANAGER_SAVE, HOST_MANAGER_CANCEL, HOST_MANAGER_NAME,
     HOST_MANAGER_SETTINGS, HOST_MANAGER_LIBRARY, HOST_MANAGER_FOLDER, HOST_MANAGER_SEARCH,
     HOST_MANAGER_LIBRARY_MENU, HOST_MANAGER_DELETE, HOST_MANAGER_ABOUT,
-    HOST_MANAGER_PREFERENCES,
-    HOST_MANAGER_LIBRARY_ACTIONS = 2
+    HOST_MANAGER_PREFERENCES, HOST_MANAGER_APP_MENU, HOST_MANAGER_INSTANCE_MENU, HOST_MANAGER_ADD_CD
 };
 typedef struct {
     const uint32_t *pixels;
@@ -115,7 +115,7 @@ typedef struct {
     size_t total, count, offset, selected;
     const char *running, *running_name, *message, *library, *instance_path, *query;
     host_path_edit search_edit;
-    int searching, library_menu, library_focus;
+    int searching, menu, menu_focus, can_add_cd;
     const bebox_hardware_settings *hardware;
     const bebox_live_settings *runtime;
     host_manager_preview preview;
@@ -123,9 +123,9 @@ typedef struct {
 unsigned host_manager_visible(unsigned height);
 int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row);
 int host_manager_name_hit(int x, int y);
-int host_manager_library_hit(unsigned height, int x, int y);
-int host_manager_library_action(unsigned row);
-int host_manager_library_enabled(int action, int running, int has_instance);
+int host_manager_menu_hit(int menu, unsigned width, unsigned height, int x, int y);
+int host_manager_menu_action(int menu, unsigned row);
+int host_manager_menu_enabled(int action, int running, int has_instance, int can_add_cd);
 void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
                        const host_manager_view *view);
 void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,

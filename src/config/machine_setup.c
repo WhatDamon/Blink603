@@ -1,5 +1,6 @@
 #include "config/machine_setup.h"
 #include "config/bebox_cfg.h"
+#include "core/machine.h"
 #include "platform/net_nat.h"
 #include "platform/serial_backend.h"
 #include "platform/input_joystick.h"
@@ -239,11 +240,13 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
         }
     }
 
+    const char *cd_media = cd ? image : "";
+    if (!cd && managed && !setup->hobbit) cd_media = BEBOX_EMPTY_SCSI_CD;
     char settings[sizeof setup->image + sizeof firmware_setting + 192];
     snprintf(settings, sizeof settings, "\nscsi0 = \"%s\"\nscsi3 = \"%s\"\n"
              "ram = %u\ncpu = %s\nbbvideo = %s\ns3 = %s\nvoodoo = %s\nvoodoo1tmu = %s\n"
              "nosound = %s\n%s",
-             create_disk ? "beos.img" : image, cd ? image : "",
+             create_disk ? "beos.img" : image, cd_media,
              setup->ram_mb, setup->hobbit ? "hobbit" : setup->cpu_603e ? "603e" : "603",
              display == BEBOX_DISPLAY_BBVIDEO ? "yes" : "no", display == BEBOX_DISPLAY_S3 ? "yes" : "no",
              voodoo ? "yes" : "no", voodoo == 1 ? "yes" : "no",

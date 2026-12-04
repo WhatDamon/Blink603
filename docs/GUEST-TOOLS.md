@@ -1,17 +1,19 @@
 # Blink603 Guest Tools
 
-The tools CD provides the bbvideo display add-on and Voodoo Graphics
-drivers for BeOS PowerPC.
+The tools CD provides the bbvideo display add-on for BeOS PowerPC. The
+full local build also includes Voodoo Graphics drivers.
 
 ## Install or update
 
-1. Boot BeOS with its working display adapter. Insert the tools ISO through
-   Blink603 and mount **BLINK603_TOOLS** from the BeOS desktop's **Mount** menu.
+1. Boot BeOS with its working display adapter. Choose **Machine menu →
+   Install Guest Tools…** in the running Blink603 window. Blink603 inserts
+   the installer disc. In BeOS, open the
+   desktop's **Mount** menu and mount **BLINK603_TOOLS**.
 2. Run the command for the component you want in BeOS Terminal.
 
    ```sh
    sh /BLINK603_TOOLS/INSTALL.SH bbvideo
-   sh /BLINK603_TOOLS/INSTALL.SH voodoo
+   sh /BLINK603_TOOLS/INSTALL.SH voodoo  # Full tools CD only
    ```
 
 3. Shut down BeOS. Select **bbvideo** as the display adapter or enable the
@@ -20,6 +22,16 @@ drivers for BeOS PowerPC.
 To update bbvideo, run `sh /BLINK603_TOOLS/INSTALL.SH bbvideo --upgrade`
 and restart BeOS. The installer saves the previous add-on under
 `/boot/home/config/blink603-tools/`.
+
+If the installer is unavailable, select **Choose Installer…** and open a
+Blink603 Guest Tools disc image. Blink603 remembers it for future use.
+New PowerPC instances include a CD drive. If an existing instance needs one,
+shut down BeOS and choose **… → Add CD drive** in the instance manager.
+Start the instance again to install Guest Tools.
+
+Blink603 keeps the exact disc in the instance's `guest-tools/` directory
+when you insert it through **Install Guest Tools**. If that copy is missing when
+you resume, the instance manager can locate and restore the original ISO.
 
 ## Display modes and compatibility
 
@@ -47,6 +59,12 @@ python3 tools/guest/build_cd.py bebox-tools.iso Blink603-Guest-Tools.iso
 
 For guests without the PowerPC development tools, build the updated add-on
 in BeOS R4.5.2 and pass it to the builder with `--bbvideo-binary bbvideo.bin`.
+Use `--bbvideo-only` to build a disc containing the bbvideo source and
+installer. Combine it with `--bbvideo-binary` for installation in a guest
+without development tools. Pass an ISO and its notices to the release
+packaging options in the [build guide](BUILD.md#include-a-guest-tools-iso-in-a-release-package)
+when the included components are approved for distribution.
+
 Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
 Cirrus patch for manual use. The builder preserves the upstream archive and
 its original notices.

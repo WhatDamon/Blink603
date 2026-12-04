@@ -84,7 +84,10 @@ static void test_toolbar(void)
     CHECK_EQ(host_ui_hit(WIDTH, WIDTH - 18, 35), HOST_UI_NONE);
     CHECK_EQ(host_ui_menu_hit(180, 45), HOST_UI_SETTINGS);
     CHECK_EQ(host_ui_menu_hit(180, 67), HOST_UI_HARDWARE);
-    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_NONE);
+    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_INSTALL_GUEST_TOOLS);
+    CHECK_EQ(host_ui_menu_hit(180, 199), HOST_UI_NONE);
+    CHECK(host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1}));
+    CHECK(!host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1, .hobbit = 1}));
     frame[HOST_UI_TOP][0] = 0xff123456u;
     frame[HOST_UI_TOP + HEIGHT - 1][WIDTH - 1] = 0xffabcdefu;
     host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
@@ -330,10 +333,66 @@ static void test_dirs(void)
     CHECK(plat_net_open(NULL) == NULL);
 }
 
+static void test_manager_layout(void)
+{
+    enum { WIDTH = HOST_MANAGER_MIN_WIDTH, HEIGHT = HOST_MANAGER_MIN_HEIGHT };
+    unsigned row = 0;
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 146, 24, &row), 0);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 295, 107, &row), HOST_MANAGER_START);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 405, 107, &row), HOST_MANAGER_SETTINGS);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 482, 107, &row), HOST_MANAGER_INSTANCE_MENU);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, WIDTH - 40, 23, &row), HOST_MANAGER_APP_MENU);
+    CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_INSTANCE_MENU, WIDTH, HEIGHT, 441, 142),
+             HOST_MANAGER_RENAME);
+    CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_INSTANCE_MENU, WIDTH, HEIGHT, 441, 168),
+             HOST_MANAGER_FOLDER);
+    CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_INSTANCE_MENU, WIDTH, HEIGHT, 441, 193),
+             HOST_MANAGER_ADD_CD);
+    CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_INSTANCE_MENU, WIDTH, HEIGHT, 441, 220),
+             HOST_MANAGER_DELETE);
+    CHECK_EQ(host_cd_hit(180, 191, 1, NULL), -1);
+    CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_APP_MENU, WIDTH, HEIGHT, WIDTH - 40, 83),
+             HOST_MANAGER_ABOUT);
+    CHECK(!host_manager_menu_enabled(HOST_MANAGER_DELETE, 1, 1, 0));
+    CHECK(host_manager_menu_enabled(HOST_MANAGER_FOLDER, 1, 1, 0));
+    CHECK(host_manager_menu_enabled(HOST_MANAGER_ADD_CD, 0, 1, 1));
+    CHECK(!host_manager_menu_enabled(HOST_MANAGER_ADD_CD, 0, 1, 0));
+    CHECK(!host_manager_menu_enabled(HOST_MANAGER_ADD_CD, 1, 1, 1));
+
+    const bebox_instance item = {.id = "test", .name = "Test instance"};
+    const bebox_instance *items[] = {&item};
+    const host_manager_view view = {.items = items, .count = 1, .total = 1,
+        .running = "", .running_name = "", .message = "", .library = "",
+        .instance_path = "/test", .query = ""};
+    for (unsigned scale = 1; scale <= 2; ++scale) {
+        const unsigned stride = WIDTH * scale;
+        uint32_t *pixels = calloc((size_t)stride * HEIGHT * scale, sizeof *pixels);
+        CHECK(pixels != NULL);
+        if (!pixels) return;
+        host_manager_draw((host_ui_canvas){pixels, stride, scale}, WIDTH, HEIGHT, &view);
+        const unsigned left = 12 * scale, top = 101 * scale, size = 26 * scale;
+        const uint32_t fill = pixels[(top + scale) * stride + left + scale];
+        unsigned x0 = size, y0 = size, x1 = 0, y1 = 0;
+        for (unsigned y = scale; y < size - scale; ++y)
+            for (unsigned x = scale; x < size - scale; ++x) {
+                if (pixels[(top + y) * stride + left + x] == fill) continue;
+                if (x < x0) x0 = x;
+                if (y < y0) y0 = y;
+                if (x > x1) x1 = x;
+                if (y > y1) y1 = y;
+            }
+        CHECK(x0 < x1 && y0 < y1);
+        CHECK_EQ(x0 + x1, size - 1);
+        CHECK_EQ(y0 + y1, size - 1);
+        free(pixels);
+    }
+}
+
 int main(void)
 {
     test_toolbar();
     test_hidpi_toolbar();
+    test_manager_layout();
     test_ticks();
     test_video();
     test_video_reopen();

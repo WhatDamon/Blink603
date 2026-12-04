@@ -60,6 +60,9 @@ typedef struct {
 int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
                        int (*apply)(void *, unsigned, const char *, char *, size_t),
                        void *user, int (*interrupted)(void), int floppy);
+int plat_install_guest_tools(const plat_cd_slot *slots, unsigned count, const char *instance,
+                             int (*apply)(void *, unsigned, const char *, char *, size_t),
+                             void *user, int (*interrupted)(void));
 
 /* Audio */
 

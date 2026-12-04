@@ -129,7 +129,8 @@ int native_state_attach_scsi(machine *m, int id, const char *configured,
 {
     if (id < 0 || id >= SCSI_MAX_ID) return -1;
     const native_cd_info *cd = &info->cd[id];
-    if (cd->mode != NATIVE_CD_CONFIGURED && configured && *configured && !bebox_path_is_cd(configured))
+    if (cd->mode != NATIVE_CD_CONFIGURED && configured && *configured &&
+        strcmp(configured, BEBOX_EMPTY_SCSI_CD) && !bebox_path_is_cd(configured))
         return -1;
     if (cd->mode == NATIVE_CD_EJECTED) return machine_attach_empty_cd(m, id, cd->block_size);
     if (cd->mode == NATIVE_CD_REPLACED) {

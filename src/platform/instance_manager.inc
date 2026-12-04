@@ -37,16 +37,28 @@ static int manager_open_folder(const char *path)
 #endif
 }
 
-static int manager_step_library_menu(int current, int direction, int running, int has_instance)
+static int manager_step_menu(int menu, int current, int direction, int running, int has_instance, int can_add_cd)
 {
-    const int rows = HOST_MANAGER_LIBRARY_ACTIONS;
-    int row = 0;
-    while (row < rows && host_manager_library_action((unsigned)row) != current) ++row;
+    int rows = 0, row = -1;
+    for (int action; (action = host_manager_menu_action(menu, (unsigned)rows)); ++rows)
+        if (action == current) row = rows;
+    if (row < 0 && direction < 0) row = 0;
     for (int i = 0; i < rows; ++i) {
         row = (row + direction + rows) % rows;
-        const int action = host_manager_library_action((unsigned)row);
-        if (host_manager_library_enabled(action, running, has_instance)) return action;
+        const int action = host_manager_menu_action(menu, (unsigned)row);
+        if (host_manager_menu_enabled(action, running, has_instance, can_add_cd)) return action;
     }
+    return 0;
+}
+
+static int manager_hotkey_menu(SDL_Keycode key, unsigned mods)
+{
+    if (mods & (KMOD_CTRL | KMOD_GUI)) {
+        if (key == SDLK_l) return HOST_MANAGER_LIBRARY_MENU;
+        if (key == SDLK_m) return HOST_MANAGER_APP_MENU;
+    }
+    if (key == SDLK_MENU || (key == SDLK_F10 && (mods & KMOD_SHIFT)))
+        return HOST_MANAGER_INSTANCE_MENU;
     return 0;
 }
 
@@ -347,6 +359,99 @@ static int manager_settings(SDL_Window *owner, const char *directory, char *mess
     return result;
 }
 
+static int manager_cd_drive_slot(const bebox_hardware_settings *hardware)
+{
+    if (hardware->hobbit) return -1;
+    int slot = -1;
+    for (int id = SCSI_MAX_ID - 1; id >= 0; --id) {
+        const char *path = hardware->scsi[id];
+        if (!strcmp(path, BEBOX_EMPTY_SCSI_CD) || bebox_path_is_cd(path)) return -1;
+        if (!*path) slot = id;
+    }
+    return *hardware->scsi[3] ? slot : 3;
+}
+
+static void manager_add_cd_drive(const char *directory, char *message, size_t size)
+{
+    const int lock = bebox_instance_lock(directory);
+    if (lock < 0) {
+        snprintf(message, size, "Could not lock the instance.");
+        return;
+    }
+    char config[PATH_MAX];
+    bebox_hardware_settings hardware;
+    bebox_live_settings runtime;
+    if (bebox_instance_has_checkpoint(directory)) {
+        snprintf(message, size, "Resume and shut down before adding a CD drive.");
+    } else if (!file_picker_join(config, sizeof config, directory, "bebox.cfg") ||
+               bebox_setup_load_settings(config, &hardware, &runtime) != 0 || hardware.hobbit) {
+        snprintf(message, size, "Could not read the PowerPC instance settings.");
+    } else {
+        const int slot = manager_cd_drive_slot(&hardware);
+        if (slot < 0) {
+            snprintf(message, size, "A CD drive cannot be added with the current settings.");
+        } else {
+            strcpy(hardware.scsi[slot], BEBOX_EMPTY_SCSI_CD);
+            if (bebox_setup_save_hardware_settings(config, &hardware) == 0) {
+                snprintf(message, size, "CD drive added. Start the instance to use it.");
+            } else {
+                snprintf(message, size, "Could not save the instance settings.");
+            }
+        }
+    }
+    close(lock);
+}
+
+/* Recover the exact image before launching an instance whose checkpoint uses it. */
+static int manager_recover_guest_tools(SDL_Window *owner, const char *directory, char *message, size_t size)
+{
+    char path[PATH_MAX];
+    if (!bebox_instance_has_checkpoint(directory) ||
+        !file_picker_join(path, sizeof path, directory, BEBOX_INSTANCE_CHECKPOINT)) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    native_state_info info;
+    const int valid = native_state_probe(file, &info) == 0;
+    fclose(file);
+    if (!valid) return 0;
+    for (unsigned id = 0; id < SCSI_MAX_ID; ++id) {
+        const native_cd_info *cd = &info.cd[id];
+        if (cd->mode != NATIVE_CD_REPLACED || !bebox_guest_tools_is_pinned_path(cd->path) ||
+            bebox_guest_tools_check_pin(directory, cd->path) == 0)
+            continue;
+        const int lock = bebox_instance_lock(directory);
+        if (lock < 0) {
+            snprintf(message, size, "Could not lock the instance to restore Guest Tools.");
+            return 1;
+        }
+        char error[160] = "";
+        bebox_guest_tools tools;
+        int result = find_guest_tools(cd->path, &tools, error, sizeof error);
+        if (result == 0)
+            result = bebox_guest_tools_restore(tools.path, directory, cd->path, error, sizeof error);
+        if (result != 0) {
+            const int choice = guest_tools_offer(owner, "Resume Instance",
+                "To resume this instance, locate the Guest Tools disc image that was in use when you suspended it.",
+                "Locate Disc...", "Cancel", manager_interrupted);
+            if (choice == 1) {
+                const int picked = run_file_picker(owner, NULL, FILE_PICK_CD, path, sizeof path, manager_interrupted);
+                if (picked > 0)
+                    result = bebox_guest_tools_restore(path, directory, cd->path, error, sizeof error);
+                else if (picked == -2) result = -2;
+            } else if (choice == -2) {
+                result = -2;
+            }
+        }
+        close(lock);
+        if (result == -2) return -2;
+        if (result != 0) {
+            snprintf(message, size, "%s", error[0] ? error : "Guest Tools ISO is missing. Checkpoint kept.");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void manager_stop_child(pid_t child)
 {
     if (!child) return;
@@ -404,7 +509,7 @@ int plat_run_instance_manager(const char *executable)
     bebox_live_settings runtime;
     host_path_edit search_edit = {0};
     int searching = 0, pressed = 0, redraw = 1, refilter = 1;
-    int library_menu = 0, library_focus = 0;
+    int menu = 0, menu_focus = 0;
     int have_details = 0, details_stale = 1;
     unsigned pressed_row = 0;
     handler.sa_handler = manager_signal;
@@ -468,6 +573,7 @@ int plat_run_instance_manager(const char *executable)
                            bebox_setup_load_settings(config, &hardware, &runtime) == 0;
             details_stale = 0;
         }
+        const int can_add_cd = have_details && !shown[selected]->suspended && manager_cd_drive_slot(&hardware) >= 0;
         refilter = 0;
         if (redraw) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
@@ -477,7 +583,7 @@ int plat_run_instance_manager(const char *executable)
                 .running = running, .running_name = running_name, .message = message,
                 .library = root, .instance_path = instance_path, .query = query,
                 .search_edit = search_edit, .searching = searching,
-                .library_menu = library_menu, .library_focus = library_focus,
+                .menu = menu, .menu_focus = menu_focus, .can_add_cd = can_add_cd,
                 .hardware = have_details ? &hardware : NULL, .runtime = &runtime,
                 .preview = preview ? (host_manager_preview){preview->pixels, preview->w, preview->h,
                                                             preview->pitch / sizeof(uint32_t)}
@@ -506,8 +612,8 @@ int plat_run_instance_manager(const char *executable)
             if (event.window.event == SDL_WINDOWEVENT_CLOSE) close = 1;
             if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                 pressed = 0;
-                if (library_menu) {
-                    library_menu = 0;
+                if (menu) {
+                    menu = 0;
                     redraw = 1;
                 }
             }
@@ -524,16 +630,19 @@ int plat_run_instance_manager(const char *executable)
             const unsigned mods = event.key.keysym.mod;
             const int shortcut = (mods & (KMOD_CTRL | KMOD_GUI)) != 0;
             redraw = 1;
-            if (library_menu) {
-                if (key == SDLK_ESCAPE || key == SDLK_TAB || (key == SDLK_l && shortcut)) {
-                    library_menu = 0;
+            const int menu_shortcut = manager_hotkey_menu(key, mods);
+            if (menu_shortcut) {
+                if (!event.key.repeat) command = menu_shortcut;
+            } else if (menu) {
+                if (key == SDLK_ESCAPE || key == SDLK_TAB) {
+                    menu = 0;
                 } else if (key == SDLK_UP || key == SDLK_DOWN) {
-                    library_focus = manager_step_library_menu(library_focus, key == SDLK_DOWN ? 1 : -1,
-                                                               child != 0, *instance_path != 0);
+                    menu_focus = manager_step_menu(menu, menu_focus, key == SDLK_DOWN ? 1 : -1,
+                                                   child != 0, *instance_path != 0, can_add_cd);
                 } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-                    if (host_manager_library_enabled(library_focus, child != 0, *instance_path != 0))
-                        command = library_focus;
-                    library_menu = 0;
+                    if (host_manager_menu_enabled(menu_focus, child != 0, *instance_path != 0, can_add_cd))
+                        command = menu_focus;
+                    menu = 0;
                 }
             } else if (key == SDLK_ESCAPE) {
                 if (searching || *query) {
@@ -544,8 +653,6 @@ int plat_run_instance_manager(const char *executable)
                     SDL_StopTextInput();
                     refilter = 1;
                 } else close = 1;
-            } else if (key == SDLK_l && shortcut) {
-                command = HOST_MANAGER_LIBRARY_MENU;
             } else if (key == SDLK_COMMA && shortcut) {
                 command = HOST_MANAGER_PREFERENCES;
             } else if ((key == SDLK_f && shortcut) || (key == SDLK_TAB && !searching)) {
@@ -577,30 +684,35 @@ int plat_run_instance_manager(const char *executable)
                 media_path_insert(query, sizeof query, &search_edit, event.text.text, 0, message, sizeof message);
                 refilter = redraw = 1;
             }
-        } else if (event.type == SDL_MOUSEMOTION && event.motion.windowID == id && library_menu) {
-            const int hit = host_manager_library_hit(height, event.motion.x, event.motion.y);
-            if (hit != library_focus && host_manager_library_enabled(hit, child != 0, *instance_path != 0)) {
-                library_focus = hit;
+        } else if (event.type == SDL_MOUSEMOTION && event.motion.windowID == id && menu) {
+            const int hit = host_manager_menu_hit(menu, width, height, event.motion.x, event.motion.y);
+            if (hit != menu_focus && host_manager_menu_enabled(hit, child != 0, *instance_path != 0, can_add_cd)) {
+                menu_focus = hit;
                 redraw = 1;
             }
-        } else if (event.type == SDL_MOUSEWHEEL && event.wheel.windowID == id && !library_menu && count) {
+        } else if (event.type == SDL_MOUSEWHEEL && event.wheel.windowID == id && !menu && count) {
             selected = file_picker_move(selected, count, event.wheel.y > 0 ? -1 : event.wheel.y < 0);
             redraw = 1;
         } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
                    event.button.windowID == id && event.button.button == SDL_BUTTON_LEFT) {
             unsigned row = 0;
-            const int hit = library_menu
-                ? host_manager_library_hit(height, event.button.x, event.button.y)
+            const int hit = menu
+                ? host_manager_menu_hit(menu, width, height, event.button.x, event.button.y)
                 : host_manager_hit(width, height, event.button.x, event.button.y, &row);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed = hit;
                 pressed_row = row;
             } else {
-                if (library_menu && !hit) {
-                    library_menu = 0;
+                if (menu && !hit) {
+                    menu = 0;
                     redraw = 1;
                 } else if (pressed == hit && pressed_row == row) {
-                    if (hit == HOST_MANAGER_LIST && offset + row < count) {
+                    if (menu && hit != menu) {
+                        if (host_manager_menu_enabled(hit, child != 0, *instance_path != 0, can_add_cd)) {
+                            command = hit;
+                            menu = 0;
+                        }
+                    } else if (hit == HOST_MANAGER_LIST && offset + row < count) {
                         selected = offset + row;
                         if (event.button.clicks >= 2) command = HOST_MANAGER_START;
                     } else {
@@ -620,16 +732,17 @@ int plat_run_instance_manager(const char *executable)
 
         if (close) {
             redraw = 1;
-            library_menu = 0;
+            menu = 0;
             if (child) snprintf(message, sizeof message, "Close or suspend the running Blink603 first.");
             else { result = 0; break; }
         }
 
         if (command == HOST_MANAGER_ABOUT) {
-            library_menu = 0;
+            menu = 0;
             if (ui_run_about(window, manager_interrupted) == -2 && !child) { result = 0; break; }
             redraw = 1;
         } else if (command == HOST_MANAGER_PREFERENCES) {
+            menu = 0;
             const int saved = ui_run_preferences(window, manager_interrupted);
             if (saved == -2 && !child) { result = 0; break; }
             if (saved < 0)
@@ -637,9 +750,10 @@ int plat_run_instance_manager(const char *executable)
             else if (saved > 0)
                 snprintf(message, sizeof message, "Preferences saved.");
             redraw = 1;
-        } else if (command == HOST_MANAGER_LIBRARY_MENU) {
-            library_menu = !library_menu;
-            library_focus = child ? (*instance_path ? HOST_MANAGER_FOLDER : 0) : HOST_MANAGER_LIBRARY;
+        } else if (command == HOST_MANAGER_LIBRARY_MENU || command == HOST_MANAGER_APP_MENU ||
+                   (command == HOST_MANAGER_INSTANCE_MENU && *instance_path)) {
+            menu = menu == command ? 0 : command;
+            menu_focus = manager_step_menu(menu, 0, 1, child != 0, *instance_path != 0, can_add_cd);
             if (searching) {
                 searching = 0;
                 SDL_StopTextInput();
@@ -684,7 +798,6 @@ int plat_run_instance_manager(const char *executable)
                 snprintf(message, sizeof message, "Could not refresh the instance library.");
             refilter = details_stale = 1;
         } else if (command == HOST_MANAGER_LIBRARY && !child) {
-            library_menu = 0;
             char chosen[PATH_MAX];
             const int picked = run_file_picker(window, root, FILE_PICK_LIBRARY, chosen,
                                                sizeof chosen, manager_interrupted);
@@ -711,7 +824,6 @@ int plat_run_instance_manager(const char *executable)
                 snprintf(message, sizeof message, "Could not show the library picker.");
             }
         } else if (command == HOST_MANAGER_FOLDER && *instance_path) {
-            library_menu = 0;
             if (manager_open_folder(instance_path) != 0)
                 snprintf(message, sizeof message, "Could not open the instance folder.");
             else
@@ -739,6 +851,9 @@ int plat_run_instance_manager(const char *executable)
                 else if (!*remaining)
                     snprintf(message, sizeof message, "Could not refresh the instance library.");
             }
+        } else if (command == HOST_MANAGER_ADD_CD && !child && can_add_cd) {
+            manager_add_cd_drive(instance_path, message, sizeof message);
+            details_stale = redraw = 1;
         } else if (command == HOST_MANAGER_SETTINGS && !child && count) {
             char directory[PATH_MAX];
             memcpy(wanted, shown[selected]->id, sizeof wanted);
@@ -757,6 +872,9 @@ int plat_run_instance_manager(const char *executable)
             }
             if (was_searching) SDL_StartTextInput();
         } else if (command == HOST_MANAGER_START && !child && count) {
+            const int recovered = manager_recover_guest_tools(window, instance_path, message, sizeof message);
+            if (recovered == -2) { result = 0; break; }
+            if (recovered > 0) continue;
             char directory[PATH_MAX];
             const int error = bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0
                 ? errno : manager_spawn(&child, executable, directory);

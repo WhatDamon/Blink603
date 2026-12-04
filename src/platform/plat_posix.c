@@ -4,6 +4,8 @@
 #include "platform/serial_backend.h"
 #include "platform/input_joystick.h"
 #include "config/instances.h"
+#include "config/guest_tools.h"
+#include "core/native_state.h"
 #include "blink603_version.h"
 
 #include <errno.h>
@@ -1708,7 +1710,108 @@ int plat_run_hardware_settings(bebox_hardware_settings *settings, int (*interrup
 #endif
 }
 
+#if defined(BEBOX_HAVE_SDL2)
+static int guest_tools_offer(SDL_Window *owner, const char *title, const char *message,
+                             const char *accept, const char *dismiss, int (*interrupted)(void))
+{
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, dismiss}, {0, 1, accept}
+    };
+    return paint_offer(owner, title, message, buttons, accept ? 2 : 1, interrupted);
+}
+
+static int find_guest_tools(const char *pinned_path, bebox_guest_tools *tools, char *error, size_t size)
+{
+    char app_dir[PATH_MAX];
+    return bebox_guest_tools_find(plat_app_dir(app_dir, sizeof app_dir) == 0 ? app_dir : NULL,
+                                  pinned_path, tools, error, size);
+}
+
+static int choose_guest_tools(SDL_Window *owner, bebox_guest_tools *tools, int (*interrupted)(void))
+{
+    char error[160];
+    if (find_guest_tools(NULL, tools, error, sizeof error) == 0) return 1;
+    const char *message = "The Guest Tools installer is unavailable. If you have a copy, choose it to continue.";
+    for (;;) {
+        const int choice = guest_tools_offer(owner, "Install Guest Tools", message,
+                                             "Choose Installer...", "Cancel", interrupted);
+        if (choice <= 0) return choice;
+        char picked[PATH_MAX];
+        const int result = run_file_picker(owner, NULL, FILE_PICK_CD, picked, sizeof picked, interrupted);
+        if (result <= 0) return result;
+        if (bebox_guest_tools_import(picked, tools, error, sizeof error) == 0) return 1;
+        message = "Could not use that file. Choose a Blink603 Guest Tools disc image to try again.";
+    }
+}
+
+static int guest_tools_connected(SDL_Window *owner, int (*interrupted)(void))
+{
+    return guest_tools_offer(owner, "Guest Tools Disc Inserted",
+        "In BeOS, mount BLINK603_TOOLS from the desktop's Mount menu.\n"
+        "Run this command in Terminal.\n"
+        "sh /BLINK603_TOOLS/INSTALL.SH bbvideo",
+        NULL, "Continue", interrupted);
+}
+
+static int guest_tools_disc_mounted(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    const size_t prefix = sizeof BEBOX_GUEST_TOOLS_PIN_PREFIX - 1;
+    if (!slash || (size_t)(slash + 1 - path) < prefix) return 0;
+    const char *pin = slash + 1 - prefix;
+    return (pin == path || pin[-1] == '/') && bebox_guest_tools_is_pinned_path(pin);
+}
+#endif
+
 #include "instance_manager.inc"
+
+int plat_install_guest_tools(const plat_cd_slot *slots, unsigned count, const char *instance,
+                             int (*apply)(void *, unsigned, const char *, char *, size_t),
+                             void *user, int (*interrupted)(void))
+{
+#if defined(BEBOX_HAVE_SDL2)
+    SDL_Window *owner = g_video.win;
+    if (!owner || !slots || !apply) return -1;
+    if (!count)
+        return guest_tools_offer(owner, "Install Guest Tools", instance
+            ? "This machine needs a CD drive. Shut down BeOS, choose Add CD drive in the instance's menu, then start BeOS again."
+            : "This machine needs a CD drive. Shut down BeOS and add a CD drive before trying again.",
+            NULL, "OK", interrupted);
+
+    unsigned drive = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const char *mounted = slots[i].mounted;
+        if (!mounted) {
+            if (slots[drive].mounted) drive = i;
+        } else if (guest_tools_disc_mounted(mounted)) {
+            return guest_tools_connected(owner, interrupted);
+        }
+    }
+
+    bebox_guest_tools tools;
+    const int choice = choose_guest_tools(owner, &tools, interrupted);
+    if (choice <= 0) return choice;
+    if (slots[drive].mounted) {
+        const char *name = strrchr(slots[drive].mounted, '/');
+        char message[220];
+        snprintf(message, sizeof message, "Replace the disc in the CD drive with Guest Tools?\nCurrent disc: %.125s",
+                 name ? name + 1 : slots[drive].mounted);
+        const int replace = guest_tools_offer(owner, "Install Guest Tools", message,
+                                               "Replace Disc", "Cancel", interrupted);
+        if (replace <= 0) return replace;
+    }
+    char path[PATH_MAX], error[160] = "";
+    const int pinned = instance ? bebox_guest_tools_pin(&tools, instance, path, sizeof path, error, sizeof error)
+                                : bebox_guest_tools_pin_shared(&tools, path, sizeof path, error, sizeof error);
+    if (pinned != 0 || apply(user, slots[drive].id, path, error, sizeof error) != 0)
+        return guest_tools_offer(owner, "Install Guest Tools",
+            pinned != 0 ? "Could not prepare the Guest Tools disc." : error,
+            NULL, "OK", interrupted);
+    return guest_tools_connected(owner, interrupted);
+#else
+    return -1;
+#endif
+}
 
 int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
                        int (*apply)(void *, unsigned, const char *, char *, size_t),

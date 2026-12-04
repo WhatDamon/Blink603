@@ -18,8 +18,8 @@ archive=
 for name in TOOLS.TGZ "TOOLS.TGZ;1" tools.tgz "tools.tgz;1"; do
     if [ -f "$media/$name" ]; then archive=$media/$name; break; fi
 done
-if [ -z "$archive" ]; then
-    echo "TOOLS.TGZ is missing from the guest tools CD." >&2
+if [ "$component" = voodoo ] && [ -z "$archive" ]; then
+    echo "This Guest Tools CD does not contain the Voodoo tools." >&2
     exit 1
 fi
 
@@ -47,9 +47,13 @@ if [ "$upgrade" = no ] && { [ -e "$root/$component" ] || [ -L "$root/$component"
     echo "$component is already installed in $root." >&2
     exit 1
 fi
-gunzip -t "$archive"
-(cd "$lock" && gunzip -c "$archive" | tar xf - "$member")
 driver=$lock/$member
+if [ "$component" = voodoo ]; then
+    gunzip -t "$archive"
+    (cd "$lock" && gunzip -c "$archive" | tar xf - "$member")
+else
+    mkdir -p "$driver"
+fi
 
 check_destination()
 {

@@ -1158,6 +1158,7 @@ int machine_attach_scsi(machine *m, int id, const char *path)
 {
     if (id < 0 || id >= SCSI_MAX_ID || m->scsi.tgt[id].present) return -1;
     if (!path || !*path) return 0;
+    if (!strcmp(path, BEBOX_EMPTY_SCSI_CD)) return machine_attach_empty_cd(m, id, 2048);
 
     bebox_disk *dk = &m->scsi_media[id];
     if (bebox_disk_open(dk, path) != 0) {

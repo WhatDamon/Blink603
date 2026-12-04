@@ -10,6 +10,10 @@ if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 project(blink603 VERSION 0.1.0 LANGUAGES C CXX)
 set(BLINK603_BUILD_NUMBER "1" CACHE STRING "Numeric macOS bundle build number")
+set(BLINK603_GUEST_TOOLS_ISO "" CACHE FILEPATH "Guest Tools ISO to include in release packages")
+set(BLINK603_GUEST_TOOLS_VERSION "" CACHE STRING "Version of the Guest Tools ISO")
+set(BLINK603_GUEST_TOOLS_NOTICES "" CACHE FILEPATH "Distribution notices for the Guest Tools ISO")
+set(BLINK603_GUEST_TOOLS_SHA256 "" CACHE STRING "Expected SHA-256 of the Guest Tools ISO")
 
 find_package(Git QUIET)
 set(version_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -67,6 +71,7 @@ add_library(bebox_platform STATIC
     src/config/bebox_cfg.c
     src/config/machine_setup.c
     src/config/instances.c
+    src/config/guest_tools.c
     src/disk/disk.c
     src/disk/export.c
     src/disk/bfs.c
@@ -188,6 +193,19 @@ if(SDL2_FOUND)
     endforeach()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_custom_target(guest_tools_resources
+        COMMAND ${CMAKE_COMMAND}
+            "-DBLINK603_GUEST_TOOLS_ISO=${BLINK603_GUEST_TOOLS_ISO}"
+            "-DBLINK603_GUEST_TOOLS_VERSION=${BLINK603_GUEST_TOOLS_VERSION}"
+            "-DBLINK603_GUEST_TOOLS_NOTICES=${BLINK603_GUEST_TOOLS_NOTICES}"
+            "-DBLINK603_GUEST_TOOLS_SHA256=${BLINK603_GUEST_TOOLS_SHA256}"
+            "-DBLINK603_GUEST_TOOLS_DEST=$<TARGET_FILE_DIR:blink603>/share/blink603/guest-tools"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageGuestTools.cmake"
+        DEPENDS blink603
+        VERBATIM)
+endif()
+
 if(APPLE AND SDL2_FOUND AND SLIRP_FOUND)
     target_link_options(blink603 PRIVATE "LINKER:-headerpad_max_install_names")
     pkg_get_variable(SDL3_LIBDIR sdl3 libdir)
@@ -201,6 +219,10 @@ if(APPLE AND SDL2_FOUND AND SLIRP_FOUND)
             "-DBLINK603_BASE_VERSION=${PROJECT_VERSION}"
             "-DBLINK603_VERSION_FILE=${version_dir}/blink603-version.txt"
             "-DBLINK_BUNDLE=$<TARGET_FILE_DIR:blink603>/Blink603.app"
+            "-DBLINK603_GUEST_TOOLS_ISO=${BLINK603_GUEST_TOOLS_ISO}"
+            "-DBLINK603_GUEST_TOOLS_VERSION=${BLINK603_GUEST_TOOLS_VERSION}"
+            "-DBLINK603_GUEST_TOOLS_NOTICES=${BLINK603_GUEST_TOOLS_NOTICES}"
+            "-DBLINK603_GUEST_TOOLS_SHA256=${BLINK603_GUEST_TOOLS_SHA256}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Bundle.cmake"
         DEPENDS blink603
         VERBATIM)

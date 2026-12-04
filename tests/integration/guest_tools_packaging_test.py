@@ -1,0 +1,98 @@
+"""Check optional Guest Tools packaging without third-party driver files."""
+
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def test_stage(cmake, root, work):
+    resource = work / "share" / "blink603" / "guest-tools"
+    script = root / "cmake" / "StageGuestTools.cmake"
+    source = work / "local.iso"
+    block = 2048
+    image = bytearray(19 * block)
+    primary = memoryview(image)[16 * block:17 * block]
+    primary[:7] = b"\x01CD001\x01"
+    primary[40:72] = b"BLINK603_TOOLS".ljust(32, b"\0")
+    primary[80] = primary[87] = 19
+    primary[129] = primary[130] = 8
+    primary[156] = 34
+    primary[158] = primary[165] = 18
+    primary[167] = primary[172] = 8
+    primary[181] = 2
+    image[17 * block:17 * block + 7] = b"\xffCD001\x01"
+    source.write_bytes(image)
+    notices = work / "notices.txt"
+    notices.write_text("Synthetic test image.\n")
+    digest = hashlib.sha256(image).hexdigest()
+
+    def stage(*options):
+        return subprocess.run(
+            [cmake, f"-DBLINK603_GUEST_TOOLS_DEST={resource}", *options, "-P", str(script)],
+            capture_output=True, text=True, timeout=15)
+
+    args = (f"-DBLINK603_GUEST_TOOLS_ISO={source}", "-DBLINK603_GUEST_TOOLS_VERSION=1.2.3",
+            f"-DBLINK603_GUEST_TOOLS_NOTICES={notices}")
+    good = stage(*args, f"-DBLINK603_GUEST_TOOLS_SHA256={digest}")
+    assert good.returncode == 0, good.stderr
+    assert (resource / "Blink603-Guest-Tools.iso").read_bytes() == image
+    assert (resource / "manifest.txt").read_text() == f"version=1.2.3\nsha256={digest}\n"
+    assert (resource / "NOTICE.txt").read_bytes() == notices.read_bytes()
+    bad = stage(*args, f"-DBLINK603_GUEST_TOOLS_SHA256={'0' * 64}")
+    assert bad.returncode != 0 and "SHA-256" in bad.stderr, bad.stderr
+    assert (resource / "Blink603-Guest-Tools.iso").read_bytes() == image
+    omitted = stage()
+    assert omitted.returncode == 0, omitted.stderr
+    assert not resource.exists()
+
+
+def test_bbvideo_only(cli, work):
+    result = subprocess.run([sys.executable, str(cli), "--help"], capture_output=True,
+                            text=True, timeout=15)
+    assert "--bbvideo-only" in result.stdout
+    result = subprocess.run([sys.executable, str(cli), str(work / "missing.iso"),
+                             str(work / "output.iso"), "--bbvideo-only", "--cirrus", "patch.sh"],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "--cirrus" in result.stderr, result.stderr
+
+
+def test_bbvideo_install(root, work):
+    config = work / "guest config"
+    script = work / "INSTALL.SH"
+    installed = config / "add-ons" / "app_server" / "bbvideo"
+    installer = (root / "tools" / "guest" / "install.sh").read_text()
+    # Redirect the guest path and exercise the prebuilt add-on route on the host.
+    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"')
+                      .replace("[ -f /boot/develop/etc/makefile-engine ]", "false"))
+    binary = work / "BBVIDEO.BIN"
+    binary.write_bytes(b"initial add-on")
+
+    def run(*arguments):
+        env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config))
+        return subprocess.run(["sh", str(script), *arguments], capture_output=True,
+                              text=True, env=env, timeout=15)
+
+    initial = run("bbvideo")
+    assert initial.returncode == 0, initial.stderr
+    assert installed.read_bytes() == b"initial add-on"
+    binary.write_bytes(b"updated add-on")
+    updated = run("bbvideo", "--upgrade")
+    assert updated.returncode == 0, updated.stderr
+    assert installed.read_bytes() == b"updated add-on"
+    backup, = (config / "blink603-tools").glob("bbvideo.previous-*")
+    assert backup.read_bytes() == b"initial add-on"
+    missing = run("voodoo")
+    assert missing.returncode != 0 and "does not contain the Voodoo tools" in missing.stderr
+
+
+if __name__ == "__main__":
+    cmake, source = sys.argv[1:]
+    root = Path(source)
+    with tempfile.TemporaryDirectory(prefix="blink603-tools-package-") as temp:
+        work = Path(temp)
+        test_stage(cmake, root, work)
+        test_bbvideo_only(root / "tools" / "guest" / "build_cd.py", work)
+        test_bbvideo_install(root, work)

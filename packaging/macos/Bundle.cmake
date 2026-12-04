@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 include(BundleUtilities)
 include("${CMAKE_CURRENT_LIST_DIR}/VerifyDeploymentTarget.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/StageGuestTools.cmake")
 
 if(NOT BLINK_DEPLOYMENT_TARGET MATCHES "^[0-9]+(\\.[0-9]+)+$")
     message(FATAL_ERROR "Set CMAKE_OSX_DEPLOYMENT_TARGET to a numeric macOS version.")
@@ -20,6 +21,7 @@ file(REMOVE_RECURSE "${staging}")
 file(MAKE_DIRECTORY "${contents}/MacOS" "${frameworks}" "${resources}")
 configure_file("${BLINK_BINARY}" "${contents}/MacOS/blink603" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/Info.plist.in" "${contents}/Info.plist" @ONLY)
+blink603_stage_guest_tools("${resources}/GuestTools")
 
 set(project_root "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(legal "${resources}/Legal")

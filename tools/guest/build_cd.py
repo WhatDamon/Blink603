@@ -33,7 +33,7 @@ def add_bbvideo_sources(payload, media, work):
         shutil.copyfile(source / name, media / disc_name)
 
 
-def build_cd(source, output, cirrus, bbvideo_binary=None):
+def build_cd(source, output, cirrus, bbvideo_binary=None, *, bbvideo_only=False):
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     with source.open("rb") as stream:
@@ -48,10 +48,11 @@ def build_cd(source, output, cirrus, bbvideo_binary=None):
         media.mkdir()
         original = root / "upstream.iso"
         original.write_bytes(source_bytes)
-        with (media / "TOOLS.TGZ").open("wb") as payload:
+        payload_path = root / "upstream-tools.tgz" if bbvideo_only else media / "TOOLS.TGZ"
+        with payload_path.open("wb") as payload:
             subprocess.run(["bsdtar", "-xOf", original, "tools.tgz"], stdout=payload,
                            check=True, timeout=30)
-        add_bbvideo_sources(media / "TOOLS.TGZ", media, root)
+        add_bbvideo_sources(payload_path, media, root)
         shutil.copyfile(HERE / "install.sh", media / "INSTALL.SH")
         shutil.copyfile(HERE / "README.txt", media / "README.TXT")
         if cirrus:
@@ -80,9 +81,13 @@ def main():
     parser.add_argument("output", type=Path, help="path for the new ISO")
     parser.add_argument("--cirrus", type=Path, help="optional local cirrus4mb.sh")
     parser.add_argument("--bbvideo-binary", type=Path, help="optional bbvideo add-on built on BeOS R4.5.2")
+    parser.add_argument("--bbvideo-only", action="store_true", help="build a CD containing only bbvideo tools")
     args = parser.parse_args()
+    if args.bbvideo_only and args.cirrus:
+        parser.error("--cirrus cannot be used with --bbvideo-only")
     try:
-        build_cd(args.source.resolve(), args.output.absolute(), args.cirrus, args.bbvideo_binary)
+        build_cd(args.source.resolve(), args.output.absolute(), args.cirrus, args.bbvideo_binary,
+                 bbvideo_only=args.bbvideo_only)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
 

@@ -59,6 +59,28 @@ The Linux CI archive includes the executable and license notices. The
 executable loads its shared libraries from the host. Run `ldd ./blink603`
 in the extracted archive on the target system to check for missing libraries.
 
+## Include a Guest Tools ISO in a release package
+
+Configure the release with an ISO approved for redistribution, its version,
+and the accompanying notices. Replace `EXPECTED_SHA256` with the image checksum.
+
+```sh
+cmake --preset release \
+  -DBLINK603_GUEST_TOOLS_ISO=/path/to/Blink603-Guest-Tools.iso \
+  -DBLINK603_GUEST_TOOLS_VERSION=1.0.0 \
+  -DBLINK603_GUEST_TOOLS_NOTICES=/path/to/NOTICE.txt \
+  -DBLINK603_GUEST_TOOLS_SHA256=EXPECTED_SHA256
+```
+
+On macOS, run `cmake --build --preset macos-app` to include the ISO in
+`Blink603.app/Contents/Resources/GuestTools/` before signing. On Linux, run
+`cmake --build --preset release --target guest_tools_resources` and archive
+`share/blink603/guest-tools/` alongside the executable. Both layouts contain
+`Blink603-Guest-Tools.iso`, `manifest.txt` with its version and SHA-256, and
+`NOTICE.txt`. Leave the four variables empty for a package without the ISO.
+The GitHub Actions workflow accepts the corresponding HTTPS URLs, version,
+and checksum when started manually.
+
 ## Development builds and tests
 
 Run the development suite from the repository root with Python 3.8 or later

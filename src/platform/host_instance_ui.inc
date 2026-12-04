@@ -3,52 +3,113 @@ enum {
     MANAGER_SEARCH_Y = 56, MANAGER_LIST_Y = 94, MANAGER_ROW_HEIGHT = 40,
     MANAGER_STATUS_HEIGHT = 24, MANAGER_BUTTON_HEIGHT = 28,
     MANAGER_NAME_FIELD_Y = 42, MANAGER_NAME_BUTTON_Y = 110,
-    MANAGER_MENU_X = 6, MANAGER_MENU_WIDTH = 350,
-    MANAGER_MENU_ITEMS_Y = 30, MANAGER_MENU_ITEM_HEIGHT = 24,
-    MANAGER_MENU_HEIGHT = MANAGER_MENU_ITEMS_Y + HOST_MANAGER_LIBRARY_ACTIONS * MANAGER_MENU_ITEM_HEIGHT + 6,
-    MANAGER_ICON_NONE = -2, MANAGER_ICON_ADD = -1
+    MANAGER_LIBRARY_X = 6, MANAGER_LIBRARY_WIDTH = 350,
+    MANAGER_MENU_WIDTH = 170, MANAGER_MENU_ITEM_HEIGHT = 26, MANAGER_MENU_INSET = 4,
+    MANAGER_DETAIL_X = MANAGER_SIDEBAR + 18, MANAGER_DETAIL_ACTION_Y = 93,
+    MANAGER_DETAIL_SHIFT = 36, MANAGER_LIST_ICON_SIZE = 26,
+    MANAGER_ICON_MORE = -4, MANAGER_ICON_MENU = -3, MANAGER_ICON_NONE = -2, MANAGER_ICON_ADD = -1
 };
 
 static const struct settings_box manager_new = {12, 9, 76, MANAGER_BUTTON_HEIGHT};
-static const struct settings_box manager_start = {98, 9, 94, MANAGER_BUTTON_HEIGHT};
-static const struct settings_box manager_settings = {202, 9, 100, MANAGER_BUTTON_HEIGHT};
-static const struct settings_box manager_rename = {312, 9, 94, MANAGER_BUTTON_HEIGHT};
-static const struct settings_box manager_delete = {416, 9, 96, MANAGER_BUTTON_HEIGHT};
+static const struct settings_box manager_start = {
+    MANAGER_DETAIL_X, MANAGER_DETAIL_ACTION_Y, 94, MANAGER_BUTTON_HEIGHT
+};
+static const struct settings_box manager_settings = {
+    MANAGER_DETAIL_X + 102, MANAGER_DETAIL_ACTION_Y, 106, MANAGER_BUTTON_HEIGHT
+};
+static const struct settings_box manager_more = {
+    MANAGER_DETAIL_X + 216, MANAGER_DETAIL_ACTION_Y, 36, MANAGER_BUTTON_HEIGHT
+};
 static const struct settings_box manager_search = {12, MANAGER_SEARCH_Y, 206, 28};
-static const struct {
+
+struct manager_menu_item {
     int action;
     const char *label;
-} manager_library_items[HOST_MANAGER_LIBRARY_ACTIONS] = {
-    {HOST_MANAGER_LIBRARY, "Choose library..."},
-    {HOST_MANAGER_FOLDER, "Open instance folder"},
 };
 
-int host_manager_library_action(unsigned row)
+static const struct manager_menu_item manager_library_items[] = {
+    {HOST_MANAGER_LIBRARY, "Choose library..."}, {0, NULL}
+};
+static const struct manager_menu_item manager_app_items[] = {
+    {HOST_MANAGER_PREFERENCES, "Preferences..."}, {HOST_MANAGER_ABOUT, "About Blink603"}, {0, NULL}
+};
+static const struct manager_menu_item manager_instance_items[] = {
+    {HOST_MANAGER_RENAME, "Rename..."}, {HOST_MANAGER_FOLDER, "Open instance folder"},
+    {HOST_MANAGER_ADD_CD, "Add CD drive"},
+    {HOST_MANAGER_DELETE, "Delete..."}, {0, NULL}
+};
+
+static const struct manager_menu_item *manager_menu_items(int menu)
 {
-    return manager_library_items[row].action;
+    switch (menu) {
+    case HOST_MANAGER_LIBRARY_MENU: return manager_library_items;
+    case HOST_MANAGER_APP_MENU: return manager_app_items;
+    case HOST_MANAGER_INSTANCE_MENU: return manager_instance_items;
+    default: return NULL;
+    }
 }
 
-int host_manager_library_enabled(int action, int running, int has_instance)
+int host_manager_menu_action(int menu, unsigned row)
+{
+    const struct manager_menu_item *item = manager_menu_items(menu);
+    if (!item) return 0;
+    while (row && item->action) { ++item; --row; }
+    return item->action;
+}
+
+int host_manager_menu_enabled(int action, int running, int has_instance, int can_add_cd)
 {
     switch (action) {
     case HOST_MANAGER_LIBRARY: return !running;
+    case HOST_MANAGER_PREFERENCES:
+    case HOST_MANAGER_ABOUT: return 1;
+    case HOST_MANAGER_RENAME:
+    case HOST_MANAGER_DELETE: return has_instance && !running;
     case HOST_MANAGER_FOLDER: return has_instance;
+    case HOST_MANAGER_ADD_CD: return has_instance && !running && can_add_cd;
     default: return 0;
     }
 }
 
 static struct settings_box manager_library_button(unsigned height)
 {
-    return (struct settings_box){MANAGER_MENU_X, height - MANAGER_STATUS_HEIGHT + 1,
+    return (struct settings_box){MANAGER_LIBRARY_X, height - MANAGER_STATUS_HEIGHT + 1,
                                  76, MANAGER_STATUS_HEIGHT - 2};
 }
 
-static struct settings_box manager_menu_row(unsigned height, unsigned row)
+static struct settings_box manager_app_button(unsigned width)
 {
-    return (struct settings_box){MANAGER_MENU_X + 4,
-                                 height - MANAGER_STATUS_HEIGHT - MANAGER_MENU_HEIGHT +
-                                     MANAGER_MENU_ITEMS_Y + row * MANAGER_MENU_ITEM_HEIGHT,
-                                 MANAGER_MENU_WIDTH - 8, MANAGER_MENU_ITEM_HEIGHT};
+    return (struct settings_box){width - MANAGER_MARGIN - 78, 9, 78, MANAGER_BUTTON_HEIGHT};
+}
+
+static struct settings_box manager_menu_button(int menu, unsigned width, unsigned height)
+{
+    if (menu == HOST_MANAGER_APP_MENU) return manager_app_button(width);
+    if (menu == HOST_MANAGER_INSTANCE_MENU) return manager_more;
+    return manager_library_button(height);
+}
+
+static struct settings_box manager_menu_box(int menu, unsigned width, unsigned height)
+{
+    const struct settings_box button = manager_menu_button(menu, width, height);
+    unsigned count = 0;
+    while (host_manager_menu_action(menu, count)) ++count;
+    const unsigned rows_height = count * MANAGER_MENU_ITEM_HEIGHT + 2 * MANAGER_MENU_INSET;
+    if (menu == HOST_MANAGER_LIBRARY_MENU) {
+        const unsigned menu_height = rows_height + 26;
+        return (struct settings_box){button.x, height - MANAGER_STATUS_HEIGHT - menu_height,
+                                     MANAGER_LIBRARY_WIDTH, menu_height};
+    }
+    return (struct settings_box){button.x + button.w - MANAGER_MENU_WIDTH, button.y + button.h + 4,
+                                 MANAGER_MENU_WIDTH, rows_height};
+}
+
+static struct settings_box manager_menu_row(int menu, struct settings_box box, unsigned row)
+{
+    const unsigned header = menu == HOST_MANAGER_LIBRARY_MENU ? 26 : 0;
+    return (struct settings_box){box.x + MANAGER_MENU_INSET,
+                                 box.y + header + MANAGER_MENU_INSET + row * MANAGER_MENU_ITEM_HEIGHT,
+                                 box.w - 2 * MANAGER_MENU_INSET, MANAGER_MENU_ITEM_HEIGHT};
 }
 
 static const struct settings_box manager_name_field = {
@@ -66,12 +127,15 @@ unsigned host_manager_visible(unsigned height)
     return (height - MANAGER_STATUS_HEIGHT - MANAGER_LIST_Y) / MANAGER_ROW_HEIGHT;
 }
 
-int host_manager_library_hit(unsigned height, int x, int y)
+int host_manager_menu_hit(int menu, unsigned width, unsigned height, int x, int y)
 {
-    if (settings_contains(manager_library_button(height), x, y)) return HOST_MANAGER_LIBRARY_MENU;
-    for (unsigned row = 0; row < HOST_MANAGER_LIBRARY_ACTIONS; ++row)
-        if (settings_contains(manager_menu_row(height, row), x, y))
-            return host_manager_library_action(row);
+    const struct manager_menu_item *items = manager_menu_items(menu);
+    if (!items) return 0;
+    if (settings_contains(manager_menu_button(menu, width, height), x, y)) return menu;
+    const struct settings_box box = manager_menu_box(menu, width, height);
+    for (unsigned row = 0; items[row].action; ++row)
+        if (settings_contains(manager_menu_row(menu, box, row), x, y))
+            return items[row].action;
     return 0;
 }
 
@@ -83,25 +147,13 @@ int host_manager_name_hit(int x, int y)
     return 0;
 }
 
-static struct settings_box manager_about_button(unsigned width)
-{
-    return (struct settings_box){width - MANAGER_MARGIN - 82, 9, 82, MANAGER_BUTTON_HEIGHT};
-}
-
-static struct settings_box manager_preferences_button(unsigned width)
-{
-    return (struct settings_box){width - MANAGER_MARGIN - 82 - 10 - 120, 9, 120, MANAGER_BUTTON_HEIGHT};
-}
-
 int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row)
 {
     if (settings_contains(manager_new, x, y)) return HOST_MANAGER_NEW;
     if (settings_contains(manager_start, x, y)) return HOST_MANAGER_START;
     if (settings_contains(manager_settings, x, y)) return HOST_MANAGER_SETTINGS;
-    if (settings_contains(manager_rename, x, y)) return HOST_MANAGER_RENAME;
-    if (settings_contains(manager_delete, x, y)) return HOST_MANAGER_DELETE;
-    if (settings_contains(manager_about_button(width), x, y)) return HOST_MANAGER_ABOUT;
-    if (settings_contains(manager_preferences_button(width), x, y)) return HOST_MANAGER_PREFERENCES;
+    if (settings_contains(manager_more, x, y)) return HOST_MANAGER_INSTANCE_MENU;
+    if (settings_contains(manager_app_button(width), x, y)) return HOST_MANAGER_APP_MENU;
     if (settings_contains(manager_search, x, y)) return HOST_MANAGER_SEARCH;
     if (settings_contains(manager_library_button(height), x, y)) return HOST_MANAGER_LIBRARY_MENU;
     if (dialog_hit(x, y, 0, MANAGER_LIST_Y,
@@ -120,13 +172,19 @@ static void manager_button(struct panel p, struct settings_box box, const char *
     const uint32_t ink = primary && enabled ? dialog_bg : enabled ? dialog_ink : dialog_muted;
     dialog_box(p, box.x, box.y, box.w, box.h, primary && enabled ? dialog_accent : dialog_border, fill);
     const unsigned label_width = text_width(label);
-    const unsigned icon_slot = icon == MANAGER_ICON_NONE ? 0 : TOOLBAR_ICON_SIZE + 6;
+    const unsigned icon_slot = icon == MANAGER_ICON_NONE ? 0 : TOOLBAR_ICON_SIZE + (*label ? 6 : 0);
     const unsigned x = box.x + (box.w - label_width - icon_slot) / 2;
     const unsigned icon_y = box.y + (box.h - TOOLBAR_ICON_SIZE) / 2;
     if (icon == MANAGER_ICON_ADD) {
         const unsigned center = TOOLBAR_ICON_SIZE / 2;
         rectangle(p, x + center - 5, icon_y + center - 1, 10, 2, ink);
         rectangle(p, x + center - 1, icon_y + center - 5, 2, 10, ink);
+    } else if (icon == MANAGER_ICON_MORE) {
+        for (unsigned i = 0; i < 3; ++i)
+            rectangle(p, x + 2 + 4 * i, icon_y + 6, 2, 2, ink);
+    } else if (icon == MANAGER_ICON_MENU) {
+        for (unsigned i = 0; i < 3; ++i)
+            rectangle(p, x + 2, icon_y + 2 + 4 * i, 10, 2, ink);
     } else if (icon != MANAGER_ICON_NONE) {
         draw_toolbar_icon(p, x, icon_y, (enum toolbar_icon)icon, ink);
     }
@@ -213,8 +271,10 @@ static void manager_draw_list(struct panel p, const host_manager_view *view)
             rectangle(p, 0, y, MANAGER_SIDEBAR, MANAGER_ROW_HEIGHT, dialog_selected);
             rectangle(p, 0, y, 3, MANAGER_ROW_HEIGHT, BE_BLUE);
         }
-        dialog_box(p, 12, y + 7, 26, 26, dialog_border, dialog_bg);
-        draw_toolbar_icon(p, 17, y + 12, ICON_WINDOW, dialog_accent);
+        const unsigned icon_x = MANAGER_MARGIN, icon_y = y + (MANAGER_ROW_HEIGHT - MANAGER_LIST_ICON_SIZE) / 2;
+        const unsigned inset = (MANAGER_LIST_ICON_SIZE - TOOLBAR_ICON_SIZE) / 2;
+        dialog_box(p, icon_x, icon_y, MANAGER_LIST_ICON_SIZE, MANAGER_LIST_ICON_SIZE, dialog_border, dialog_bg);
+        draw_toolbar_icon(p, icon_x + inset, icon_y + inset, ICON_WINDOW, dialog_accent);
         manager_short_text(p, 46, y + 3, item->name, dialog_ink);
         const int active = !strcmp(item->id, view->running);
         const uint32_t state = active ? UINT32_C(0xff7ed7a7) :
@@ -245,7 +305,7 @@ static void manager_detail_line(struct panel p, unsigned x, unsigned y, const ch
 
 static void manager_draw_details(struct panel p, const host_manager_view *view)
 {
-    const unsigned left = MANAGER_SIDEBAR + 18, right = p.width - 16;
+    const unsigned left = MANAGER_DETAIL_X, right = p.width - 16;
     if (!view->count) {
         heading(p, left, 59, view->total ? "No search results" : "Create an instance", dialog_ink);
         text(p, left, 94, view->total ? "Try a different instance name." :
@@ -259,7 +319,11 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
     title.width = right - text_width(status) - 12;
     heading(title, left, 58, selected->name, dialog_ink);
     text(p, right - text_width(status), 62, status, dialog_muted);
-    rectangle(p, left, 94, right - left, 1, dialog_border);
+    const int enabled = !*view->running;
+    manager_button(p, manager_start, selected->suspended ? "Resume" : "Start", ICON_PLAY, 1, enabled);
+    manager_button(p, manager_settings, "Settings...", ICON_SETTINGS, 0, enabled);
+    manager_button(p, manager_more, "", MANAGER_ICON_MORE, 0, *view->instance_path != 0);
+    rectangle(p, left, 94 + MANAGER_DETAIL_SHIFT, right - left, 1, dialog_border);
     const unsigned path_y = p.height - MANAGER_STATUS_HEIGHT - 23;
     struct panel path = p;
     path.width = right;
@@ -271,16 +335,17 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
     const unsigned area = right - left;
     const unsigned preview_width = area * 44 / 100;
     const unsigned preview_left = right - preview_width;
-    const unsigned available_height = p.height - MANAGER_STATUS_HEIGHT - 160;
+    const unsigned available_height = path_y - (128 + MANAGER_DETAIL_SHIFT) - 9;
     const unsigned fit_height = preview_width * 3 / 4;
     const unsigned preview_height = available_height < fit_height ? available_height : fit_height;
-    text(p, preview_left, 106, "Last screenshot", dialog_muted);
-    dialog_box(p, preview_left, 128, preview_width, preview_height, dialog_border, HOST_UI_IDLE_RGB | 0xff000000u);
+    const unsigned preview_y = 128 + MANAGER_DETAIL_SHIFT;
+    text(p, preview_left, 106 + MANAGER_DETAIL_SHIFT, "Last screenshot", dialog_muted);
+    dialog_box(p, preview_left, preview_y, preview_width, preview_height, dialog_border, HOST_UI_IDLE_RGB | 0xff000000u);
     const host_manager_preview image = view->preview;
     if (!image.pixels) {
         const char *placeholder = "No screenshot yet";
         text(p, preview_left + (preview_width - text_width(placeholder)) / 2,
-             128 + (preview_height - 16) / 2, placeholder, dialog_muted);
+             preview_y + (preview_height - 16) / 2, placeholder, dialog_muted);
     } else {
         const unsigned room_w = (preview_width - 2) * p.scale;
         const unsigned room_h = (preview_height - 2) * p.scale;
@@ -292,7 +357,7 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
         if (!w) w = 1;
         if (!h) h = 1;
         const unsigned x = preview_left * p.scale + p.scale + (room_w - w) / 2;
-        const unsigned y = 128 * p.scale + p.scale + (room_h - h) / 2;
+        const unsigned y = preview_y * p.scale + p.scale + (room_h - h) / 2;
         for (unsigned row = 0; row < h; ++row) {
             uint32_t *dst = p.pixels + (size_t)(y + row) * p.stride + x;
             const uint32_t *src = image.pixels + (size_t)(row * image.height / h) * image.stride;
@@ -303,7 +368,7 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
 
     const bebox_hardware_settings *hardware = view->hardware;
     if (!hardware) {
-        text(p, left, 106, "Could not read settings", dialog_error);
+        text(p, left, 106 + MANAGER_DETAIL_SHIFT, "Could not read settings", dialog_error);
         return;
     }
     p.width = preview_left - 16;
@@ -327,20 +392,20 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
     else if (view->runtime->sound) snprintf(sound, sizeof sound, "On (%d%%)", view->runtime->volume);
     else snprintf(sound, sizeof sound, "Off");
 
-    text(p, left, 106, "System", dialog_accent);
-    manager_detail_line(p, left, 128, "Processor", cpu);
-    manager_detail_line(p, left, 150, "Memory", memory);
-    manager_detail_line(p, left, 172, "Display", display);
+    text(p, left, 106 + MANAGER_DETAIL_SHIFT, "System", dialog_accent);
+    manager_detail_line(p, left, 128 + MANAGER_DETAIL_SHIFT, "Processor", cpu);
+    manager_detail_line(p, left, 150 + MANAGER_DETAIL_SHIFT, "Memory", memory);
+    manager_detail_line(p, left, 172 + MANAGER_DETAIL_SHIFT, "Display", display);
     if (!hobbit && hardware->voodoo_tmu_count)
-        manager_detail_line(p, left, 194, "3D accelerator", hardware->voodoo_tmu_count == 1 ?
+        manager_detail_line(p, left, 194 + MANAGER_DETAIL_SHIFT, "3D accelerator", hardware->voodoo_tmu_count == 1 ?
                             "Voodoo (1 TMU)" : "Voodoo (2 TMUs)");
-    rectangle(p, left, 220, p.width - left, 1, dialog_border);
-    text(p, left, 229, "Devices", dialog_accent);
+    rectangle(p, left, 220 + MANAGER_DETAIL_SHIFT, p.width - left, 1, dialog_border);
+    text(p, left, 229 + MANAGER_DETAIL_SHIFT, "Devices", dialog_accent);
     const int storage = scsi || (!hobbit && (ide || *hardware->cdide));
-    manager_detail_line(p, left, 251, "Storage", storage ? media : "None");
-    manager_detail_line(p, left, 273, "Floppy", hardware->floppy[0] ? "Mounted" : "Empty");
-    manager_detail_line(p, left, 295, "Audio output", sound);
-    manager_detail_line(p, left, 317, "Network", network);
+    manager_detail_line(p, left, 251 + MANAGER_DETAIL_SHIFT, "Storage", storage ? media : "None");
+    manager_detail_line(p, left, 273 + MANAGER_DETAIL_SHIFT, "Floppy", hardware->floppy[0] ? "Mounted" : "Empty");
+    manager_detail_line(p, left, 295 + MANAGER_DETAIL_SHIFT, "Audio output", sound);
+    manager_detail_line(p, left, 317 + MANAGER_DETAIL_SHIFT, "Network", network);
 }
 
 static void manager_draw_status(struct panel p, const host_manager_view *view)
@@ -350,7 +415,7 @@ static void manager_draw_status(struct panel p, const host_manager_view *view)
     const struct settings_box button = manager_library_button(p.height);
     rectangle(p, 0, y, p.width, MANAGER_STATUS_HEIGHT, dialog_surface);
     rectangle(p, 0, y, p.width, 1, dialog_border);
-    if (view->library_menu)
+    if (view->menu == HOST_MANAGER_LIBRARY_MENU)
         rectangle(p, button.x, button.y, button.w, button.h, dialog_selected);
     const unsigned label_x = button.x + 9;
     text(p, label_x, text_y, "Library", dialog_ink);
@@ -375,24 +440,30 @@ static void manager_draw_status(struct panel p, const host_manager_view *view)
         manager_short_text(notice, notice_x, text_y, status, dialog_muted);
     }
 
-    if (!view->library_menu) return;
-    const unsigned menu_y = y - MANAGER_MENU_HEIGHT;
-    dialog_box(p, MANAGER_MENU_X, menu_y, MANAGER_MENU_WIDTH, MANAGER_MENU_HEIGHT,
-               dialog_border, dialog_surface);
-    struct panel path = p;
-    path.width = MANAGER_MENU_X + MANAGER_MENU_WIDTH - 12;
-    manager_path_text(path, MANAGER_MENU_X + 12, menu_y + 7, view->library);
-    rectangle(p, MANAGER_MENU_X + 4, menu_y + MANAGER_MENU_ITEMS_Y - 3,
-              MANAGER_MENU_WIDTH - 8, 1, dialog_border);
-    for (unsigned i = 0; i < HOST_MANAGER_LIBRARY_ACTIONS; ++i) {
-        const struct settings_box row = manager_menu_row(p.height, i);
-        const int action = host_manager_library_action(i);
-        const int enabled = host_manager_library_enabled(action, *view->running != 0,
-                                                         *view->instance_path != 0);
-        if (enabled && view->library_focus == action)
+}
+
+static void manager_draw_menu(struct panel p, const host_manager_view *view)
+{
+    const struct manager_menu_item *items = manager_menu_items(view->menu);
+    if (!items) return;
+    const struct settings_box box = manager_menu_box(view->menu, p.width, p.height);
+    dialog_box(p, box.x, box.y, box.w, box.h, dialog_border, dialog_surface);
+    if (view->menu == HOST_MANAGER_LIBRARY_MENU) {
+        struct panel path = p;
+        path.width = box.x + box.w - 12;
+        manager_path_text(path, box.x + 12, box.y + 7, view->library);
+        rectangle(p, box.x + 4, box.y + 26, box.w - 8, 1, dialog_border);
+    }
+    for (unsigned i = 0; items[i].action; ++i) {
+        const struct settings_box row = manager_menu_row(view->menu, box, i);
+        const int action = items[i].action;
+        const int enabled = host_manager_menu_enabled(action, *view->running != 0,
+                                                       *view->instance_path != 0, view->can_add_cd);
+        if (enabled && view->menu_focus == action)
             rectangle(p, row.x, row.y, row.w, row.h, dialog_selected);
+        const uint32_t ink = !enabled ? dialog_muted : action == HOST_MANAGER_DELETE ? dialog_error : dialog_ink;
         text(p, row.x + 8, row.y + (row.h - DESKTOP_TEXT_HEIGHT) / 2,
-             manager_library_items[i].label, enabled ? dialog_ink : dialog_muted);
+             items[i].label, ink);
     }
 }
 
@@ -404,20 +475,13 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
     rectangle(p, 0, 0, p.width, MANAGER_TOOLBAR, dialog_surface);
     draw_be_accent(p);
     rectangle(p, 0, MANAGER_TOOLBAR - 1, p.width, 1, dialog_border);
-    const int enabled = view->count && !*view->running;
-    const char *launch = view->count && view->items[view->selected]->suspended ? "Resume" : "Start";
     manager_button(p, manager_new, "New...", MANAGER_ICON_ADD, 0, !*view->running);
-    manager_button(p, manager_start, launch, ICON_PLAY, 1, enabled);
-    manager_button(p, manager_settings, "Settings...", ICON_SETTINGS, 0, enabled);
-    manager_button(p, manager_rename, "Rename...", MANAGER_ICON_NONE, 0, enabled);
-    manager_button(p, manager_delete, "Delete...", MANAGER_ICON_NONE, 0,
-                   enabled && *view->instance_path);
-    manager_button(p, manager_about_button(width), "About...", MANAGER_ICON_NONE, 0, 1);
-    manager_button(p, manager_preferences_button(width), "Preferences...", MANAGER_ICON_NONE, 0, 1);
+    manager_button(p, manager_app_button(width), "Menu", MANAGER_ICON_MENU, 0, 1);
 
     manager_draw_list(p, view);
     manager_draw_details(p, view);
     manager_draw_status(p, view);
+    manager_draw_menu(p, view);
 }
 
 void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,

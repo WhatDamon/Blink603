@@ -84,8 +84,12 @@ def exercise(binary, image, work, env, *, offline):
         click(win, 34, height - 12)
         click(win, 100, height - offset)
 
+    def instance_action(win, y):
+        click(win, 482, 107)
+        click(win, 441, y)
+
     def delete_action(win):
-        click(win, 465, 23)
+        instance_action(win, 220)
 
     def type_text(text):
         xdo("type", "--", str(text))
@@ -147,7 +151,7 @@ def exercise(binary, image, work, env, *, offline):
         assert not xdo("search", "--onlyvisible", "--name", "^(New Blink603|Choose an image)$", check=False)
 
     def verify_offline_settings(win, first, second, disk_a):
-        click(win, 254, 24)
+        click(win, 405, 107)
         settings = window("Blink603 Instance Settings")
         if shutil.which("xprop", path=env.get("PATH")):
             transient = subprocess.run(["xprop", "-id", settings, "WM_TRANSIENT_FOR"],
@@ -189,6 +193,34 @@ def exercise(binary, image, work, env, *, offline):
             assert not os.path.samefile(disk_a, image)
             key(win, "Home")
             verify_offline_settings(win, first, second, disk_a)
+            config = first / "bebox.cfg"
+            assert 'scsi3 = "empty-cd"' in config.read_text(), "A new PowerPC instance needs a CD drive"
+            with config.open("a") as stream:
+                stream.write('scsi3 = ""\n')
+            # Reopen the manager so it loads this older instance configuration.
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            key(win, "Home")
+            instance_action(win, 193)
+
+            def has_cd_drive():
+                values = [line for line in config.read_text().splitlines() if line.startswith("scsi3 =")]
+                return values[-1] == 'scsi3 = "empty-cd"'
+
+            wait_for(has_cd_drive, "CD drive was not added")
+            instance_action(win, 193)
+            key(win, "Escape")
+            instance_action(win, 142)
+            naming = window("Rename Instance")
+            key(naming, "ctrl+a")
+            type_text("BeOS A renamed")
+            key(naming, "Return")
+            wait_for(lambda: (first / "name").read_text().strip() == "BeOS A renamed", "menu rename")
+            key(win, "ctrl+m", "Down", "Return")
+            about = window("About Blink603")
+            key(about, "Escape")
             verify_nested_close(win, proc)
         return
 
@@ -237,6 +269,7 @@ def exercise(binary, image, work, env, *, offline):
         assert old_preference.read_text() == f"{legacy}\n"
         assert list(root.iterdir()) == [], "the current default library should start empty"
         click(win, 815, 23)
+        click(win, 800, 83)
         about = window("About Blink603")
         assert window("Blink603 Instances") == win
         key(about, "Escape")
@@ -273,7 +306,7 @@ def exercise(binary, image, work, env, *, offline):
             def latest_preview_visible():
                 pixels = subprocess.run(["import", "-window", win, "-depth", "8", "rgb:-"],
                                         check=True, capture_output=True, env=env, timeout=5).stdout
-                center = (210 * 760 + 630) * 3
+                center = (245 * 760 + 630) * 3
                 return len(pixels) == 760 * 448 * 3 and pixels[center:center + 3] == b"\x17\x80\x50"
 
             wait_for(latest_preview_visible, "preview did not show the latest screenshot of the selected instance")
@@ -287,12 +320,14 @@ def exercise(binary, image, work, env, *, offline):
             toolbar = pixel(520, 38)
             accent = bytes.fromhex("528ff1") * 380 + bytes.fromhex("cf4652") * 380
             assert pixels[:len(accent) * 2] == accent * 2
-            for right in (86, 190, 300, 404, 510):
-                assert pixel(right, 36) != toolbar
-                assert pixel(right, 37) == toolbar
+            assert pixel(86, 36) != toolbar
+            assert pixel(86, 37) == toolbar
+            for x in (190, 300, 404, 510):
+                assert pixel(x, 36) == toolbar
+            assert pixel(295, 118) == bytes.fromhex("8bb7ff")
             assert pixel(750, 423) == bytes.fromhex("181f29")
             assert pixel(750, 424) == bytes.fromhex("3d5068")
-        library_action(win, 448, 41)
+        instance_action(win, 168)
         reveal = Path(env["BLINK603_TEST_OPENED"])
         wait_for(reveal.is_file, "filtered selection did not open its folder")
         assert Path(unquote(urlsplit(reveal.read_text().strip()).path)) == second
@@ -302,7 +337,7 @@ def exercise(binary, image, work, env, *, offline):
         key(win, "Return")
         delete_action(win)
         assert not xdo("search", "--onlyvisible", "--name", "^Delete Instance$", check=False)
-        library_action(win, 448, 41)
+        instance_action(win, 168)
         assert not reveal.exists()
         key(win, "Escape")
         key(win, "ctrl+f", "Escape")
@@ -313,7 +348,7 @@ def exercise(binary, image, work, env, *, offline):
         key(win, "Escape")
         click(win, 100, 473)
         assert not reveal.exists()
-        key(win, "ctrl+l", "Down", "Return")
+        key(win, "shift+F10", "Down", "Return")
         wait_for(reveal.is_file, "Open Folder did not hand off the selected instance")
         assert Path(unquote(urlsplit(reveal.read_text().strip()).path)) == first
         verify_offline_settings(win, first, second, disk_a)
@@ -335,6 +370,54 @@ def exercise(binary, image, work, env, *, offline):
         duplicate = subprocess.run([binary, "-instance", str(first)], env=env, cwd=work,
                                    capture_output=True, timeout=5)
         assert duplicate.returncode != 0 and b"already running" in duplicate.stderr
+
+        # Provide a minimal, synthetic installer to select through the fallback picker.
+        tools_dir = data_home / "blink603" / "guest-tools"
+        tools_image = bytearray(19 * 2048)
+        pvd = memoryview(tools_image)[16 * 2048:17 * 2048]
+        pvd[:7] = b"\x01CD001\x01"
+        pvd[40:72] = b"BLINK603_TOOLS".ljust(32)
+        struct.pack_into("<I", pvd, 80, 19)
+        struct.pack_into(">I", pvd, 84, 19)
+        pvd[128:132] = b"\x00\x08\x08\x00"
+        pvd[156] = 34
+        struct.pack_into("<I", pvd, 158, 18)
+        struct.pack_into(">I", pvd, 162, 18)
+        struct.pack_into("<I", pvd, 166, 2048)
+        struct.pack_into(">I", pvd, 170, 2048)
+        pvd[181] = 2
+        tools_image[17 * 2048:17 * 2048 + 7] = b"\xffCD001\x01"
+        (first / "invalid.iso").write_bytes(b"Not a Guest Tools disc")
+        installer = first / "tools.iso"
+        installer.write_bytes(tools_image)
+        # Xvfb has no window manager to raise the guest over the instance manager.
+        xdo("windowraise", guest, "windowmove", guest, "10", "10")
+
+        def open_install_dialog():
+            dialogs = xdo("search", "--onlyvisible", "--name", "^Install Guest Tools$", check=False)
+            if dialogs:
+                return dialogs.splitlines()[0]
+            key(guest, "F4", "Up", "Return")
+            return None
+
+        install = wait_for(open_install_dialog, "Install Guest Tools did not offer a local installer")
+        key(install, "Escape")
+        assert not (first / "guest-tools").exists()
+        install = wait_for(open_install_dialog, "Install Guest Tools did not reopen")
+        key(install, "Left", "Return")
+        key(window("Choose a CD image"), "End", "Up", "Return")
+        install = window("Install Guest Tools")
+        assert not (first / "guest-tools").exists()
+        key(install, "Left", "Return")
+        key(window("Choose a CD image"), "End", "Return")
+        connected = window("Guest Tools Disc Inserted")
+        pinned = wait_for(lambda: next((first / "guest-tools").glob("*.iso"), None), "Guest Tools was not pinned")
+        assert pinned.read_bytes() == tools_image
+        assert (tools_dir / "Blink603-Guest-Tools.iso").read_bytes() == tools_image
+        key(connected, "Return")
+        key(guest, "F4", "Up", "Return")
+        key(window("Guest Tools Disc Inserted"), "Return")
+
         def suspend(guest):
             key(guest, "F4", "Down", "Down", "Down", "Down", "Return")
             checkpoint = first / "bebox.sav"
@@ -349,8 +432,10 @@ def exercise(binary, image, work, env, *, offline):
         key(settings, "ctrl+Tab", "Down", "Down", "Left", "Down", "Return")
         wait_for(lambda: "volume = 90" in (first / "bebox.cfg").read_text(), "suspended runtime save")
         assert (first / "bebox.sav").is_file()
+        pinned.unlink()
         key(win, "Return")
         guest = window("BeOS A renamed - Blink603")
+        assert pinned.read_bytes() == tools_image
         wait_for(lambda: not (first / "bebox.sav").exists(), "resume did not consume its checkpoint")
         suspend(guest)
         log = (first / "run.log").read_text(errors="replace")
@@ -367,7 +452,7 @@ def exercise(binary, image, work, env, *, offline):
     first.rename(moved)
     with manager() as proc:
         win = window("Blink603 Instances")
-        library_action(win, 514, 65)
+        library_action(win, 514, 41)
         picker = window("Choose Instance Library")
         key(picker, "Home", "Return")
         click(picker, 510, 370)

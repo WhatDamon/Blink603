@@ -5,6 +5,19 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      guest_tools_url:
+        description: HTTPS URL for the Guest Tools ISO approved for redistribution
+        type: string
+      guest_tools_version:
+        description: Version of the Guest Tools ISO
+        type: string
+      guest_tools_sha256:
+        description: Expected SHA-256 of the Guest Tools ISO
+        type: string
+      guest_tools_notices_url:
+        description: HTTPS URL for the Guest Tools distribution notices
+        type: string
 
 permissions:
   contents: read
@@ -78,12 +91,36 @@ jobs:
         run: ctest --preset dev --parallel 4
 
       - name: Configure release build
-        run: cmake --preset release "-DBLINK603_BUILD_NUMBER=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+        env:
+          GUEST_TOOLS_URL: ${{ inputs.guest_tools_url }}
+          GUEST_TOOLS_VERSION: ${{ inputs.guest_tools_version }}
+          GUEST_TOOLS_SHA256: ${{ inputs.guest_tools_sha256 }}
+          GUEST_TOOLS_NOTICES_URL: ${{ inputs.guest_tools_notices_url }}
+        run: |
+          options=("-DBLINK603_BUILD_NUMBER=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT")
+          if [[ -n "${GUEST_TOOLS_URL}${GUEST_TOOLS_VERSION}${GUEST_TOOLS_SHA256}${GUEST_TOOLS_NOTICES_URL}" ]]; then
+            if [[ "$GUEST_TOOLS_URL" != https://* || "$GUEST_TOOLS_NOTICES_URL" != https://* ||
+                  ! "$GUEST_TOOLS_SHA256" =~ ^[[:xdigit:]]{64}$ || -z "$GUEST_TOOLS_VERSION" ]]; then
+              echo "Provide both Guest Tools HTTPS URLs, the version, and its SHA-256." >&2
+              exit 1
+            fi
+            guest_tools="$RUNNER_TEMP/blink603-guest-tools"
+            mkdir -p "$guest_tools"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-time 120 --output "$guest_tools/Blink603-Guest-Tools.iso" -- "$GUEST_TOOLS_URL"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-time 120 --output "$guest_tools/NOTICE.txt" -- "$GUEST_TOOLS_NOTICES_URL"
+            options+=("-DBLINK603_GUEST_TOOLS_ISO=$guest_tools/Blink603-Guest-Tools.iso"
+                      "-DBLINK603_GUEST_TOOLS_VERSION=$GUEST_TOOLS_VERSION"
+                      "-DBLINK603_GUEST_TOOLS_NOTICES=$guest_tools/NOTICE.txt"
+                      "-DBLINK603_GUEST_TOOLS_SHA256=$GUEST_TOOLS_SHA256")
+          fi
+          cmake --preset release "${options[@]}"
 
       - name: Build Linux executable
         if: runner.os == 'Linux'
         run: |
-          cmake --build --preset release --parallel 4
+          cmake --build --preset release --target guest_tools_resources --parallel 4
           ./build-release/blink603 -noconfig -h
 
       - name: Build and verify macOS app
@@ -114,13 +151,21 @@ jobs:
           else
             version="$(build-release/blink603 --version)"
             archive="build-release/Blink603-$version-$BLINK_ARTIFACT.tar.gz"
-            tar -czf "$archive" -C build-release blink603 \
+            contents=(blink603)
+            guest_tools=share/blink603/guest-tools
+            if [[ -d "build-release/$guest_tools" ]]; then contents+=("$guest_tools"); fi
+            tar -czf "$archive" -C build-release "${contents[@]}" \
               -C .. LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt
             extracted=$(mktemp -d "$RUNNER_TEMP/blink603-linux.XXXXXX")
             trap 'rm -rf "$extracted"' EXIT
             tar -xzf "$archive" -C "$extracted"
             test "$("$extracted/blink603" --version)" = "$version"
             "$extracted/blink603" -noconfig -h
+            if [[ -d "build-release/$guest_tools" ]]; then
+              cmp "build-release/$guest_tools/Blink603-Guest-Tools.iso" "$extracted/$guest_tools/Blink603-Guest-Tools.iso"
+              cmp "build-release/$guest_tools/manifest.txt" "$extracted/$guest_tools/manifest.txt"
+              cmp "build-release/$guest_tools/NOTICE.txt" "$extracted/$guest_tools/NOTICE.txt"
+            fi
           fi
           {
             echo "artifact=blink603-$version-$BLINK_ARTIFACT-run.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"

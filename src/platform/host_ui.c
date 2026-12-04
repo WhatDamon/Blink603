@@ -156,7 +156,7 @@ static const struct chrome_button chrome_buttons[] = {
 
 static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
     HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
-    HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
+    HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE, HOST_UI_INSTALL_GUEST_TOOLS,
 };
 
 static int chrome_x(const struct chrome_button *button, unsigned width)
@@ -218,6 +218,7 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_MUTE: return "Mute";
     case HOST_UI_SUSPEND: return "Suspend";
     case HOST_UI_CTRL_ALT_DELETE: return "Send Ctrl+Alt+Delete";
+    case HOST_UI_INSTALL_GUEST_TOOLS: return "Install Guest Tools...";
     default: return "";
     }
 }
