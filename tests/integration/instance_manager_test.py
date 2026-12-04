@@ -425,7 +425,21 @@ def exercise(binary, image, work, env, *, offline):
             wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
                                       "^BeOS A renamed - Blink603$", check=False), "guest did not close")
 
-        suspend(guest)
+        # A directory at the checkpoint path forces the final rename to fail.
+        blocked_checkpoint = first / "bebox.sav"
+        blocked_checkpoint.mkdir()
+        marker = blocked_checkpoint / "keep"
+        marker.write_bytes(b"existing data")
+        key(guest, "F4", "Down", "Down", "Down", "Down", "Return")
+        failure = window("Could not suspend Blink603")
+        assert window("BeOS A renamed - Blink603") == guest
+        assert marker.read_bytes() == b"existing data"
+        marker.unlink()
+        blocked_checkpoint.rmdir()
+        key(failure, "Right", "Return")
+        wait_for(blocked_checkpoint.is_file, "retry did not publish the checkpoint")
+        wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
+                                  "^BeOS A renamed - Blink603$", check=False), "guest did not close")
         assert not (second / "bebox.sav").exists()
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")

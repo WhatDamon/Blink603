@@ -3,6 +3,7 @@
 #include "core/native_state.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -751,7 +752,23 @@ int native_state_save(const char *path, machine *m)
     machine_state(&io, m);
     if (fflush(file) != 0 || fsync(fd) != 0) io.failed = 1;
     if (fclose(file) != 0) io.failed = 1;
-    if (!io.failed && rename(temporary, path) == 0) return 0;
+    if (!io.failed) {
+        char parent[sizeof temporary] = ".";
+        const char *slash = strrchr(path, '/');
+        if (slash) {
+            const size_t length = slash == path ? 1 : (size_t)(slash - path);
+            memcpy(parent, path, length);
+            parent[length] = 0;
+        }
+        const int parent_fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (parent_fd >= 0) {
+            const int published = rename(temporary, path) == 0;
+            const int synced = published && fsync(parent_fd) == 0;
+            close(parent_fd);
+            if (published)
+                return synced ? NATIVE_SAVE_OK : NATIVE_SAVE_DIRECTORY_UNSYNCED;
+        }
+    }
     unlink(temporary);
-    return -1;
+    return NATIVE_SAVE_FAILED;
 }

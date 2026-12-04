@@ -26,7 +26,14 @@ int native_state_attach_scsi(machine *m, int id, const char *configured,
 /* Load into a newly initialized machine with its configured media attached.
  * The caller discards the machine on failure. */
 int native_state_load(FILE *file, machine *m, const native_state_info *info);
-/* Call after the emulation loop and host audio callback have stopped. */
+enum {
+    NATIVE_SAVE_FAILED = -1,
+    NATIVE_SAVE_OK = 0,
+    NATIVE_SAVE_DIRECTORY_UNSYNCED = 1
+};
+
+/* Call with the emulation loop and audio callback paused. A directory sync
+ * failure means the new checkpoint is visible, but its durability is uncertain. */
 int native_state_save(const char *path, machine *m);
 
 #endif

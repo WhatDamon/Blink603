@@ -2798,6 +2798,7 @@ cold_boot:
         }
     }
 
+    int saved_checkpoint = 0;
 run_machine:
     if (opt.seconds != 0) {
         g_interactive_pacing = opt.seconds < 0;
@@ -2860,6 +2861,33 @@ run_machine:
                 return g_wav.failed ? 1 : 0;
             }
             goto cold_boot;
+        }
+        if (g_suspend_requested) {
+            g_suspend_requested = 0;
+            g_paused = 1;
+            plat_audio_pause(1);
+            int result;
+            do {
+                result = g_can_suspend ? native_state_save(default_snapshot_path, &m)
+                                       : NATIVE_SAVE_FAILED;
+                if (result == NATIVE_SAVE_OK) {
+                    printf("state: machine suspended in %s\n", default_snapshot_path);
+                    saved_checkpoint = 1;
+                    break;
+                }
+                const char *message = result == NATIVE_SAVE_DIRECTORY_UNSYNCED
+                    ? "The checkpoint was replaced, but its directory could not be synced."
+                    : "The checkpoint could not be saved. The guest is paused.";
+                fprintf(stderr, "state: cannot suspend to %s: %s\n", default_snapshot_path, message);
+                result = plat_video_offer("Could not suspend Blink603", message,
+                                          "Retry", "Continue", NULL);
+            } while (result == 1 && !g_stop_requested);
+            if (!saved_checkpoint && !g_stop_requested) {
+                g_paused = result < 0;
+                m.stop = 0;
+                plat_audio_pause(g_paused);
+                goto run_machine;
+            }
         }
         const double emulated_s = (double)total_clocks / m.clock_hz;
         printf("bebox: ran %llu instructions in %.2f emulated s\n",
@@ -2968,14 +2996,16 @@ run_machine:
                 g_flip_shot.first, g_flip_shot.last, g_flip_shot.path);
         exit_status = 1;
     }
-    int saved_checkpoint = 0;
-    if (opt.suspend || g_suspend_requested) {
-        if (!g_can_suspend || native_state_save(default_snapshot_path, &m) != 0) {
-            fprintf(stderr, "state: cannot suspend to %s\n", default_snapshot_path);
-            exit_status = 1;
-        } else {
+    if (opt.suspend && !saved_checkpoint) {
+        const int result = g_can_suspend ? native_state_save(default_snapshot_path, &m)
+                                         : NATIVE_SAVE_FAILED;
+        saved_checkpoint = result != NATIVE_SAVE_FAILED;
+        if (result == NATIVE_SAVE_OK) {
             printf("state: machine suspended in %s\n", default_snapshot_path);
-            saved_checkpoint = 1;
+        } else {
+            fprintf(stderr, "state: cannot suspend to %s%s\n", default_snapshot_path,
+                    saved_checkpoint ? " (checkpoint replaced but directory sync failed)" : "");
+            exit_status = 1;
         }
     }
     if (!saved_checkpoint && m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0) {
