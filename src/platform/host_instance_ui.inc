@@ -36,7 +36,7 @@ static const struct manager_menu_item manager_app_items[] = {
 static const struct manager_menu_item manager_instance_items[] = {
     {HOST_MANAGER_RENAME, "Rename..."}, {HOST_MANAGER_FOLDER, "Open instance folder"},
     {HOST_MANAGER_ADD_CD, "Add CD drive"},
-    {HOST_MANAGER_DELETE, "Delete..."}, {0, NULL}
+    {HOST_MANAGER_DELETE, "Delete..."}, {HOST_MANAGER_OPEN_LOG, "Open run log"}, {0, NULL}
 };
 
 static const struct manager_menu_item *manager_menu_items(int menu)
@@ -65,7 +65,8 @@ int host_manager_menu_enabled(int action, int running, int has_instance, int can
     case HOST_MANAGER_ABOUT: return 1;
     case HOST_MANAGER_RENAME:
     case HOST_MANAGER_DELETE: return has_instance && !running;
-    case HOST_MANAGER_FOLDER: return has_instance;
+    case HOST_MANAGER_FOLDER:
+    case HOST_MANAGER_OPEN_LOG: return has_instance;
     case HOST_MANAGER_ADD_CD: return has_instance && !running && can_add_cd;
     default: return 0;
     }

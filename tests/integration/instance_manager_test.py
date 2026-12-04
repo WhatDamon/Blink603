@@ -490,6 +490,11 @@ def exercise(binary, image, work, env, *, offline):
         log = (first / "run.log").read_text(errors="replace")
         assert "resumed native checkpoint bebox.sav" in log
         assert "ram 48 MB" in log
+        instance_action(win, 245)
+        opened_log = Path(env["BLINK603_TEST_OPENED"])
+        wait_for(lambda: opened_log.exists() and
+                 unquote(urlsplit(opened_log.read_text().strip()).path) == str(first / "run.log"),
+                 "Open Run Log did not open the instance log")
 
         checkpoint = first / "bebox.sav"
         intact = checkpoint.read_bytes()

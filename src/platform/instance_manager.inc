@@ -14,7 +14,7 @@ static int manager_interrupted(void)
     return manager_stop != 0;
 }
 
-static int manager_open_folder(const char *path)
+static int manager_open_path(const char *path)
 {
 #if SDL_VERSION_ATLEAST(2, 0, 14)
     static const char hex[] = "0123456789ABCDEF";
@@ -625,8 +625,8 @@ int plat_run_instance_manager(const char *executable)
                     snprintf(message, sizeof message, "%s", startup_error);
                 } else if (!success) {
                     snprintf(message, sizeof message, "%s", child_ready
-                        ? "The instance ended with an error. See its run.log."
-                        : "The instance could not start. See its run.log.");
+                        ? "The instance ended with an error. Choose Open run log for details."
+                        : "The instance could not start. Choose Open run log for details.");
                 } else {
                     message[0] = 0;
                 }
@@ -923,8 +923,19 @@ int plat_run_instance_manager(const char *executable)
                 snprintf(message, sizeof message, "Could not show the library picker.");
             }
         } else if (command == HOST_MANAGER_FOLDER && *instance_path) {
-            if (manager_open_folder(instance_path) != 0)
+            if (manager_open_path(instance_path) != 0)
                 snprintf(message, sizeof message, "Could not open the instance folder.");
+            else
+                message[0] = 0;
+        } else if (command == HOST_MANAGER_OPEN_LOG && *instance_path) {
+            char log[PATH_MAX];
+            const int length = snprintf(log, sizeof log, "%s/run.log", instance_path);
+            struct stat info;
+            if (length < 0 || (size_t)length >= sizeof log ||
+                stat(log, &info) != 0 || !S_ISREG(info.st_mode))
+                snprintf(message, sizeof message, "The instance has no run log.");
+            else if (manager_open_path(log) != 0)
+                snprintf(message, sizeof message, "Could not open the run log.");
             else
                 message[0] = 0;
         } else if (command == HOST_MANAGER_DELETE && !child && count && *instance_path) {
