@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -108,10 +109,17 @@ static int validate_boot_image(const char *image, int hobbit, int s3,
     return 0;
 }
 
+enum { IMPORT_SOURCE_IN_USE = -3 };
+
 static int copy_installation_disk(const char *source, int target, const bebox_setup_progress *progress)
 {
     const int input = open(source, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (input < 0) return -1;
+    if (flock(input, LOCK_SH | LOCK_NB) != 0) {
+        const int busy = errno == EWOULDBLOCK;
+        close(input);
+        return busy ? IMPORT_SOURCE_IN_USE : -1;
+    }
     struct stat info;
     int result = fstat(input, &info) == 0 && S_ISREG(info.st_mode) ? 0 : -1;
     uint64_t copied = 0;
@@ -261,6 +269,8 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
         if (result != 0 || closed != 0) {
             unlink(disk_path);
             if (result == BEBOX_SETUP_CANCELLED) return result;
+            if (result == IMPORT_SOURCE_IN_USE)
+                return failed(error, error_size, "The system disk image is in use. Stop its instance before importing.");
             return failed(error, error_size, cd ? "Could not size the installation disk."
                                                 : "Could not copy the disk image.");
         }

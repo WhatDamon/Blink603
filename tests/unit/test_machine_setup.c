@@ -121,6 +121,13 @@ static int test_cancellable_import(void)
     CHECK(bebox_instance_create("instances", "Wrong source", &setup, id, error, sizeof error) != 0);
     CHECK(strstr(error, "ISO or CUE") != NULL);
     setup.source = BEBOX_SETUP_SOURCE_DISK;
+    CHECK(link("import.img", "mounted.img") == 0);
+    bebox_disk mounted;
+    CHECK(bebox_disk_open(&mounted, "mounted.img") == 0);
+    const int busy = bebox_instance_create("instances", "Active disk", &setup, id, error, sizeof error);
+    bebox_disk_close(&mounted);
+    CHECK(unlink("mounted.img") == 0);
+    CHECK(busy != 0 && strstr(error, "in use") != NULL && !*id);
     struct import_observation observation = {.cancel = 1};
     const bebox_setup_progress progress = {observe_import, &observation};
 
