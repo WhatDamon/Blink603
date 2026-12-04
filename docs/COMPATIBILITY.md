@@ -42,6 +42,11 @@ preset and run `ctest --preset dev -L media`. These tests boot a disposable
 copy of the supplied disk and check the desktop alongside storage and
 instance workflows.
 
+Set `BLINK603_R503_TEST_DISK` to an installed BeOS R5.0.3 Professional
+PowerPC disk to add `desktop_r503`. The test boots a copy of the disk through
+the built-in ROM-free path with the installation media detached. It checks
+the PowerPC kernel version and verifies that Tracker and Deskbar render.
+
 For Hobbit, set `BLINK603_HOBBIT_TEST_DISK` to a compatible system disk
 image and run `ctest --preset dev -R '^hobbit$'` after building the
 `dev` preset. With the disk set, the test checks for `newsh` on serial

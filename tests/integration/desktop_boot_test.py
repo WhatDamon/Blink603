@@ -12,7 +12,7 @@ from _integration import (TestFailure, emulator, entrypoint, guest_environment, 
                           patch_bootscript, require, run_guest, wait_for)
 
 DURATIONS = {"cli": 25, "config": 25, "suspend": 25, "ide": 32,
-             "reboot": 30, "ide-reboot": 36}
+             "reboot": 30, "ide-reboot": 36, "r503": 30}
 WIDTH, HEIGHT = 640, 480
 RESTART_PROBE = b"""
 if [ ! -e /boot/restart-probe-ran ]; then
@@ -38,6 +38,8 @@ def boot_guest(binary, work, mode):
     if mode in ("reboot", "ide-reboot"):
         install_restart_probe(binary, work)
         env["BEBOX_KEYS"] = "22:1c:0.15,24:1c:0.15"
+    if mode == "r503":
+        env["BEBOX_KEYS"] = "20:1c:0.15,24:1c:0.15,27:1c:0.15"
     if mode == "config":
         (work / "bebox.cfg").write_text(
             "scsi0 = boot.img\nheadless = yes\nnosound = yes\n"
@@ -171,6 +173,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blink-desktop-") as temp:
         work = Path(temp)
         shutil.copyfile(args.image, work / "boot.img")
+        if args.mode == "r503":
+            run_guest(binary, work, ("-noconfig", "-bfsget", "boot.img",
+                                     "beos/system/kernel_joe", "kernel_joe"))
+            kernel = (work / "kernel_joe").read_bytes()
+            require(b"R5.0.3\0" in kernel, "the supplied disk does not contain a BeOS R5.0.3 PowerPC kernel")
         boot_guest(binary, work, args.mode)
         check_boot(work, args.mode)
         desktop = read_frame(work / "desktop.ppm")

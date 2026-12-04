@@ -103,8 +103,12 @@ To add the PowerPC media tests, configure with
 `cmake --preset dev -DBLINK603_TEST_DISK=/path/to/beos.img` and run
 `ctest --preset dev -L media` after building. Use a disposable copy of any
 writable guest image. The Linux X11 tests also require Xvfb, xauth, and xdotool.
-Set the CMake variable back to an empty string to disable the PowerPC media
-tests in that build directory.
+
+To add the BeOS R5.0.3 PowerPC desktop smoke test, configure with
+`cmake --preset dev -DBLINK603_R503_TEST_DISK=/path/to/installed-r503.img`.
+Run `ctest --preset dev -R '^desktop_r503$'` after building. CTest copies the
+installed disk before starting the guest. Either media selector can be
+cleared by setting its CMake variable to an empty string.
 
 ## Build versions
 
