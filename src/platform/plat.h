@@ -29,6 +29,8 @@ void      plat_video_unlock(void);
 
 void plat_video_present(void);
 
+/* Whether presentation created the normal guest window and texture. */
+int plat_video_window_ready(void);
 void plat_video_close(void);
 int plat_video_toggle_fullscreen(void);
 int plat_video_is_fullscreen(void);

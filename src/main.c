@@ -2710,12 +2710,6 @@ cold_boot:
         if (instance_resume && resume) return BEBOX_RESUME_BACKEND_FAILED;
         goto cold_boot_failed;
     }
-    if (resume_file) {
-        if (instance_resume || !explicit_resume) consume_default_snapshot(resume_file);
-        fclose(resume_file);
-        resume_file = NULL;
-        printf("state: resumed native checkpoint %s\n", resume_path);
-    }
     if (g_net) m.net_pump = bebox_net_pump;
     if (hardware_trial) {
         if (opt.share && opt.share[0] && (!g_share || !shv.root_bound)) {
@@ -2866,6 +2860,25 @@ cold_boot:
         }
     }
 
+    if (g_manager_notify_fd >= 0 && g_live_enabled) {
+        bebox_present_frame(&m);
+        if (!plat_video_window_ready()) {
+            fputs("bebox: could not open the guest display\n", stderr);
+            bebox_report_startup("The guest display could not open. See its run.log.");
+            if (resume_file) fclose(resume_file);
+            if (serial_fp) fclose(serial_fp);
+            plat_audio_close();
+            machine_free(&m);
+            share_free(&shv);
+            goto cold_boot_failed;
+        }
+    }
+    if (resume_file) {
+        if (instance_resume || !explicit_resume) consume_default_snapshot(resume_file);
+        fclose(resume_file);
+        resume_file = NULL;
+        printf("state: resumed native checkpoint %s\n", resume_path);
+    }
     bebox_report_startup(NULL);
     int saved_checkpoint = 0;
 run_machine:

@@ -126,14 +126,15 @@ def run_checks(binary, work):
 
     (work / "name").write_text("Startup test\n")
 
-    def startup_report(*extra, expected_exit=0):
+    def startup_report(*extra, expected_exit=0, headless=True, env=None):
+        mode = ("-headless", "-seconds", "0") if headless else ("-nosplash",)
         receiver, sender = socket.socketpair(type=socket.SOCK_DGRAM)
         with receiver, sender:
             receiver.settimeout(5)
             result = subprocess.run(
                 [binary, "-instance", work, "-manager-notify", str(sender.fileno()),
-                 "-romdump", "idle.rom", "-headless", "-nosound", "-seconds", "0", *extra],
-                cwd=work, pass_fds=(sender.fileno(),), capture_output=True, timeout=10,
+                 "-romdump", "probe.rom", "-nosound", *mode, *extra],
+                cwd=work, pass_fds=(sender.fileno(),), capture_output=True, timeout=10, env=env,
             )
             require(result.returncode == expected_exit, result.stderr.decode(errors="replace"))
             return receiver.recv(192)
@@ -141,8 +142,12 @@ def run_checks(binary, work):
     require(startup_report() == bytes(1), "successful initialization did not report ready")
     report = startup_report("-serial1", "device:missing-tty", expected_exit=1)
     require(b"serial" in report and b"backend" in report, "missing backend failure details")
-    report = startup_report("-wav", "missing/fail.wav", "-seconds", "0.01", expected_exit=1)
+    report = startup_report("-wav", "missing/fail.wav", "-romdump", "idle.rom",
+                            "-seconds", "0.01", expected_exit=1)
     require(report == bytes(1), "a run that failed after startup was not marked ready")
+    report = startup_report(expected_exit=1, headless=False,
+                            env=dict(os.environ, SDL_VIDEODRIVER="blink603-test-no-driver"))
+    require(b"display" in report, "an inaccessible display was reported as ready")
 
     nvram = work / "bebox_nvram.bin"
     launch = ("-noconfig", "-headless", "-nosound", "-romdump", "idle.rom", "-seconds", "0")

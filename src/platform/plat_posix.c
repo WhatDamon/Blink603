@@ -747,6 +747,15 @@ void plat_video_present(void)
     plat_video_present_ui(NULL);
 }
 
+int plat_video_window_ready(void)
+{
+#if defined(BEBOX_HAVE_SDL2)
+    return g_video.win && g_video.ren && g_video.tex;
+#else
+    return 0;
+#endif
+}
+
 void plat_video_close(void)
 {
 #if defined(BEBOX_HAVE_SDL2)
