@@ -1283,6 +1283,64 @@ static void test_codec_capture_dma(void)
     }
 }
 
+static void test_capture_dma_invalidates_reservations(void)
+{
+    const unsigned slices[] = {0, 7, 1000};
+    const uint32_t reserve[] = {0x7ca01828u, 0x48000000u}; /* lwarx r5,0,r3; b . */
+    const uint32_t conditional_store = 0x7cc0192du; /* stwcx. r6,0,r3 */
+    for (unsigned model = 0; model < 2; ++model) {
+        for (unsigned mode = 0; mode < sizeof slices / sizeof slices[0]; ++mode) {
+            machine m;
+            if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); return; }
+            machine_set_cpu_model(&m, model);
+            m.slice_clocks = slices[mode];
+            m.cpu1_started = 1;
+            m.cpu.pc = 0x4000;
+            m.cpu1.pc = 0x5000;
+            m.cpu.msr = m.cpu1.msr = 0;
+            put_guest_words(&m, m.cpu.pc, reserve, 2);
+            put_guest_words(&m, m.cpu1.pc, reserve, 2);
+            m.cpu.gpr[3] = m.cpu1.gpr[3] = 0x2004;
+            CHECK_EQ(bebus_write(&m.bus, 0x2000, 4, 0x11223344u), BEBUS_OK);
+            CHECK_EQ(machine_run(&m, 2), 2);
+            CHECK_EQ(m.cpu.reserve_ea, 0x2004);
+            CHECK_EQ(m.cpu1.reserve_ea, 0x2004);
+
+            /* Capture writes the next two stereo samples into the reserved block. */
+            const uint8_t ports[][2] = {
+                {0xd8, 0}, {0xcc, 0}, {0xcc, 0x10}, {0xce, 1},
+                {0xce, 0}, {0xd6, 0x47}, {0xd4, 3},
+            };
+            for (unsigned i = 0; i < sizeof ports / sizeof ports[0]; ++i)
+                machine_io_write(&m, ports[i][0], ports[i][1], 0);
+            codec_write(&m, 12, 0x40);
+            codec_write(&m, 8, 0x10);
+            codec_write(&m, 31, 1);
+            codec_write(&m, 30, 0);
+            codec_write(&m, 10, 2);
+            codec_write(&m, 9, 2);
+            CHECK_EQ(machine_run(&m, 36000), 36000);
+            CHECK_EQ(m.dma.slave.status & 8, 8);
+            CHECK_EQ(m.irq.lines & (1u << 17), 1u << 17);
+            uint32_t sample = 0;
+            CHECK_EQ(bebus_read(&m.bus, 0x2000, 4, &sample), BEBUS_OK);
+            CHECK_EQ(sample, 0x80808080);
+            CHECK_EQ(m.cpu.reserve_ea, UINT32_MAX);
+            CHECK_EQ(m.cpu1.reserve_ea, UINT32_MAX);
+
+            put_guest_words(&m, m.cpu.pc, &conditional_store, 1);
+            put_guest_words(&m, m.cpu1.pc, &conditional_store, 1);
+            m.cpu.gpr[6] = m.cpu1.gpr[6] = 0x12345678;
+            CHECK_EQ(machine_run(&m, 1), 1);
+            CHECK_EQ(m.cpu.cr >> 28, 0);
+            CHECK_EQ(m.cpu1.cr >> 28, 0);
+            CHECK_EQ(bebus_read(&m.bus, 0x2004, 4, &sample), BEBUS_OK);
+            CHECK_EQ(sample, 0);
+            machine_free(&m);
+        }
+    }
+}
+
 static void test_codec_duplex_dma(void)
 {
     machine m;
@@ -2228,6 +2286,7 @@ int main(void)
     test_codec_playback_restart();
     test_codec_playback_extended_dma();
     test_codec_capture_dma();
+    test_capture_dma_invalidates_reservations();
     test_codec_duplex_dma();
     test_uart_interrupt_routes();
     test_mpc105_processor_id();

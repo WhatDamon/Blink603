@@ -745,10 +745,16 @@ static int mach_dma_read(void *user, uint32_t phys, uint8_t *out)
     return 0;
 }
 
-static int mach_write(void *user, uint32_t ea, unsigned size, uint32_t val)
+static void mach_invalidate_reservation(ppc_state *cpu, uint32_t address, unsigned size)
 {
-    machine *m = (machine *)user;
+    if (cpu->reserve_ea == UINT32_MAX) return;
+    const uint32_t block = cpu->reserve_ea & ~31u;
+    if (address <= block + 31u && (uint64_t)address + size > block)
+        cpu->reserve_ea = UINT32_MAX;
+}
 
+static int mach_bus_write(machine *m, uint32_t ea, unsigned size, uint32_t val, int from_dma)
+{
     uint32_t ncr_offset;
     if (mach_ncr_decode(m, ea, size, &ncr_offset) ||
         mach_ncr_high_io_decode(m, ea, size, &ncr_offset)) {
@@ -854,14 +860,10 @@ static int mach_write(void *user, uint32_t ea, unsigned size, uint32_t val)
     }
 
     if (bebus_write(&m->bus, ea, size, val) == BEBUS_OK) {
-        /* MPC603e User's Manual §2.3.4.7. A bus write by another CPU
-         * invalidates a reservation anywhere in the same 32-byte block. */
-        ppc_state *peer = m->cur_cpu == 1 ? &m->cpu : &m->cpu1;
-        if (peer->reserve_ea != UINT32_MAX) {
-            const uint32_t reserved = peer->reserve_ea & ~31u;
-            if (ea <= reserved + 31u && (uint64_t)ea + size > reserved)
-                peer->reserve_ea = UINT32_MAX;
-        }
+        /* A write from another bus initiator invalidates any reservation
+         * within the same 32-byte block (MPC603e User's Manual §2.3.4.7). */
+        if (from_dma || m->cur_cpu == 1) mach_invalidate_reservation(&m->cpu, ea, size);
+        if (from_dma || m->cur_cpu == 0) mach_invalidate_reservation(&m->cpu1, ea, size);
     }
 
     /* Persist writes to device memory. The guest's allocator stores block
@@ -876,6 +878,11 @@ static int mach_write(void *user, uint32_t ea, unsigned size, uint32_t val)
     }
 
     return 0;
+}
+
+static int mach_write(void *user, uint32_t ea, unsigned size, uint32_t val)
+{
+    return mach_bus_write(user, ea, size, val, 0);
 }
 
 /* Parse a comma- or space-separated list of devices to disable. */
@@ -1763,7 +1770,7 @@ static void mach_fdc_advance(machine *m, uint32_t clocks)
 
 static int mach_dma_write(void *user, uint32_t phys, uint8_t byte)
 {
-    return mach_write(user, phys, 1, byte);
+    return mach_bus_write(user, phys, 1, byte, 1);
 }
 
 static void mach_pit_advance(machine *m, uint32_t clocks)
