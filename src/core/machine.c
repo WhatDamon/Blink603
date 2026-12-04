@@ -1667,8 +1667,9 @@ static void mach_idle_cpu_advance(machine *m, ppc_state *cpu, unsigned index,
 static void mach_deliver_interrupt(machine *m, ppc_state *cpu, unsigned index)
 {
     /* MPC603e Table 4-3 ranks SMI and external interrupts above DEC. */
-    if (irq_deliver(&m->irq, index)) return;
-    if (ppc_dec_irq_pending(cpu)) {
+    if (!(cpu->msr & PPC_MSR_EE)) return;
+    if ((m->irq.pending[index] || m->irq.smi[index]) && irq_deliver(&m->irq, index)) return;
+    if (cpu->dec_pending) {
         ppc_raise(cpu, PPC_VEC_DECREMENTER);
         cpu->dec_pending = 0;
     }
