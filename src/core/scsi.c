@@ -600,8 +600,14 @@ static void scsi_exec(scsi_bus *b, unsigned lun)
     case 0x1d: /* SEND DIAGNOSTIC */
     case 0x2b: /* SEEK(10) */
     case 0x2f: /* VERIFY(10) */
-    case 0x35: /* SYNCHRONIZE CACHE(10) */
         /* Acknowledge these commands without a data phase. */
+        break;
+
+    case 0x35: /* SYNCHRONIZE CACHE(10) */
+        if (!t || !t->present)
+            scsi_sense_error(b, SENSE_ILLEGAL_REQUEST, 0x25, 0);
+        else if (bebox_disk_sync(t->disk) != 0)
+            scsi_sense_error(b, SENSE_MEDIUM_ERROR, 0x0c, 0);
         break;
 
     case CMD_READ_TOC:

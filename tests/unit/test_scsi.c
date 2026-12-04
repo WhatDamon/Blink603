@@ -217,6 +217,44 @@ static void test_maintenance_commands(void)
     CHECK_EQ(b.ctrl.sense[12], 0x24);
 }
 
+static void test_synchronize_cache(void)
+{
+    const uint8_t sync[10] = {0x35};
+    const uint8_t request_sense[6] = {0x03, 0, 0, 0, 18, 0};
+    scsi_bus b;
+    setup(&b);
+    run_cdb(&b, sync, sizeof sync);
+    CHECK_EQ(b.ctrl.status, 0);
+
+    FILE *file = tmpfile();
+    CHECK(file != NULL);
+    if (!file) return;
+    bebox_disk disk = {.fh = file, .kind = BEBOX_MEDIA_DISK, .blocks = 1, .block_size = 512};
+    scsi_attach(&b, 0, &disk);
+    run_cdb(&b, sync, sizeof sync);
+    CHECK_EQ(b.ctrl.status, 0);
+    fclose(file);
+
+    /* A pipe gives the disk a valid stream whose descriptor cannot be synced. */
+    int ends[2];
+    const int opened = pipe(ends);
+    CHECK_EQ(opened, 0);
+    if (opened != 0) return;
+    disk.fh = fdopen(ends[1], "wb");
+    CHECK(disk.fh != NULL);
+    if (disk.fh) {
+        run_cdb(&b, sync, sizeof sync);
+        CHECK_EQ(b.ctrl.status, 2);
+        run_cdb(&b, request_sense, sizeof request_sense);
+        CHECK_EQ(b.ctrl.data[2], 3);
+        CHECK_EQ(b.ctrl.data[12], 0x0c);
+        fclose(disk.fh);
+    } else {
+        close(ends[1]);
+    }
+    close(ends[0]);
+}
+
 static void test_cd_read_toc(void)
 {
     scsi_bus b;
@@ -919,6 +957,7 @@ int main(void)
     test_cd_media_change();
     test_cd_mode_commands();
     test_maintenance_commands();
+    test_synchronize_cache();
     test_cd_read_toc();
     test_multitrack_cd();
     test_ready_and_capacity();

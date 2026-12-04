@@ -534,8 +534,7 @@ static void media_state(stream *s, bebox_disk *disk, int scsi)
     }
     struct stat info;
     int fd = fileno((FILE *)disk->fh);
-    if ((!s->reading && bebox_disk_writable(disk) &&
-         (fflush(disk->fh) != 0 || fsync(fd) != 0)) ||
+    if ((!s->reading && bebox_disk_sync(disk) != 0) ||
         fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) { s->failed = 1; return; }
     uint64_t size = (uint64_t)info.st_size, mtime = (uint64_t)info.st_mtime, blocks = disk->blocks;
     uint32_t nsec = mtime_nsec(&info);

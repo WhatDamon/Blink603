@@ -110,6 +110,8 @@ int64_t bebox_disk_cd_read(bebox_disk *d, uint64_t lba, void *buf, size_t len);
 int64_t bebox_disk_write(bebox_disk *d, uint64_t block, const void *buf, size_t len);
 
 int bebox_disk_writable(const bebox_disk *d);
+/* Persist file-backed writes. Read-only and in-memory media need no sync. */
+int bebox_disk_sync(const bebox_disk *d);
 
 /* Parse a CUE without opening its referenced file. */
 int bebox_cue_parse(const char *text, bebox_cue_mode *mode,

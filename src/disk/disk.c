@@ -718,6 +718,14 @@ int bebox_disk_writable(const bebox_disk *d)
     return d->read_only ? 0 : 1;
 }
 
+int bebox_disk_sync(const bebox_disk *d)
+{
+    if (!bebox_disk_writable(d) || !d->fh) return 0;
+    FILE *file = d->fh;
+    if (fflush(file) != 0) return -1;
+    return fsync(fileno(file));
+}
+
 /* Clamp a write that crosses the end of the image. Reject writes starting
  * at or beyond the end so invalid guest writes surface as errors. */
 int64_t bebox_disk_write(bebox_disk *d, uint64_t block, const void *buf, size_t len)
