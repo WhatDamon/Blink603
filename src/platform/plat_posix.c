@@ -991,7 +991,6 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
 
 static void setup_change(bebox_machine_setup *setup, unsigned row, int direction, int managed)
 {
-    if (!host_setup_row_enabled(row, setup)) return;
     switch (row) {
     case HOST_SETUP_DISK:
         if (direction > 0) setup->disk_mb = setup->disk_mb < 8192 ? setup->disk_mb * 2 : 512;
@@ -1013,6 +1012,8 @@ static void setup_change(bebox_machine_setup *setup, unsigned row, int direction
         const int step = direction > 0 ? 1 : HOST_CPU_COUNT - 1;
         const int cpu = (current + step) % HOST_CPU_COUNT;
         setup->hobbit = cpu == HOST_CPU_HOBBIT;
+        if (setup->hobbit && setup->source == BEBOX_SETUP_SOURCE_CD)
+            setup->source = BEBOX_SETUP_SOURCE_DISK;
         setup->cpu_603e = cpu == HOST_CPU_603E;
         if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
             setup->ram_mb = setup->hobbit ? 32 : 16;
@@ -1063,7 +1064,7 @@ static int setup_create_worker(void *context)
 /* Return 1 for completion, 0 to return to setup, or -2 to close setup. */
 static int setup_create_instance(struct ui_dialog *dialog, const char *root, const char *name,
                                  const bebox_machine_setup *setup, char *id, char *error,
-                                 size_t error_size, int (*interrupted)(void))
+                                 size_t error_size, int (*interrupted)(void), int *dr6_requires_s3)
 {
     setup_create_job job = {.root = root, .name = name, .setup = setup, .id = id,
                             .error = error, .error_size = error_size};
@@ -1079,8 +1080,8 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
         const int cancelling = SDL_AtomicGet(&job.cancelled);
         host_ui_canvas canvas = ui_dialog_begin(dialog);
         if (!canvas.pixels) { close_result = -1; break; }
-        host_setup_draw_progress(canvas, SDL_AtomicGet(&job.phase), (unsigned)SDL_AtomicGet(&job.percent),
-                                 cancelling);
+        host_setup_draw_progress(canvas, dialog->height, SDL_AtomicGet(&job.phase),
+                                 (unsigned)SDL_AtomicGet(&job.percent), cancelling);
         if (ui_dialog_present(dialog) != 0) { close_result = -1; break; }
 
         SDL_Event event;
@@ -1095,7 +1096,7 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
             SDL_AtomicSet(&job.cancelled, 1);
         } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
                    event.button.windowID == window && event.button.button == SDL_BUTTON_LEFT) {
-            const int hit = host_setup_progress_cancel_hit(event.button.x, event.button.y);
+            const int hit = host_setup_progress_cancel_hit(event.button.x, event.button.y, dialog->height);
             if (event.type == SDL_MOUSEBUTTONDOWN) pressed = hit;
             else {
                 if (pressed && hit) SDL_AtomicSet(&job.cancelled, 1);
@@ -1108,6 +1109,7 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
     SDL_WaitThread(worker, NULL);
     if (close_result == -3) return job.result == 0 ? 1 : -3;
     if (close_result) return close_result;
+    *dr6_requires_s3 = job.result == BEBOX_SETUP_DR6_NEEDS_S3;
     return job.result == 0;
 }
 
@@ -1118,8 +1120,10 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     const int recovery = replacement != NULL;
     const int managed = instance_root != NULL;
     struct ui_dialog dialog;
+    const unsigned height = recovery ? HOST_RECOVERY_HEIGHT :
+                            managed ? HOST_SETUP_MANAGED_HEIGHT : HOST_SETUP_HEIGHT;
     if (!ui_modal_open(&dialog, owner, recovery ? "Blink603 Installation CD" : "New Blink603",
-                       HOST_SETUP_WIDTH, recovery ? HOST_RECOVERY_HEIGHT : HOST_SETUP_HEIGHT)) return -1;
+                       HOST_SETUP_WIDTH, height)) return -1;
     const Uint32 id = SDL_GetWindowID(dialog.window);
     const Uint8 drop_state = SDL_EventState(SDL_DROPFILE, SDL_QUERY);
     const SDL_bool text_was_active = SDL_IsTextInputActive();
@@ -1144,21 +1148,30 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     const unsigned primary = recovery ? HOST_RECOVERY_RETRY : HOST_SETUP_START;
     const unsigned browse = recovery ? HOST_RECOVERY_BROWSE : HOST_SETUP_BROWSE;
     unsigned selected = 0;
-    int pressed = -1, pressed_direction = 0;
+    int pressed = -1, pressed_direction = 0, advanced = 0;
     int result = 0;
     for (;;) {
         if (interrupted && interrupted()) break;
+        const unsigned page_height = advanced ? HOST_SETUP_ADVANCED_HEIGHT : height;
+        if (dialog.height != page_height) {
+            SDL_SetWindowSize(dialog.window, HOST_SETUP_WIDTH, (int)page_height);
+            if (SDL_RenderSetLogicalSize(dialog.renderer, HOST_SETUP_WIDTH, (int)page_height) != 0) {
+                result = -1;
+                break;
+            }
+            dialog.height = page_height;
+        }
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) { result = -1; break; }
         if (recovery) host_recovery_draw(canvas, setup.image, selected, edit, error);
-        else host_setup_draw(canvas, &setup, selected, edit, error, managed);
+        else host_setup_draw(canvas, &setup, selected, edit, error, managed, advanced);
         if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
         SDL_Event event;
         const int next = ui_modal_wait(&dialog, &event, interrupted);
         if (next == UI_DIALOG_IDLE) continue;
         if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
 
-        int submit = 0, choose_file = 0;
+        int submit = 0, choose_file = 0, activate = 0;
         if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
             if (event.drop.windowID == id && event.type == SDL_DROPFILE) {
                 media_path_insert(setup.image, sizeof setup.image, &edit, event.drop.file, 1,
@@ -1177,7 +1190,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                    event.button.button == SDL_BUTTON_LEFT) {
             int direction = 0;
             const int hit = recovery ? host_recovery_hit(event.button.x, event.button.y)
-                                     : host_setup_hit(event.button.x, event.button.y, &direction);
+                                     : host_setup_hit(event.button.x, event.button.y, &direction, managed, advanced);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed = hit;
                 pressed_direction = direction;
@@ -1185,11 +1198,12 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             }
             const int clicked = hit >= 0 && hit == pressed && direction == pressed_direction;
             pressed = -1;
-            if (!clicked || (!recovery && !host_setup_row_enabled((unsigned)hit, &setup))) continue;
+            if (!clicked || (!recovery && !host_setup_row_enabled((unsigned)hit, &setup, managed, advanced))) continue;
             selected = (unsigned)hit;
             if (selected == cancel) break;
-            if (selected == primary) submit = 1;
-            else if (selected == browse || (!recovery && selected == HOST_SETUP_FIRMWARE)) choose_file = 1;
+            if (selected == primary || selected == browse || (!recovery &&
+                (selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
+                 selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT))) activate = 1;
             else if (direction) {
                 setup_change(&setup, selected, direction, managed);
                 error[0] = 0;
@@ -1208,8 +1222,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 const int previous = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
                 do {
                     selected = (selected + (previous ? rows - 1 : 1)) % rows;
-                } while (!recovery && !host_setup_row_enabled(selected, &setup));
+                } while (!recovery && !host_setup_row_enabled(selected, &setup, managed, advanced));
             } else if (!recovery && selected >= HOST_SETUP_DISK && selected <= HOST_SETUP_SOUND &&
+                       selected != HOST_SETUP_ADVANCED &&
                        (key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_SPACE)) {
                 setup_change(&setup, selected, key == SDLK_LEFT ? -1 : 1, managed);
                 error[0] = 0;
@@ -1218,16 +1233,29 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             else if (!event.key.repeat &&
                      (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
                       (key == SDLK_SPACE && (selected == cancel || selected == primary || selected == browse ||
-                                             (!recovery && selected == HOST_SETUP_FIRMWARE))))) {
+                       (!recovery && (selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
+                                     selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT)))))) {
                 if (selected == cancel) break;
+                activate = 1;
+            }
+        }
+        if (activate) {
+            if (!recovery && (selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT)) {
+                setup.source = selected == HOST_SETUP_INSTALL ? BEBOX_SETUP_SOURCE_CD : BEBOX_SETUP_SOURCE_DISK;
+                selected = HOST_SETUP_IMAGE;
+                error[0] = 0;
+            } else if (!recovery && selected == HOST_SETUP_ADVANCED) {
+                advanced = !advanced;
+            } else {
                 choose_file = selected == browse || (!recovery && selected == HOST_SETUP_FIRMWARE);
                 submit = !choose_file;
             }
         }
         if (choose_file) {
             const int firmware = !recovery && selected == HOST_SETUP_FIRMWARE;
-            const enum file_picker_kind kind = firmware ? FILE_PICK_FIRMWARE : recovery ? FILE_PICK_CD
-                                               : setup.hobbit ? FILE_PICK_DISK : FILE_PICK_IMAGE;
+            const enum file_picker_kind kind = firmware ? FILE_PICK_FIRMWARE :
+                recovery || setup.source == BEBOX_SETUP_SOURCE_CD ? FILE_PICK_CD :
+                setup.hobbit || setup.source == BEBOX_SETUP_SOURCE_DISK ? FILE_PICK_DISK : FILE_PICK_IMAGE;
             const char *current = firmware && *setup.firmware ? setup.firmware : setup.image;
             char *output = firmware ? setup.firmware : setup.image;
             const size_t capacity = firmware ? sizeof setup.firmware : sizeof setup.image;
@@ -1256,9 +1284,17 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             memcpy(replacement, setup.image, length);
         } else if (instance_root) {
             error[0] = 0;
+            int dr6_requires_s3 = 0;
             const int created = setup_create_instance(&dialog, instance_root, instance_name, &setup,
-                                                       instance_id, error, sizeof error, interrupted);
-            if (!created) continue;
+                                                       instance_id, error, sizeof error, interrupted,
+                                                       &dr6_requires_s3);
+            if (!created) {
+                if (dr6_requires_s3) {
+                    advanced = 1;
+                    selected = HOST_SETUP_GRAPHICS;
+                }
+                continue;
+            }
             if (created < 0) { result = created == -3 ? 0 : created; break; }
         } else if (bebox_setup_apply(config_path, &setup, error, sizeof error) != 0) continue;
         result = 1;

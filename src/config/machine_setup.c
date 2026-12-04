@@ -94,7 +94,10 @@ static int validate_boot_image(const char *image, int hobbit, int s3,
         return failed(error, error_size, "The image could not be opened.");
     if (dr6_install_cd(&disk)) {
         bebox_disk_close(&disk);
-        if (!s3) return failed(error, error_size, "Choose S3 Vision864 and BeBox firmware for DR6.");
+        if (!s3) {
+            failed(error, error_size, "Choose S3 Vision864 and BeBox firmware for DR6.");
+            return BEBOX_SETUP_DR6_NEEDS_S3;
+        }
         return 0;
     }
     bfs_volume volume;
@@ -198,9 +201,14 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
                        char *error, size_t error_size)
 {
     const char *image = setup->image;
-    if (validate_boot_image(image, setup->hobbit, setup->display == BEBOX_DISPLAY_S3,
-                            error, error_size) != 0) return -1;
     const int cd = bebox_path_is_cd(image);
+    if (setup->source == BEBOX_SETUP_SOURCE_CD && !cd)
+        return failed(error, error_size, "Choose an ISO or CUE installation CD image.");
+    if (setup->source == BEBOX_SETUP_SOURCE_DISK && cd)
+        return failed(error, error_size, "Choose a system disk image to import.");
+    const int valid = validate_boot_image(image, setup->hobbit, setup->display == BEBOX_DISPLAY_S3,
+                                          error, error_size);
+    if (valid != 0) return valid;
     if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
         return failed(error, error_size, "Choose a supported memory size.");
     if (cd && (setup->disk_mb < 512 || setup->disk_mb > 8192))

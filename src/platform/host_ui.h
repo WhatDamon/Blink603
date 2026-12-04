@@ -81,10 +81,11 @@ host_ui_action host_ui_menu_hit(int x, int y);
 void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected);
 void plat_input_set_host_action(void *user, void (*handler)(void *, host_ui_action));
 
-enum { HOST_SETUP_WIDTH = 640, HOST_SETUP_HEIGHT = 392, HOST_RECOVERY_HEIGHT = 164 };
+enum { HOST_SETUP_WIDTH = 640, HOST_SETUP_HEIGHT = 392, HOST_RECOVERY_HEIGHT = 164,
+       HOST_SETUP_MANAGED_HEIGHT = 326, HOST_SETUP_ADVANCED_HEIGHT = 481 };
 enum {
-    HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_DISK, HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR,
-    HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND, HOST_SETUP_FIRMWARE,
+    HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_INSTALL, HOST_SETUP_IMPORT, HOST_SETUP_DISK,
+    HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR, HOST_SETUP_ADVANCED, HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND, HOST_SETUP_FIRMWARE,
     HOST_SETUP_CANCEL, HOST_SETUP_START, HOST_SETUP_ROWS
 };
 enum { HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE, HOST_RECOVERY_CANCEL, HOST_RECOVERY_RETRY, HOST_RECOVERY_ROWS };
@@ -94,10 +95,10 @@ typedef struct {
 } host_path_edit;
 size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
 void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
-                     unsigned selected, host_path_edit edit, const char *error, int managed);
-void host_setup_draw_progress(host_ui_canvas canvas, bebox_setup_phase phase, unsigned percent,
-                              int cancelling);
-int host_setup_progress_cancel_hit(int x, int y);
+                     unsigned selected, host_path_edit edit, const char *error, int managed, int advanced);
+void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
+                              unsigned percent, int cancelling);
+int host_setup_progress_cancel_hit(int x, int y, unsigned height);
 
 enum {
     HOST_MANAGER_WIDTH = 870, HOST_MANAGER_HEIGHT = 514,
@@ -144,8 +145,8 @@ enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);
 int host_about_close_hit(int x, int y);
 /* direction is -1 or +1 on a hardware stepper, and 0 elsewhere. */
-int host_setup_hit(int x, int y, int *direction);
-int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup);
+int host_setup_hit(int x, int y, int *direction, int managed, int advanced);
+int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced);
 int host_recovery_hit(int x, int y);
 void host_recovery_draw(host_ui_canvas canvas, const char *image,
                         unsigned selected, host_path_edit edit, const char *error);

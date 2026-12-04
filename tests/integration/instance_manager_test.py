@@ -117,6 +117,9 @@ def exercise(binary, image, work, env, *, offline):
                                 check=False).splitlines(), "Setup hid the manager"
         xdo("windowfocus", setup)
         type_text(image)
+        if extra_keys:
+            click(setup, 95, 236)  # Advanced settings
+            click(setup, 65, 77)  # Boot image
         key(setup, *extra_keys, "Return")
         instance = wait_for(lambda: next((d for d in root.glob("instance-*")
                                           if (d / "name").exists() and
@@ -276,7 +279,7 @@ def exercise(binary, image, work, env, *, offline):
         wait_for(lambda: xdo("getwindowfocus", check=False) == win,
                  "About did not return focus to the manager")
         first = create(win, "BeOS A")
-        second = create(win, "BeOS B", ("Tab", "Tab", "Tab", "Right", "Tab", "Tab", "Right", "Tab", "Right"))
+        second = create(win, "BeOS B", ("Tab", "Tab", "Tab", "Tab", "Right", "Tab", "Tab", "Tab", "Right", "Tab", "Right"))
         disk_a, disk_b = first / "beos.img", second / "beos.img"
         assert not os.path.samefile(disk_a, image)
         assert not os.path.samefile(disk_a, disk_b)
@@ -562,8 +565,11 @@ def exercise(binary, image, work, env, *, offline):
         key(naming, "Return")
         setup = window("New Blink603")
         xdo("windowfocus", setup)
+        click(setup, 100, 35)  # Install from optical media
         type_text(installer)
-        key(setup, *("Tab",) * 5, "Left", "Tab", "Left", "Return")
+        click(setup, 95, 236)  # Advanced settings
+        click(setup, 65, 77)  # Boot image
+        key(setup, *("Tab",) * 8, "Left", "Tab", "Left", "Return")
         created = wait_for(lambda: next((d for d in root.glob("instance-*")
                                          if (d / "name").is_file() and
                                          (d / "name").read_text().strip() == "S3 setup"), None),

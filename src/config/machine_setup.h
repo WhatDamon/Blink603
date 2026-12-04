@@ -9,12 +9,14 @@ typedef enum {
 } bebox_display_adapter;
 
 enum { BEBOX_VOODOO_MODE_COUNT = 3 };
+typedef enum { BEBOX_SETUP_SOURCE_AUTO, BEBOX_SETUP_SOURCE_CD, BEBOX_SETUP_SOURCE_DISK } bebox_setup_source;
 
 typedef struct {
     char image[1024], firmware[1024];
     unsigned disk_mb, ram_mb, voodoo_tmu_count;
     int cpu_603e, hobbit, nosound;
     bebox_display_adapter display;
+    bebox_setup_source source;
 } bebox_machine_setup;
 
 int bebox_setup_resolve_firmware(const char *path, char *resolved, size_t capacity,
@@ -26,7 +28,7 @@ int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
                       char *error, size_t error_size);
 
 typedef enum { BEBOX_SETUP_PREPARING, BEBOX_SETUP_COPYING, BEBOX_SETUP_FINISHING } bebox_setup_phase;
-enum { BEBOX_SETUP_CANCELLED = 1 };
+enum { BEBOX_SETUP_CANCELLED = 1, BEBOX_SETUP_DR6_NEEDS_S3 = -2 };
 typedef struct {
     /* Return nonzero to cancel before the instance is published. */
     int (*report)(void *context, bebox_setup_phase phase, uint64_t copied, uint64_t total);

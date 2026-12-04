@@ -117,6 +117,10 @@ static int test_cancellable_import(void)
     bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
     strcpy(setup.image, "import.img");
     char id[BEBOX_INSTANCE_ID_SIZE] = "", error[128] = "";
+    setup.source = BEBOX_SETUP_SOURCE_CD;
+    CHECK(bebox_instance_create("instances", "Wrong source", &setup, id, error, sizeof error) != 0);
+    CHECK(strstr(error, "ISO or CUE") != NULL);
+    setup.source = BEBOX_SETUP_SOURCE_DISK;
     struct import_observation observation = {.cancel = 1};
     const bebox_setup_progress progress = {observe_import, &observation};
 

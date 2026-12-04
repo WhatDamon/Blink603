@@ -1,5 +1,6 @@
 #include "host_ui.h"
 #include "plat.h"
+#include "disk/disk.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -592,29 +593,67 @@ static const char *const display_adapters[BEBOX_DISPLAY_COUNT] = {
 };
 static const char *const voodoo_modes[BEBOX_VOODOO_MODE_COUNT] = {"Off", "1 TMU", "2 TMUs"};
 
-int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup)
+enum {
+    MANAGED_SOURCE_Y = 20, MANAGED_INSTALL_WIDTH = 158, MANAGED_IMPORT_X = 180,
+    MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 104, MANAGED_ROWS_Y = 124,
+    MANAGED_ADVANCED_Y = 225, MANAGED_GRAPHICS_Y = 263, MANAGED_FIRMWARE_Y = 367
+};
+
+static unsigned setup_height(int managed, int advanced)
 {
+    return managed ? (advanced ? HOST_SETUP_ADVANCED_HEIGHT : HOST_SETUP_MANAGED_HEIGHT) : HOST_SETUP_HEIGHT;
+}
+
+static unsigned setup_action_y(unsigned height)
+{
+    return height - (HOST_SETUP_HEIGHT - SETUP_ACTION_Y);
+}
+
+int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced)
+{
+    if (row == HOST_SETUP_INSTALL) return managed && !setup->hobbit;
+    if (row == HOST_SETUP_IMPORT || row == HOST_SETUP_ADVANCED) return managed;
+    if (managed && !advanced && row >= HOST_SETUP_GRAPHICS && row <= HOST_SETUP_FIRMWARE) return 0;
+    if (managed && row == HOST_SETUP_DISK)
+        return !setup->hobbit && (setup->source == BEBOX_SETUP_SOURCE_CD ||
+            (setup->source == BEBOX_SETUP_SOURCE_AUTO && bebox_path_is_cd(setup->image)));
     if (row == HOST_SETUP_FIRMWARE) return !setup->hobbit && setup->display == BEBOX_DISPLAY_S3;
     return !setup->hobbit || (row != HOST_SETUP_DISK && row != HOST_SETUP_GRAPHICS &&
                               row != HOST_SETUP_VOODOO && row != HOST_SETUP_SOUND);
 }
 
-int host_setup_hit(int x, int y, int *direction)
+int host_setup_hit(int x, int y, int *direction, int managed, int advanced)
 {
     const int width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
     if (direction) *direction = 0;
-    const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, SETUP_PATH_Y, HOST_SETUP_IMAGE, HOST_SETUP_BROWSE);
+    const unsigned action_y = setup_action_y(setup_height(managed, advanced));
+    const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, managed ? MANAGED_PATH_Y : SETUP_PATH_Y,
+                                     HOST_SETUP_IMAGE, HOST_SETUP_BROWSE);
     if (path >= 0) return path;
-    if (dialog_hit(x, y, SETUP_CANCEL_X, SETUP_ACTION_Y, 94, DIALOG_BUTTON_HEIGHT))
+    if (dialog_hit(x, y, SETUP_CANCEL_X, action_y, 94, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_CANCEL;
-    if (dialog_hit(x, y, SETUP_START_X, SETUP_ACTION_Y, 152, DIALOG_BUTTON_HEIGHT))
+    if (dialog_hit(x, y, SETUP_START_X, action_y, 152, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_START;
-    if (dialog_hit(x, y, HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH, SETUP_FIRMWARE_Y,
-                   DIALOG_BROWSE_WIDTH, DIALOG_BUTTON_HEIGHT))
+    if (managed) {
+        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_INSTALL_WIDTH, DIALOG_BUTTON_HEIGHT))
+            return HOST_SETUP_INSTALL;
+        if (dialog_hit(x, y, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, DIALOG_BUTTON_HEIGHT))
+            return HOST_SETUP_IMPORT;
+        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_ADVANCED_Y, 177, DIALOG_BUTTON_HEIGHT))
+            return HOST_SETUP_ADVANCED;
+    }
+    if (dialog_hit(x, y, HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH,
+                   managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y, DIALOG_BROWSE_WIDTH,
+                   DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_FIRMWARE;
-    if (!dialog_hit(x, y, SETUP_LEFT, SETUP_TOP, width,
-                    (HOST_SETUP_SOUND - HOST_SETUP_DISK + 1) * SETUP_STEP))
-        return -1;
+    const int top = managed ? MANAGED_ROWS_Y : SETUP_TOP;
+    const int graphics_top = managed ? MANAGED_GRAPHICS_Y : top + 3 * SETUP_STEP;
+    int row = -1;
+    if (dialog_hit(x, y, SETUP_LEFT, top, width, 3 * SETUP_STEP))
+        row = HOST_SETUP_DISK + (y - top) / SETUP_STEP;
+    else if ((!managed || advanced) && dialog_hit(x, y, SETUP_LEFT, graphics_top, width, 3 * SETUP_STEP))
+        row = HOST_SETUP_GRAPHICS + (y - graphics_top) / SETUP_STEP;
+    if (row < 0) return row;
     if (direction) {
         if (x >= SETUP_VALUE_X && x < SETUP_VALUE_X + SETUP_ARROW_WIDTH)
             *direction = -1;
@@ -622,7 +661,7 @@ int host_setup_hit(int x, int y, int *direction)
             x < SETUP_VALUE_X + SETUP_VALUE_WIDTH)
             *direction = 1;
     }
-    return HOST_SETUP_DISK + (y - SETUP_TOP) / SETUP_STEP;
+    return row;
 }
 
 int host_recovery_hit(int x, int y)
@@ -638,29 +677,56 @@ int host_recovery_hit(int x, int y)
 }
 
 void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
-                     unsigned selected, host_path_edit edit, const char *error, int managed)
+                     unsigned selected, host_path_edit edit, const char *error, int managed, int advanced)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_SETUP_HEIGHT, canvas.scale};
+    const unsigned height = setup_height(managed, advanced);
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
-    text(p, SETUP_LEFT, 14, "Boot image", dialog_ink);
-    const char *placeholder = setup->hobbit ? "Path to a raw Hobbit hard disk image"
-                                            : "Path to a BeOS disk image, ISO, or CUE";
-    dialog_path(p, SETUP_PATH_Y, setup->image, placeholder,
+    bebox_setup_source source = setup->source;
+    if (source == BEBOX_SETUP_SOURCE_AUTO && *setup->image)
+        source = bebox_path_is_cd(setup->image) ? BEBOX_SETUP_SOURCE_CD : BEBOX_SETUP_SOURCE_DISK;
+    if (managed) {
+        dialog_button(p, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_INSTALL_WIDTH, "Install from CD",
+                      source == BEBOX_SETUP_SOURCE_CD, selected == HOST_SETUP_INSTALL, !setup->hobbit);
+        dialog_button(p, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, "Import system disk",
+                      source == BEBOX_SETUP_SOURCE_DISK, selected == HOST_SETUP_IMPORT, 1);
+    } else {
+        text(p, SETUP_LEFT, 14, "Boot image", dialog_ink);
+    }
+    const char *placeholder = setup->hobbit ? "Path to a raw Hobbit hard disk image" :
+        source == BEBOX_SETUP_SOURCE_CD ? "Path to a BeOS installation ISO or CUE" :
+        source == BEBOX_SETUP_SOURCE_DISK ? "Path to a BeOS system disk image" :
+        "Path to a BeOS disk image, ISO, or CUE";
+    dialog_path(p, managed ? MANAGED_PATH_Y : SETUP_PATH_Y, setup->image, placeholder,
                 edit, selected == HOST_SETUP_IMAGE, selected == HOST_SETUP_BROWSE);
+    if (managed) {
+        const char *help = source == BEBOX_SETUP_SOURCE_CD
+            ? "Creates a blank disk and mounts the CD from its current location."
+            : source == BEBOX_SETUP_SOURCE_DISK
+            ? "Copies the system disk into this instance."
+            : "Choose a source or enter the path to an image.";
+        text(p, SETUP_LEFT, MANAGED_HELP_Y, help, dialog_muted);
+    }
 
     char disk[32], memory[32];
     snprintf(disk, sizeof disk, "%u MB", setup->disk_mb);
     snprintf(memory, sizeof memory, "%u MB", setup->ram_mb);
-    const char *names[] = {setup->hobbit ? "Hard disk" : "Installation disk size (when booting from CD)", "Memory",
-                           "Processor", "Display adapter", "Voodoo accelerator", "Sound"};
-    const char *values[] = {setup->hobbit ? "Copy selected disk" : disk, memory, processor_label(setup),
+    const int import_disk = setup->hobbit || (managed && source == BEBOX_SETUP_SOURCE_DISK);
+    const char *disk_label = import_disk ? "System disk size" :
+        managed ? "Installation disk size" : "Installation disk size (when booting from CD)";
+    const char *names[] = {disk_label, "Memory", "Processor", "Display adapter", "Voodoo accelerator", "Sound"};
+    const char *values[] = {import_disk ? "From selected image" : disk, memory, processor_label(setup),
         setup->hobbit ? "Set by Hobbit model" : display_adapters[setup->display],
         setup->hobbit ? "Unavailable" : voodoo_modes[setup->voodoo_tmu_count],
         setup->hobbit ? "Unavailable" : setup->nosound ? "Off" : "On"};
-    for (unsigned i = 0; i < HOST_SETUP_SOUND - HOST_SETUP_DISK + 1; ++i) {
-        const unsigned y = SETUP_TOP + SETUP_STEP * i;
-        const unsigned row = HOST_SETUP_DISK + i;
-        const int enabled = host_setup_row_enabled(row, setup);
+    const unsigned controls[] = {HOST_SETUP_DISK, HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR,
+                                 HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND};
+    const unsigned count = managed && !advanced ? 3 : sizeof controls / sizeof controls[0];
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned y = !managed ? SETUP_TOP + SETUP_STEP * i :
+            i < 3 ? MANAGED_ROWS_Y + SETUP_STEP * i : MANAGED_GRAPHICS_Y + SETUP_STEP * (i - 3);
+        const unsigned row = controls[i];
+        const int enabled = host_setup_row_enabled(row, setup, managed, advanced);
         const int focused = enabled && selected == row;
         text(p, SETUP_LEFT, y + 7, names[i], focused ? dialog_accent : enabled ? dialog_ink : dialog_muted);
         dialog_box(p, SETUP_VALUE_X, y + 2, SETUP_VALUE_WIDTH, SETUP_STEP - 5,
@@ -675,40 +741,46 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
         text(p, SETUP_VALUE_X + 12, y + 7, "<", dialog_accent);
         text(p, SETUP_VALUE_X + 232, y + 7, ">", dialog_accent);
     }
-    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup)) {
+    if (managed)
+        dialog_button(p, SETUP_LEFT, MANAGED_ADVANCED_Y, 177,
+                      advanced ? "Hide advanced" : "Advanced settings...", 0,
+                      selected == HOST_SETUP_ADVANCED, 1);
+    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced)) {
+        const unsigned firmware_y = managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y;
         const unsigned browse_x = HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
-        text(p, SETUP_LEFT, SETUP_FIRMWARE_Y + 8, "BeBox firmware", dialog_ink);
+        text(p, SETUP_LEFT, firmware_y + 8, "BeBox firmware", dialog_ink);
         struct panel path = p;
         path.width = browse_x - DESKTOP_GAP;
         const unsigned x = 145;
         const char *folder = *setup->firmware ? setup->firmware : "Folder with bootnub.rom and bootmain.rom";
         const size_t tail = path_view_start(folder, strlen(folder), path.width - x - text_width("..."));
         if (text_width(folder) > path.width - x) {
-            text(path, x, SETUP_FIRMWARE_Y + 8, "...", dialog_muted);
-            text(path, x + text_width("..."), SETUP_FIRMWARE_Y + 8, folder + tail, dialog_ink);
+            text(path, x, firmware_y + 8, "...", dialog_muted);
+            text(path, x + text_width("..."), firmware_y + 8, folder + tail, dialog_ink);
         } else {
-            text(path, x, SETUP_FIRMWARE_Y + 8, folder, *setup->firmware ? dialog_ink : dialog_muted);
+            text(path, x, firmware_y + 8, folder, *setup->firmware ? dialog_ink : dialog_muted);
         }
-        dialog_button(p, browse_x, SETUP_FIRMWARE_Y, DIALOG_BROWSE_WIDTH, "Browse...", 0,
+        dialog_button(p, browse_x, firmware_y, DIALOG_BROWSE_WIDTH, "Browse...", 0,
                       selected == HOST_SETUP_FIRMWARE, 1);
     }
-    if (error && *error) dialog_line(p, SETUP_LEFT, SETUP_ERROR_Y, error, dialog_error);
+    const unsigned action_y = setup_action_y(height);
+    if (error && *error) dialog_line(p, SETUP_LEFT, action_y - (SETUP_ACTION_Y - SETUP_ERROR_Y), error, dialog_error);
 
-    dialog_footer(p, SETUP_ACTION_Y);
-    dialog_button(p, SETUP_CANCEL_X, SETUP_ACTION_Y, 94, "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
-    dialog_button(p, SETUP_START_X, SETUP_ACTION_Y, 152, managed ? "Create instance" : "Start Blink603",
+    dialog_footer(p, action_y);
+    dialog_button(p, SETUP_CANCEL_X, action_y, 94, "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
+    dialog_button(p, SETUP_START_X, action_y, 152, managed ? "Create instance" : "Start Blink603",
                   1, selected == HOST_SETUP_START, 1);
 }
 
-int host_setup_progress_cancel_hit(int x, int y)
+int host_setup_progress_cancel_hit(int x, int y, unsigned height)
 {
-    return dialog_hit(x, y, SETUP_START_X, SETUP_ACTION_Y, 152, DIALOG_BUTTON_HEIGHT);
+    return dialog_hit(x, y, SETUP_START_X, setup_action_y(height), 152, DIALOG_BUTTON_HEIGHT);
 }
 
-void host_setup_draw_progress(host_ui_canvas canvas, bebox_setup_phase phase, unsigned percent,
-                              int cancelling)
+void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
+                              unsigned percent, int cancelling)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_SETUP_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     const unsigned bar_width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     heading(p, SETUP_LEFT, 30, cancelling ? "Cancelling..." : "Creating instance", dialog_ink);
@@ -722,8 +794,9 @@ void host_setup_draw_progress(host_ui_canvas canvas, bebox_setup_phase phase, un
         text(p, SETUP_LEFT, 66, phase == BEBOX_SETUP_FINISHING
              ? "Saving the instance..." : "Checking the selected media...", dialog_muted);
     }
-    dialog_footer(p, SETUP_ACTION_Y);
-    dialog_button(p, SETUP_START_X, SETUP_ACTION_Y, 152, "Cancel", 0, !cancelling, !cancelling);
+    const unsigned action_y = setup_action_y(height);
+    dialog_footer(p, action_y);
+    dialog_button(p, SETUP_START_X, action_y, 152, "Cancel", 0, !cancelling, !cancelling);
 }
 
 void host_recovery_draw(host_ui_canvas canvas, const char *image,
