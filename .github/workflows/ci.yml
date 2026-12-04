@@ -194,10 +194,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build python3 zlib1g-dev
+            build-essential clang cmake ninja-build python3 zlib1g-dev
 
       - name: Build and test without SDL or libslirp
         run: |
           cmake --preset headless
           cmake --build --preset headless --parallel 4
           ctest --preset headless --parallel 4
+
+      - name: Run synthetic tests with ASan and UBSan
+        env:
+          CC: clang
+          CXX: clang++
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake --preset sanitized
+          cmake --build --preset sanitized --parallel 4
+          ctest --preset sanitized --parallel 4

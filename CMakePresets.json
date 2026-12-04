@@ -20,6 +20,16 @@
       }
     },
     {
+      "name": "sanitized",
+      "inherits": "headless",
+      "binaryDir": "${sourceDir}/build-sanitized",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+      }
+    },
+    {
       "name": "release",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-release",
@@ -37,6 +47,10 @@
     {
       "name": "headless",
       "configurePreset": "headless"
+    },
+    {
+      "name": "sanitized",
+      "configurePreset": "sanitized"
     },
     {
       "name": "release",
@@ -59,6 +73,11 @@
       "name": "headless",
       "inherits": "dev",
       "configurePreset": "headless"
+    },
+    {
+      "name": "sanitized",
+      "inherits": "dev",
+      "configurePreset": "sanitized"
     }
   ]
 }
