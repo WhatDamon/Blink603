@@ -443,6 +443,56 @@ TestMmu()
 		m.Read(kData + 4));
 }
 
+static void
+TestCatchMapping()
+{
+	const u32 segmentTable = kRam + 0x20000;
+	const u32 pageTable = kRam + 0x21000;
+	const u32 frame = kRam + 0x30000;
+	const u32 stack = 0x40001000;
+	const u32 handler = kRam + 0x2000;
+	struct Case {
+		u32 pageTable;
+		u32 permissions;
+		u32 exception;
+	};
+	const Case cases[] = {
+		{pageTable, 3, 0},
+		{pageTable, 1, HobbitCpu::kExReadFault},
+		{0x70000000, 0, HobbitCpu::kExTableWalkBusError},
+	};
+	for (const Case& test : cases) {
+		Machine m;
+		m.Write(segmentTable + 0x20 * 4, kRam | (0xff << 12) | 0xb);
+		m.Write(segmentTable + 0x100 * 4, test.pageTable | 1);
+		m.Write(pageTable + 4, frame | test.permissions);
+		m.Write(frame, 0x11223344);
+		m.Write(kRam + 0x8000 + 4, handler);
+		m.cpu->SetRegister(HobbitCpu::kRegStb, segmentTable);
+		m.cpu->SetRegister(HobbitCpu::kRegSp, stack);
+		m.cpu->SetRegister(HobbitCpu::kRegShad, stack);
+		m.cpu->SetRegister(HobbitCpu::kRegConfig, HobbitCpu::kConfigStackCache);
+		m.cpu->SetRegister(HobbitCpu::kRegPsw,
+			HobbitCpu::kPswUseSp | HobbitCpu::kPswVirtual);
+		Asm a(kRam);
+		a.Monadic(kCatch, kStk, 16);
+		a.Halt();
+		Asm h(handler);
+		h.Halt();
+		h.Store(m.ram.get());
+		m.Run(a, 2);
+		const u32 isp = kStack + 0x8000;
+		if (test.exception) {
+			CHECK(m.Read(isp - 12) == test.exception, "CATCH exception %u (expected %u)",
+				m.Read(isp - 12), test.exception);
+			CHECK(m.Read(isp - 8) == kRam, "CATCH exception PC %08x", m.Read(isp - 8));
+		} else {
+			CHECK(m.cpu->Register(HobbitCpu::kRegMsp) == stack + 16, "CATCH did not advance MSP");
+			CHECK(m.Stack(0) == 0x11223344, "CATCH did not fill the stack cache");
+		}
+	}
+}
+
 
 // Timer 1 overflows interrupt through VB + 44; an external level 3
 // through VB + 28 (enabled by the PSW's priority level).
@@ -754,6 +804,7 @@ main()
 	TestKernelCalls();
 	TestStackCache();
 	TestMmu();
+	TestCatchMapping();
 	TestInterrupts();
 	TestDisassembler();
 	TestVolume();

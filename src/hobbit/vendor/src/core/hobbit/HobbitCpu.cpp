@@ -932,7 +932,7 @@ HobbitCpu::_StackTarget(int mode, u32 field)
 }
 
 
-// CATCH: the stack cache filled up to a new MSP (no data moves here).
+// CATCH: fill the stack cache up to a new MSP.
 void
 HobbitCpu::_Catch(int mode, u32 field, bool wide)
 {
@@ -943,7 +943,7 @@ HobbitCpu::_Catch(int mode, u32 field, bool wide)
 		target = fShad + field;
 	else
 		target = _StackTarget(mode, field);
-	_StackFill(target);
+	_StackFill(target, true);
 }
 
 
@@ -964,30 +964,46 @@ HobbitCpu::_StackWriteBack(u32 msp)
 
 
 void
-HobbitCpu::_StackFill(u32 target)
+HobbitCpu::_StackFill(u32 target, bool catchInstruction)
 {
 	target = (target + 15) & ~15u;
 	u32 limit = fSp + kStackCacheSize;
 	if (target > limit)
 		target = limit;
+	const bool checkStore = catchInstruction && (fPsw & kPswVirtual) != 0;
 	if ((fConfigRegister & kConfigStackCache) == 0) {
-		if (target > fMsp)
+		if (target > fMsp) {
+			if (checkStore)
+				_CheckCatchStore(target);
 			fMsp = target;
+		}
 		return;
 	}
-	// A fill that faults just stops: what is not cached is read from
-	// memory (and faults) when used.
 	try {
 		while (fMsp < target) {
 			u32 words[4];
 			for (int i = 0; i < 4; i++)
 				words[i] = _MemRead32(fMsp + i * 4);
+			if (checkStore)
+				_CheckCatchStore(fMsp + 16);
 			for (int i = 0; i < 4; i++)
 				_StackWord(fMsp + i * 4) = words[i];
 			fMsp += 16;
 		}
 	} catch (const Fault&) {
+		if (checkStore)
+			throw;
 	}
+}
+
+
+void
+HobbitCpu::_CheckCatchStore(u32 address)
+{
+	u32 physical;
+	int faultId;
+	if (!_Translate(address, kWrite, (fPsw & kPswUser) != 0, physical, faultId, false))
+		throw Fault{kExReadFault, address};
 }
 
 
@@ -1095,7 +1111,7 @@ HobbitCpu::_Cret()
 	fSp = sp & ~15u;
 	fMsp = fSp;
 	if ((fPsw & kPswUseSp) != 0)
-		_StackFill(msp);
+		_StackFill(msp, false);
 	fShad = StackRegister();
 }
 

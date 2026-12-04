@@ -42,6 +42,9 @@ The full MIT license is in `vendor/LICENSE`. From the repository root, run
 
 Blink603 carries these local changes under `vendor/src/core/`.
 
+- `hobbit/HobbitCpu.cpp` and `hobbit/HobbitCpu.h` check the new stack cache
+  bound for store permission during virtual CATCH and raise read and table walk
+  faults as described in the ATT92010 Programmer's Reference Manual, page 3-11.
 - `isa/Kbc8042.cpp` and `isa/Kbc8042.h` decode the Blink scan-code stream and report
   whether the controller accepted input.
 - `isa/Fdc82077.cpp` and `isa/Fdc82077.h` validate floppy image geometry and cancel

@@ -285,7 +285,8 @@ private:
 			void				_StackWriteBack(u32 msp);
 			// Fills the cache from memory up to 'target' (at most 256
 			// bytes above the SP).
-			void				_StackFill(u32 target);
+			void				_StackFill(u32 target, bool catchInstruction);
+			void				_CheckCatchStore(u32 address);
 			u32					_PhysRead32(u32 pa);
 			void				_PhysWrite32(u32 pa, u32 value);
 
