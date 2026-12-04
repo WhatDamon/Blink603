@@ -711,8 +711,10 @@ static int bebox_select_disc(void *user, unsigned id, const char *path, char *er
 static int bebox_select_floppy(void *user, unsigned id, const char *path, char *error, size_t size)
 {
     (void)id;
-    if (machine_attach_floppy(user, path) == 0) return 0;
-    snprintf(error, size, "Could not open a supported raw floppy image.");
+    const int attached = machine_attach_floppy(user, path);
+    if (attached == 0) return 0;
+    snprintf(error, size, "%s", attached == MACHINE_MEDIA_IN_USE
+             ? "The floppy image is already in use." : "Could not open a supported raw floppy image.");
     return -1;
 }
 
@@ -1411,7 +1413,7 @@ static int bebox_cmd_bfsls(const char *image, const char *raw_path)
         return 2;
     }
 
-    if (bebox_disk_open(&d, image) != 0) {
+    if (bebox_disk_open_read_only(&d, image) != 0) {
         printf("scsi: cannot open %s\n", image);
         return 1;
     }
@@ -1475,7 +1477,7 @@ static int bebox_cmd_bfsget(const char *image, const char *raw_path,
         return 2;
     }
 
-    if (bebox_disk_open(&d, image) != 0) {
+    if (bebox_disk_open_read_only(&d, image) != 0) {
         printf("scsi: cannot open %s\n", image);
         return 1;
     }
@@ -2334,12 +2336,20 @@ cold_boot:
         machine_install_hle_firmware(&m);
     }
 
-    int media_error = 0;
+    const bebox_disk *retained_disks[SCSI_MAX_ID + 3] = {
+        &restart_media.floppy, &restart_media.ide[0], &restart_media.ide[1]
+    };
+    for (unsigned i = 0; i < SCSI_MAX_ID; ++i)
+        retained_disks[3 + i] = &restart_media.scsi.disk[i];
+    bebox_disk_reuse reuse = {retained_disks, sizeof retained_disks / sizeof retained_disks[0]};
+    if (hardware_trial) m.startup_media = &reuse;
+    int media_error = 0, media_in_use = 0;
     if (!kept_scsi) {
         for (int i = 0; i < SCSI_MAX_ID; i++) {
             const int result = resume ? native_state_attach_scsi(&m, i, opt.scsi[i], &native_info)
                                       : machine_attach_scsi(&m, i, opt.scsi[i]);
             if (result != 0) media_error = 1;
+            if (result == MACHINE_MEDIA_IN_USE) media_in_use = 1;
         }
     }
     /* HLE and guest PIO use the same opened media and optical offset.
@@ -2350,6 +2360,7 @@ cold_boot:
             ? machine_attach_ide_cd(&m, i, opt.cdide, (uint64_t)opt.cdoffset)
             : machine_attach_ide(&m, i, opt.hd[i]);
         if (result != 0) media_error = 1;
+        if (result == MACHINE_MEDIA_IN_USE) media_in_use = 1;
     }
     m.ide[0].slowide = m.ide[1].slowide = opt.slowide;
     if (restart_media.has_floppy && !hardware_trial) {
@@ -2357,8 +2368,14 @@ cold_boot:
         restart_media.has_floppy = 0;
     } else {
         const char *floppy = resume ? native_info.floppy : opt.floppy;
-        if (floppy && *floppy && machine_attach_floppy(&m, floppy) != 0) {
-            fprintf(stderr, "fdc: cannot open floppy image %s\n", floppy);
+        const int result = machine_attach_floppy(&m, floppy);
+        if (result != 0) {
+            if (result == MACHINE_MEDIA_IN_USE) {
+                fprintf(stderr, "fdc: floppy image is already in use: %s\n", floppy);
+                media_in_use = 1;
+            } else {
+                fprintf(stderr, "fdc: cannot open floppy image %s\n", floppy);
+            }
             media_error = 1;
             if (!resume && !hardware_trial) {
                 machine_free(&m);
@@ -2367,8 +2384,14 @@ cold_boot:
         }
     }
 
+    m.startup_media = NULL;
+    if (media_in_use && !resume && !hardware_trial) {
+        machine_free(&m);
+        goto cold_boot_failed;
+    }
     if (hardware_trial && media_error) {
-        hardware_error = "A disk image could not be opened. Previous settings were restored.";
+        hardware_error = media_in_use ? "A disk image is already in use. Previous settings were restored."
+                                      : "A disk image could not be opened. Previous settings were restored.";
         machine_free(&m);
         goto cold_boot_failed;
     }

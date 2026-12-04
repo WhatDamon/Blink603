@@ -1040,10 +1040,13 @@ int machine_attach_floppy(machine *m, const char *path)
 {
     bebox_disk media = {0};
     if (path && *path) {
+        const bebox_disk *mounted = &m->floppy_media;
+        bebox_disk_reuse current = {&mounted, 1};
         if (strlen(path) >= sizeof media.path ||
-            bebox_disk_open(&media, path) != 0 || !fdc_accepts_media(&media)) {
+            bebox_disk_open_reusing(&media, path, m->startup_media ? m->startup_media : &current) != 0 ||
+            !fdc_accepts_media(&media)) {
             bebox_disk_close(&media);
-            return -1;
+            return media.in_use ? MACHINE_MEDIA_IN_USE : -1;
         }
     }
     machine_set_floppy_media(m, &media);
@@ -1087,9 +1090,9 @@ int machine_attach_ide(machine *m, int idx, const char *path)
     if (!path || !*path) return 0;
 
     bebox_disk *dk = &m->ide_media[idx];
-    if (bebox_disk_open(dk, path) != 0) {
-        fprintf(stderr, "ide: cannot open %s\n", path);
-        return -1;
+    if (bebox_disk_open_reusing(dk, path, m->startup_media) != 0) {
+        fprintf(stderr, "ide: %s\n", dk->err);
+        return dk->in_use ? MACHINE_MEDIA_IN_USE : -1;
     }
 
     const unsigned ssz = dk->block_size ? dk->block_size : 512u;
@@ -1161,7 +1164,11 @@ int machine_attach_scsi(machine *m, int id, const char *path)
     if (!strcmp(path, BEBOX_EMPTY_SCSI_CD)) return machine_attach_empty_cd(m, id, 2048);
 
     bebox_disk *dk = &m->scsi_media[id];
-    if (bebox_disk_open(dk, path) != 0) {
+    if (bebox_disk_open_reusing(dk, path, m->startup_media) != 0) {
+        if (dk->in_use) {
+            fprintf(stderr, "scsi: %s\n", dk->err);
+            return MACHINE_MEDIA_IN_USE;
+        }
         /* Match the original open error wording for each media type. */
         if (bebox_path_is_cd(path))
             fprintf(stderr, "scsi: cannot open the CD image %s\n", path);

@@ -69,6 +69,7 @@ typedef struct {
     /* Error details for compatibility diagnostics. */
     char             err[256];
     int              err_cue_no_track;   /* Readable CUE without a usable data track. */
+    int              in_use;            /* Writable image held by another mount. */
     int              err_cue_ref;        /* Could not open the image referenced by the CUE. */
 
     /* Owned by the opened disk. By-value views borrow it and must not close it.
@@ -78,6 +79,14 @@ typedef struct {
 
 /* Image suffix matching is case-insensitive. Return 0 on success. */
 int  bebox_disk_open(bebox_disk *d, const char *path);
+int  bebox_disk_open_read_only(bebox_disk *d, const char *path);
+/* A stopped machine can lend each retained lock to one replacement mount.
+ * A successfully borrowed entry is cleared from the array. */
+typedef struct {
+    const bebox_disk **disks;
+    size_t count;
+} bebox_disk_reuse;
+int bebox_disk_open_reusing(bebox_disk *d, const char *path, bebox_disk_reuse *reuse);
 /* Explicit CD input: CUE, or a raw/cooked track regardless of its suffix. */
 int  bebox_disk_open_cd(bebox_disk *d, const char *path);
 void bebox_disk_close(bebox_disk *d);

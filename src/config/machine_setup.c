@@ -90,7 +90,7 @@ static int validate_boot_image(const char *image, int hobbit, int s3,
                                                 : "Choose a readable BeOS image file.");
     if (hobbit) return blink_hobbit_check_disk(image, error, error_size);
     bebox_disk disk;
-    if (bebox_disk_open(&disk, image) != 0)
+    if (bebox_disk_open_read_only(&disk, image) != 0)
         return failed(error, error_size, "The image could not be opened.");
     if (dr6_install_cd(&disk)) {
         bebox_disk_close(&disk);

@@ -7,7 +7,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from _integration import entrypoint, log_tail, require, run_guest
+from _integration import emulator, entrypoint, log_tail, require, run_guest, wait_for
 
 
 def run_checks(binary, work):
@@ -102,6 +102,25 @@ def run_checks(binary, work):
                           ("-cdoffset", "999999999999999999999"), ("-volume", "101"),
                           ("-sharefree", "2048")):
         check(run(*timed, option, value, expect_failure=True), rf"invalid integer for {option}")
+
+    # A second emulator must see the writer even when its path is an alias.
+    disk = work / "mounted.img"
+    disk.write_bytes(bytes(512))
+    symlink = work / "symlink.img"
+    symlink.symlink_to(disk.name)
+    hardlink = work / "hardlink.img"
+    os.link(disk, hardlink)
+    machine = ("-noconfig", "-headless", "-nosound", "-romdump", "idle.rom")
+    owner_log = work / "disk-owner.log"
+    with emulator(binary, work, (*machine, "-scsi0", disk.name), log=owner_log.name) as owner:
+        require(wait_for(owner, lambda: "scsi: ID 0:" in owner_log.read_text(), timeout=5),
+                "owner did not mount the disk")
+        for alias in (disk, symlink, hardlink):
+            check(run(*machine, "-seconds", "0", "-hd0", alias.name, expect_failure=True),
+                  "already in use")
+        owner.terminate()
+        owner.wait(timeout=5)
+    check(run(*machine, "-seconds", "0", "-hd0", hardlink.name), "ide: drive 0:")
 
     nvram = work / "bebox_nvram.bin"
     launch = ("-noconfig", "-headless", "-nosound", "-romdump", "idle.rom", "-seconds", "0")

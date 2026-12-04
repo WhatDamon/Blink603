@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -424,23 +425,53 @@ static int layout_cue(bebox_cd_layout *layout, const cue_sheet *sheet)
     return 0;
 }
 
-static int open_plain(bebox_disk *d, const char *path)
+static const bebox_disk **retained_writer(int fd, bebox_disk_reuse *reuse)
 {
-    /* Fall back to a read-only image when opening it for writing fails. */
-    FILE *f = fopen(path, "r+b");
-    if (!f) {
-        f = fopen(path, "rb");
-        if (!f) return -1;
-        d->read_only = 1;
-    } else {
-        d->read_only = 0;
+    struct stat opened;
+    if (!reuse || fstat(fd, &opened) != 0) return NULL;
+    for (size_t i = 0; i < reuse->count; ++i) {
+        const bebox_disk *disk = reuse->disks[i];
+        struct stat retained;
+        if (bebox_disk_writable(disk) && disk->fh &&
+            fstat(fileno(disk->fh), &retained) == 0 &&
+            opened.st_dev == retained.st_dev && opened.st_ino == retained.st_ino)
+            return &reuse->disks[i];
+    }
+    return NULL;
+}
+
+static int open_plain(bebox_disk *d, const char *path, int read_only, bebox_disk_reuse *reuse)
+{
+    int fd = read_only ? -1 : open(path, O_RDWR | O_CLOEXEC);
+    const bebox_disk **borrowed = NULL;
+    if (fd < 0) {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        read_only = 1;
+    } else if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const int busy = errno == EWOULDBLOCK;
+        if (busy) borrowed = retained_writer(fd, reuse);
+        close(fd);
+        if (!borrowed) {
+            d->in_use = busy;
+            return -1;
+        }
+        fd = fcntl(fileno((*borrowed)->fh), F_DUPFD_CLOEXEC, 0);
+        if (fd < 0) return -1;
     }
 
+    FILE *f = fdopen(fd, read_only ? "rb" : "r+b");
+    if (!f) {
+        close(fd);
+        return -1;
+    }
     uint64_t size = 0;
     if (file_size(f, &size) != 0) {
         fclose(f);
         return -1;
     }
+    if (borrowed) *borrowed = NULL;
+    d->read_only = read_only;
 
     d->fh         = f;
     d->size_bytes = size;
@@ -629,7 +660,7 @@ static int open_iso(bebox_disk *d, const char *path, int detect_raw)
     return 0;
 }
 
-int bebox_disk_open(bebox_disk *d, const char *path)
+static int disk_open(bebox_disk *d, const char *path, int read_only, bebox_disk_reuse *reuse)
 {
     if (!d) return -1;
     memset(d, 0, sizeof(*d));
@@ -660,8 +691,9 @@ int bebox_disk_open(bebox_disk *d, const char *path)
         rc = open_iso(d, path, 0);
         if (rc != 0) set_err(d, "cannot open", path);
     } else {
-        rc = open_plain(d, path);
-        if (rc != 0) set_err(d, "cannot open", path);
+        rc = open_plain(d, path, read_only, reuse);
+        if (rc != 0)
+            set_err(d, d->in_use ? "disk image is already in use:" : "cannot open", path);
     }
 
     if (rc != 0) {
@@ -669,6 +701,21 @@ int bebox_disk_open(bebox_disk *d, const char *path)
         return -1;
     }
     return 0;
+}
+
+int bebox_disk_open(bebox_disk *d, const char *path)
+{
+    return disk_open(d, path, 0, NULL);
+}
+
+int bebox_disk_open_read_only(bebox_disk *d, const char *path)
+{
+    return disk_open(d, path, 1, NULL);
+}
+
+int bebox_disk_open_reusing(bebox_disk *d, const char *path, bebox_disk_reuse *reuse)
+{
+    return disk_open(d, path, 0, reuse);
 }
 
 int bebox_disk_open_cd(bebox_disk *d, const char *path)
