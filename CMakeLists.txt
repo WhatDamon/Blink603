@@ -61,6 +61,7 @@ endif()
 # Platform library
 # ---------------------------------------------------------------------------
 add_library(bebox_platform STATIC
+    src/guest_link.c
     src/platform/plat_posix.c
     src/platform/screenshot_clipboard.c
     src/platform/host_fault.c
