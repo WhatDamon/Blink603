@@ -473,6 +473,7 @@ static struct {
     struct ui_raster host_raster, menu_raster;
     unsigned enabled_actions;
     int guest_uploaded;
+    int pixelart_supported;
     int has_status;
     host_ui_status status;
     char display_name[64], status_notice[192];
@@ -695,10 +696,18 @@ static int video_present_fixed(const host_ui_status *status, int cached)
             if (!SDL_UpdateTexture(g_video.tex, NULL, pixels, g_video.width * 4)) return -1;
             g_video.guest_uploaded = 1;
         }
+        const int guest_height = g_video.height - HOST_UI_ROWS;
         const video_filter filter = video_effective_filter(g_display_preferences, view,
-            g_video.width, g_video.height - HOST_UI_ROWS, layout.fallback);
-        if (!SDL_SetTextureScaleMode(g_video.tex, filter == VIDEO_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST) ||
-            !video_render_rect(g_video.ren, g_video.tex, NULL, dst)) return -1;
+            g_video.width, guest_height, layout.fallback);
+        SDL_ScaleMode sampling = filter == VIDEO_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST;
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        if (g_video.pixelart_supported && video_use_pixelart(g_display_preferences, view,
+                g_video.width, guest_height, output_w, output_h))
+            sampling = SDL_SCALEMODE_PIXELART;
+#endif
+        if (!SDL_SetTextureScaleMode(g_video.tex, sampling) &&
+            !SDL_SetTextureScaleMode(g_video.tex, SDL_SCALEMODE_LINEAR)) return -1;
+        if (!video_render_rect(g_video.ren, g_video.tex, NULL, dst)) return -1;
     }
     if (status) {
         host_ui_status chrome = *status;
@@ -841,6 +850,11 @@ void plat_video_present_ui(const host_ui_status *status)
             g_video.sdl_inited = -1;
             return;
         }
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        const char *renderer_name = SDL_GetRendererName(g_video.ren);
+        g_video.pixelart_supported = SDL_GetVersion() >= SDL_VERSIONNUM(3, 4, 0) &&
+                                     renderer_name && !strcmp(renderer_name, "metal");
+#endif
     }
     if (video_ensure_texture() != 0) return;
 

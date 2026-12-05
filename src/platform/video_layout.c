@@ -46,6 +46,16 @@ video_filter video_effective_filter(video_preferences preferences, video_rect vi
     return VIDEO_LINEAR;
 }
 
+int video_use_pixelart(video_preferences preferences, video_rect view, int guest_width, int guest_height,
+                       int output_width, int output_height)
+{
+    /* Keep the tested 1080p performance envelope on Metal. */
+    return preferences.filter == VIDEO_AUTOMATIC &&
+           output_width > 0 && output_width <= 1920 && output_height > 0 && output_height <= 1080 &&
+           view.w > guest_width && view.h > guest_height &&
+           video_effective_filter(preferences, view, guest_width, guest_height, 0) == VIDEO_LINEAR;
+}
+
 int video_viewport_contains(video_rect view, int window_w, int window_h,
                             int output_w, int output_h, double x, double y)
 {

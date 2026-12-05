@@ -71,6 +71,13 @@ static void test_guest_viewport(void)
     CHECK_EQ(fallback, 1);
     CHECK_EQ(video_effective_filter((video_preferences){VIDEO_INTEGER, VIDEO_AUTOMATIC},
                                    view, 640, 480, fallback), VIDEO_LINEAR);
+    const video_preferences automatic = {VIDEO_FIT, VIDEO_AUTOMATIC};
+    CHECK(video_use_pixelart(automatic, (video_rect){0, 0, 960, 720}, 640, 480, 1920, 1080));
+    CHECK(!video_use_pixelart(automatic, (video_rect){0, 0, 960, 720}, 640, 480, 3840, 2160));
+    CHECK(!video_use_pixelart(automatic, (video_rect){0, 0, 320, 240}, 640, 480, 1920, 1080));
+    CHECK(!video_use_pixelart(automatic, (video_rect){0, 0, 1280, 960}, 640, 480, 1920, 1080));
+    CHECK(!video_use_pixelart((video_preferences){VIDEO_FIT, VIDEO_LINEAR}, (video_rect){0, 0, 960, 720},
+                              640, 480, 1920, 1080));
 
 }
 

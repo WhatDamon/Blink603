@@ -45,6 +45,9 @@ The running window's machine menu changes sizing immediately. **Fit to Window**
 keeps the aspect ratio. **Integer Scale** uses the largest whole-number
 multiple of the guest pixels. **Original Pixels (1x)** uses one drawable pixel
 per guest pixel. When even 1x will not fit, the window temporarily uses Fit.
+**Automatic** selects nearest sampling at exact multiples and linear sampling
+when shrinking. At fractional enlargement on SDL 3.4 Metal, it uses PixelArt
+within a 1920 × 1080 drawable. Other renderers and larger drawables use linear.
 Screenshots use the guest's native resolution.
 
 ### Create an instance
