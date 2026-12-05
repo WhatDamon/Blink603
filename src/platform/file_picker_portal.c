@@ -1,4 +1,4 @@
-#include <SDL2/SDL_syswm.h>
+#include <SDL3/SDL_video.h>
 #include <gio/gio.h>
 #include <stdio.h>
 #include <string.h>
@@ -93,14 +93,12 @@ static int response_path(const struct native_file_request *request, GVariant *re
 
 int plat_native_file_pick(const struct native_file_request *request)
 {
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(request->owner, &info)) return NATIVE_PICK_UNAVAILABLE;
+    const SDL_PropertiesID properties = SDL_GetWindowProperties(request->owner);
+    if (!properties) return NATIVE_PICK_UNAVAILABLE;
+    const Sint64 x11_window = SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
     char parent[64] = "";
-#ifdef SDL_VIDEO_DRIVER_X11
-    if (info.subsystem == SDL_SYSWM_X11)
-        snprintf(parent, sizeof parent, "x11:%lx", (unsigned long)info.info.x11.window);
-#endif
+    if (x11_window > 0)
+        snprintf(parent, sizeof parent, "x11:%lx", (unsigned long)x11_window);
 
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     const char *unique_name = bus ? g_dbus_connection_get_unique_name(bus) : NULL;

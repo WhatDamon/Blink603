@@ -28,8 +28,6 @@ fetch() {
 
 fetch https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz \
     60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
-fetch https://github.com/libsdl-org/sdl2-compat/releases/download/release-2.32.74/sdl2-compat-2.32.74.tar.gz \
-    ec68abde77e2e459c8abc4f9587b8976b5d2a657b2bfda2fb3a079b0f8924588
 fetch https://download.gnome.org/sources/glib/2.90/glib-2.90.2.tar.xz \
     edf473b4f5ee70a31d2410622ee605dc4a2c8c46dbc0ec53c9abbaf3960232fd
 fetch https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.7/libslirp-v4.9.7.tar.gz \
@@ -59,7 +57,6 @@ build_meson() {
 }
 
 build_cmake SDL3-3.4.22 -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF
-build_cmake sdl2-compat-2.32.74 -DSDL2COMPAT_TESTS=OFF
 
 # The macOS 27 SDK declares pipe2 even when the deployment target predates it.
 patch -d "$work/glib-2.90.2" -p1 < "$script_dir/glib-macos-pipe2.patch"
@@ -67,4 +64,4 @@ build_meson glib-2.90.2 --auto-features=disabled \
     --force-fallback-for=libpcre2-8,intl,libffi -Dtests=false
 build_meson libslirp-v4.9.7
 
-pkg-config --modversion sdl2 sdl3 slirp
+pkg-config --modversion sdl3 slirp

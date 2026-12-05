@@ -7,8 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef BEBOX_HAVE_SDL2
-#include <SDL2/SDL.h>
+#ifdef BEBOX_HAVE_SDL3
+#include <SDL3/SDL.h>
 #endif
 
 static int failures;
@@ -46,7 +46,7 @@ static void cb_count(int16_t *s, int len)
 
 static void test_stream_pulled(void)
 {
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
     g_calls = g_bytes = 0;
     g_all_zero = 1;
 
@@ -81,7 +81,7 @@ static void test_volume_semantics(void)
      * test covers platform acceptance of the volume setting. The application
      * callback applies the gain.
      */
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
     CHECK_EQ(plat_audio_open(cb_capture), 0);
 #else
     CHECK(plat_audio_open(cb_capture) != 0);
@@ -104,7 +104,7 @@ static void test_open_contract(void)
     plat_audio_pause(0);
     plat_audio_pause(1);
 
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
     CHECK_EQ(plat_audio_open(cb_capture), 0);
 #else
     CHECK(plat_audio_open(cb_capture) != 0);

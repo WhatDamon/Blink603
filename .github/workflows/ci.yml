@@ -26,6 +26,10 @@ jobs:
   test-and-build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container || '' }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 30
     env:
       BLINK603_PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -33,9 +37,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Linux x86_64
+          - name: Linux x86_64 (SDL 3.2)
             runner: ubuntu-24.04
+            container: debian:13-slim
+            sdl_branch: '3.2'
             artifact: linux-x86_64
+          - name: Linux x86_64 (SDL 3.4)
+            runner: ubuntu-24.04
+            container: ubuntu:26.04
+            sdl_branch: '3.4'
           - name: macOS arm64
             runner: macos-26
             arch: arm64
@@ -46,20 +56,27 @@ jobs:
             artifact: macos-x86_64
 
     steps:
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          SDL_BRANCH: ${{ matrix.sdl_branch }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git ninja-build pkg-config python3 zlib1g-dev \
+            libsdl3-dev libslirp-dev libglib2.0-dev libx11-dev xvfb xauth xdotool openbox x11-utils
+          pkg-config --exists 'gio-2.0 >= 2.52'
+          case "$(pkg-config --modversion sdl3)" in
+            "$SDL_BRANCH".*) ;;
+            *) exit 1 ;;
+          esac
+          command -v Xvfb xauth xdotool openbox xprop
+
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config python3 zlib1g-dev \
-            libsdl2-dev libslirp-dev libglib2.0-dev xvfb xauth xdotool
-          pkg-config --exists 'gio-2.0 >= 2.52'
-          command -v Xvfb xauth xdotool
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
@@ -76,7 +93,7 @@ jobs:
       - name: Check test and runtime dependencies
         run: |
           python3 --version
-          pkg-config --exists sdl2 'slirp >= 4.7'
+          pkg-config --exists 'sdl3 >= 3.2' 'slirp >= 4.7'
 
       - name: Configure tests
         run: cmake --preset dev
@@ -86,11 +103,12 @@ jobs:
 
       - name: Run tests without guest media
         env:
-          SDL_AUDIODRIVER: dummy
-          SDL_VIDEODRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+          SDL_VIDEO_DRIVER: dummy
         run: ctest --preset dev --parallel 4
 
       - name: Configure release build
+        if: matrix.artifact != ''
         env:
           GUEST_TOOLS_URL: ${{ inputs.guest_tools_url }}
           GUEST_TOOLS_VERSION: ${{ inputs.guest_tools_version }}
@@ -118,9 +136,10 @@ jobs:
           cmake --preset release "${options[@]}"
 
       - name: Build Linux executable
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.artifact != ''
         run: |
           cmake --build --preset release --target guest_tools_resources --parallel 4
+          readelf -d ./build-release/blink603 | grep 'NEEDED.*libSDL3\.so'
           ./build-release/blink603 -noconfig -h
 
       - name: Build and verify macOS app
@@ -132,11 +151,13 @@ jobs:
           test "$(plutil -extract LSMinimumSystemVersion raw -o - build-release/Blink603.app/Contents/Info.plist)" = "$MACOSX_DEPLOYMENT_TARGET"
           test "$(xcrun lipo -archs build-release/Blink603.app/Contents/MacOS/blink603)" = "$BLINK_MACOS_ARCH"
           codesign --verify --deep --strict build-release/Blink603.app
+          otool -L build-release/Blink603.app/Contents/MacOS/blink603 | grep '@executable_path/../Frameworks/libSDL3'
           test -s build-release/Blink603.app/Contents/Resources/Legal/LICENSE
           test -s build-release/Blink603.app/Contents/Resources/Legal/THIRD-PARTY-NOTICES.md
           build-release/Blink603.app/Contents/MacOS/blink603 -noconfig -h
 
       - name: Package versioned build
+        if: matrix.artifact != ''
         id: package
         env:
           BLINK_ARTIFACT: ${{ matrix.artifact }}
@@ -173,6 +194,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload build
+        if: matrix.artifact != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.artifact }}

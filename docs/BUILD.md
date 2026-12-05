@@ -2,8 +2,8 @@
 
 Get a copy of the Blink603 source tree and open a terminal in the directory
 that contains `CMakeLists.txt` and `CMakePresets.json`. A desktop build uses a
-C11 and C++17 toolchain, CMake 3.20 or later, Ninja, pkg-config, zlib, and SDL2
-development files.
+C11 and C++17 toolchain, CMake 3.20 or later, Ninja, pkg-config, zlib, and SDL3
+3.2 or later development files.
 
 ## macOS
 
@@ -41,7 +41,7 @@ On Debian 13, install the compiler, build tools, and development packages.
 
 ```sh
 sudo apt update
-sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libsdl2-dev
+sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libsdl3-dev
 ```
 
 For user-mode NAT, add libslirp 4.7 or later. For the native file picker,
@@ -55,9 +55,11 @@ cmake --build --preset release
 ./build-release/blink603
 ```
 
-The Linux CI archive includes the executable and license notices. The
-executable loads its shared libraries from the host. Run `ldd ./blink603`
-in the extracted archive on the target system to check for missing libraries.
+The Linux CI archive is built on Debian 13 with glibc 2.41 and SDL 3.2.
+It includes the executable and license notices. The executable loads its
+shared libraries from the host. Build from source for a distribution with
+an older glibc. Run `ldd ./blink603` in the extracted archive on the target
+system to check for missing libraries.
 
 ## Include a Guest Tools ISO in a release package
 
@@ -98,13 +100,16 @@ GIO, use the same three commands with the `headless` preset. Use the
 `sanitized` preset with Clang to run the headless suite with AddressSanitizer
 and UndefinedBehaviorSanitizer.
 
-On Linux, install Xvfb, xauth, and xdotool to run the offline instance manager
-test with `ctest --preset dev -L x11`. It uses a synthetic boot volume.
+On Linux, install libX11 development files, Xvfb, xauth, and xdotool to run
+the offline instance manager test with `ctest --preset dev -L x11`. It uses a
+synthetic boot volume.
 
 To add the PowerPC media tests, configure with
 `cmake --preset dev -DBLINK603_TEST_DISK=/path/to/beos.img` and run
 `ctest --preset dev -L media` after building. Use a disposable copy of any
-writable guest image. The Linux X11 tests also require Xvfb, xauth, and xdotool.
+writable guest image. The Linux X11 tests require Xvfb, xauth, and xdotool.
+Install Openbox and xprop (`x11-utils` on Debian) for the hardware settings
+test, which exercises fullscreen through an X11 window manager.
 
 To add the BeOS R5.0.3 PowerPC desktop smoke test, configure with
 `cmake --preset dev -DBLINK603_R503_TEST_DISK=/path/to/installed-r503.img`.
@@ -134,9 +139,9 @@ numeric bundle build number defaults to `1` locally.
 
 ### CMake reports a headless build or the macOS app target fails
 
-Install or expose the SDL2 development files to pkg-config, then rerun
-`cmake --preset release`. From the same terminal, check that
-`pkg-config --modversion sdl2` prints a version. For the macOS app bundle or
+Install or expose SDL3 3.2 or later development files to pkg-config, then
+rerun `cmake --preset release`. From the same terminal, check that
+`pkg-config --exists "sdl3 >= 3.2"` succeeds. For the macOS app bundle or
 user-mode NAT, check that `pkg-config --exists 'slirp >= 4.7'` succeeds.
 If you installed a dependency in a custom prefix, add the directory containing
 its `.pc` file to `PKG_CONFIG_PATH` before configuring.
@@ -152,7 +157,7 @@ especially on Apple Silicon when using a terminal under Rosetta.
 ### The macOS packager cannot find `libSDL3.dylib`
 
 Check that `pkg-config --variable=libdir sdl3` points to the private prefix's
-`lib` directory and that it contains `libSDL3.dylib`. If packaging reports that
+`lib` directory and that its SDL3 dylib is present. If packaging reports that
 a library requires a newer macOS version, check that pkg-config and CMake
 are both using the private prefix. Reconfigure in a fresh build directory
 after switching prefixes.

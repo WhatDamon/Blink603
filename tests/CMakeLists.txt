@@ -14,10 +14,10 @@ set_tests_properties(${unit_tests} PROPERTIES LABELS unit TIMEOUT 30)
 
 add_test(NAME audio_unavailable COMMAND test_audio --unavailable)
 set_tests_properties(audio_unavailable PROPERTIES LABELS unit TIMEOUT 30
-    ENVIRONMENT "SDL_AUDIODRIVER=blink603-test-no-driver")
+    ENVIRONMENT "SDL_AUDIO_DRIVER=blink603-test-no-driver")
 set_tests_properties(host_joystick PROPERTIES SKIP_RETURN_CODE 77)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set_tests_properties(audio plat PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy")
+    set_tests_properties(audio plat PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 endif()
 
 find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
@@ -61,7 +61,7 @@ add_test(NAME net_nat COMMAND "${Python3_EXECUTABLE}" -B
 set_tests_properties(net_nat PROPERTIES LABELS integration TIMEOUT 60
     ENVIRONMENT "CC=${CMAKE_C_COMPILER}")
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL2_FOUND)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
     blink_integration_test(instance_manager_offline_x11 instance_manager
         --offline $<TARGET_FILE:test_machine_setup>)
     set_tests_properties(instance_manager_offline_x11 PROPERTIES
@@ -89,7 +89,7 @@ if(BLINK603_TEST_DISK)
     blink_integration_test(guest_share guest_share "${BLINK603_TEST_DISK}")
     set_tests_properties(guest_share PROPERTIES LABELS "integration;media" TIMEOUT 300)
 
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL2_FOUND)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
         foreach(name hardware_settings instance_manager)
             blink_integration_test(${name}_x11 ${name} "${BLINK603_TEST_DISK}")
             set_tests_properties(${name}_x11 PROPERTIES LABELS "integration;media" TIMEOUT 180

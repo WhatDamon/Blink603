@@ -55,6 +55,26 @@ def virtual_display(work):
                 stop_child(server)
 
 
+@contextmanager
+def x11_window_manager():
+    # SDL3 desktop fullscreen is acknowledged by the X11 window manager.
+    with subprocess.Popen(["openbox", "--sm-disable"], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as manager:
+        try:
+            deadline = time.monotonic() + 8
+            while manager.poll() is None and time.monotonic() < deadline:
+                result = subprocess.run(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"],
+                                        capture_output=True, text=True, timeout=5)
+                if result.returncode == 0 and "window id #" in result.stdout:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("Openbox did not register on the X11 test display")
+            yield
+        finally:
+            stop_child(manager)
+
+
 def verify(binary, image, work):
     # Default logical canvas is 640 x 534 for a 640 x 480 guest.
     logical_width, logical_height = 640, 534
@@ -149,7 +169,7 @@ def verify(binary, image, work):
         wait_for(lambda: log.read_text(errors="replace").count(f"machine ready: {ram} MB") == count,
                  f"Could not start with {ram} MB")
 
-    env = dict(os.environ, SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy")
+    env = dict(os.environ, SDL_VIDEO_DRIVER="x11", SDL_AUDIO_DRIVER="dummy")
     with log.open("wb") as stream:
         with subprocess.Popen(["stdbuf", "-oL", "-eL", binary, "-local"], env=env, cwd=work,
                               stdout=stream, stderr=subprocess.STDOUT) as running:
@@ -272,7 +292,7 @@ def verify_setup_picker(binary, image, work):
     work.mkdir()
     boot = work / "only-image.img"
     shutil.copyfile(image, boot)
-    env = dict(os.environ, SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy")
+    env = dict(os.environ, SDL_VIDEO_DRIVER="x11", SDL_AUDIO_DRIVER="dummy")
 
     def xdo(*args):
         return subprocess.run(["xdotool", *args], check=True, timeout=5)
@@ -315,7 +335,7 @@ def interrupted(signum, _frame):
 
 if __name__ == "__main__":
     binary, image = (Path(path).resolve() for path in sys.argv[1:3])
-    dependencies = ("Xvfb", "xauth", "xdotool", "stdbuf")
+    dependencies = ("Xvfb", "xauth", "xdotool", "stdbuf", "openbox", "xprop")
     if not image.is_file() or not all(shutil.which(tool) for tool in dependencies):
         sys.exit(77)
     signal.signal(signal.SIGTERM, interrupted)
@@ -323,5 +343,6 @@ if __name__ == "__main__":
         work = Path(directory)
         with virtual_display(work) as (display, authority):
             os.environ.update(DISPLAY=display, XAUTHORITY=str(authority))
-            verify(binary, image, work)
-            verify_setup_picker(binary, image, work / "new-machine")
+            with x11_window_manager():
+                verify(binary, image, work)
+                verify_setup_picker(binary, image, work / "new-machine")

@@ -12,7 +12,7 @@ static int wizard_inspect_worker(void *context)
 {
     setup_media_check *check = context;
     check->result = bebox_setup_inspect_media(&check->setup, &check->media, check->error, sizeof check->error);
-    SDL_AtomicSet(&check->done, 1);
+    SDL_SetAtomicInt(&check->done, 1);
     return 0;
 }
 
@@ -56,10 +56,8 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
     struct ui_dialog dialog;
     if (!ui_modal_open(&dialog, owner, "New Blink603", HOST_SETUP_WIDTH, HOST_WIZARD_HEIGHT)) return -1;
     const Uint32 window_id = SDL_GetWindowID(dialog.window);
-    const Uint8 drop_state = SDL_EventState(SDL_DROPFILE, SDL_QUERY);
-    const SDL_bool text_was_active = SDL_IsTextInputActive();
-    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
-    if (!text_was_active) SDL_StartTextInput();
+    const bool text_was_active = SDL_TextInputActive(dialog.window);
+    if (!text_was_active) SDL_StartTextInput(dialog.window);
 
     instance_wizard wizard = {
         .setup = {{.source = BEBOX_SETUP_SOURCE_DISK, .ram_mb = 32, .disk_mb = 512},
@@ -84,7 +82,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             checked = 0;
             due = plat_ticks_ns() + UINT64_C(180000000);
         }
-        if (worker && SDL_AtomicGet(&check.done)) {
+        if (worker && SDL_GetAtomicInt(&check.done)) {
             SDL_WaitThread(worker, NULL);
             worker = NULL;
             checked = !strcmp(check.setup.image, requested.image) && check.setup.source == requested.source &&
@@ -92,7 +90,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
         }
         if (!worker && !checked && *setup->image && plat_ticks_ns() >= due) {
             check.setup = requested;
-            SDL_AtomicSet(&check.done, 0);
+            SDL_SetAtomicInt(&check.done, 0);
             worker = SDL_CreateThread(wizard_inspect_worker, "wizard media check", &check);
             if (!worker) {
                 checked = 1;
@@ -158,31 +156,30 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             capacity = sizeof wizard.name;
         }
         int action = -1, direction = 0;
-        if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
-            if (event.type == SDL_DROPFILE && event.drop.windowID == window_id && wizard.page == HOST_WIZARD_MEDIA) {
-                media_path_insert(setup->image, sizeof setup->image, path_edit, event.drop.file, 1, error, sizeof error);
+        if (event.type == SDL_EVENT_DROP_FILE || event.type == SDL_EVENT_DROP_TEXT) {
+            if (event.type == SDL_EVENT_DROP_FILE && event.drop.windowID == window_id && wizard.page == HOST_WIZARD_MEDIA) {
+                media_path_insert(setup->image, sizeof setup->image, path_edit, event.drop.data, 1, error, sizeof error);
                 wizard.focus = HOST_SETUP_IMAGE;
             }
-            SDL_free(event.drop.file);
-        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == window_id && field) {
+        } else if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == window_id && field) {
             media_path_insert(field, capacity, edit, event.text.text, 0, error, sizeof error);
             if (wizard.focus == HOST_SETUP_NAME) wizard.custom_name = 1;
-        } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == window_id &&
-                   event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        } else if (ui_is_window_event(event.type) && event.window.windowID == window_id &&
+                   event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             pressed = -1;
-        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+        } else if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
                    event.button.windowID == window_id && event.button.button == SDL_BUTTON_LEFT) {
             const int hit = host_wizard_hit(&view, event.button.x, event.button.y, &direction);
-            if (event.type == SDL_MOUSEBUTTONDOWN) {
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 pressed = hit;
                 pressed_direction = direction;
                 continue;
             }
             if (hit == pressed && direction == pressed_direction) action = hit;
             pressed = -1;
-        } else if (event.type == SDL_KEYDOWN && event.key.windowID == window_id) {
-            const SDL_Keycode key = event.key.keysym.sym;
-            const unsigned mods = event.key.keysym.mod;
+        } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == window_id) {
+            const SDL_Keycode key = event.key.key;
+            const unsigned mods = event.key.mod;
             if (key == SDLK_ESCAPE) break;
             if (field) {
                 char previous[1024];
@@ -193,7 +190,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
                 }
             }
             if (key == SDLK_TAB || key == SDLK_UP || key == SDLK_DOWN) {
-                wizard_step_focus(&wizard, &view, key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT)));
+                wizard_step_focus(&wizard, &view, key == SDLK_UP || (key == SDLK_TAB && (mods & SDL_KMOD_SHIFT)));
             } else if ((key == SDLK_LEFT || key == SDLK_RIGHT) && wizard_stepper_action(wizard.focus)) {
                 action = wizard.focus;
                 direction = key == SDLK_LEFT ? -1 : 1;
@@ -239,7 +236,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             break;
         case HOST_SETUP_IMAGE:
         case HOST_SETUP_NAME:
-            if (event.type == SDL_MOUSEBUTTONUP) {
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 if (action == HOST_SETUP_IMAGE)
                     path_edit->caret = host_path_caret_at(setup->image, *path_edit, HOST_SETUP_WIDTH, event.button.x);
                 else
@@ -299,7 +296,6 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
     }
 finished:
     if (worker) SDL_WaitThread(worker, NULL);
-    if (!text_was_active) SDL_StopTextInput();
-    SDL_EventState(SDL_DROPFILE, drop_state);
+    if (!text_was_active) SDL_StopTextInput(dialog.window);
     return ui_modal_close(&dialog, result);
 }

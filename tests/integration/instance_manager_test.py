@@ -716,6 +716,9 @@ def exercise(binary, image, work, env, *, offline):
         wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
                                   "^BeOS A renamed - Blink603$", check=False), "guest did not close")
         assert not (second / "bebox.sav").exists()
+        wait_for(checkpoint_closed, "guest did not release the instance lock after retry")
+        wait_for(lambda: xdo("getwindowfocus", check=False) == win,
+                 "the manager did not regain focus after suspend")
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")
         key(settings, "ctrl+Tab", "Down", "Down", "Left", "Down", "Return")
@@ -896,7 +899,7 @@ if __name__ == "__main__":
             opener.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$BLINK603_TEST_OPENED"\n')
             opener.chmod(0o700)
             env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority),
-                       SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy",
+                       SDL_VIDEO_DRIVER="x11", SDL_AUDIO_DRIVER="dummy",
                        XDG_DATA_HOME=str(work / "data"),
                        XDG_CONFIG_HOME=str(work / "config"),
                        BLINK603_TEST_OPENED=str(work / "opened-folder"),

@@ -228,7 +228,7 @@ static void audio_cb(int16_t *s, int len)
 
 static void test_audio(void)
 {
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
     CHECK(plat_audio_open(audio_cb) == 0);
 #else
     CHECK(plat_audio_open(audio_cb) != 0);
@@ -242,12 +242,12 @@ static void test_audio(void)
 }
 
 /*
- * When SDL2 is built in, unpausing must fetch audio in whole 1024-frame stereo
+ * When SDL3 is built in, unpausing must fetch audio in whole 1024-frame stereo
  * blocks.
  */
 static void test_audio_stream(void)
 {
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
     audio_calls = audio_bytes = audio_nonzero = 0;
     CHECK(plat_audio_open(audio_cb) == 0);
     plat_audio_pause(0);

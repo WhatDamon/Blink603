@@ -14,7 +14,7 @@ from _integration import emulator, entrypoint, log_tail, require, run_guest, wai
 
 def run_checks(binary, work):
     def run(*args, log="run.log", cwd=work, expect_failure=False):
-        run_guest(binary, cwd, args, log=log, env=dict(os.environ, SDL_VIDEODRIVER="dummy"),
+        run_guest(binary, cwd, args, log=log, env=dict(os.environ, SDL_VIDEO_DRIVER="dummy"),
                   expect_failure=expect_failure)
         return (cwd / log).read_text(errors="replace")
 
@@ -173,7 +173,7 @@ def run_checks(binary, work):
                             "-seconds", "0.01", expected_exit=1)
     require(report == bytes(1), "a run that failed after startup was not marked ready")
     report = startup_report(expected_exit=1, headless=False,
-                            env=dict(os.environ, SDL_VIDEODRIVER="blink603-test-no-driver"))
+                            env=dict(os.environ, SDL_VIDEO_DRIVER="blink603-test-no-driver"))
     require(b"display" in report, "an inaccessible display was reported as ready")
 
     nvram = work / "bebox_nvram.bin"

@@ -21,7 +21,7 @@ Thank you to the authors and maintainers whose work informed Blink603 or helped 
 
 ## Dependencies and Assets
 
-- **SDL** provides windowing, rendering, audio, and input for the desktop interface and emulator. Builds that use `sdl2-compat` expose the SDL2 API through SDL3. [SDL](https://www.libsdl.org/) · [sdl2-compat](https://github.com/libsdl-org/sdl2-compat)
+- **SDL3** provides windowing, rendering, audio, and input for the desktop interface and emulator. [SDL](https://www.libsdl.org/)
 - **libslirp** provides user-mode NAT and port forwarding for guests. The Hobbit backend uses **zlib** to decompress QCOW2 data blocks. [libslirp](https://qemu.googlesource.com/libslirp/) · [zlib](https://www.zlib.net/)
 - **Apple AppKit** provides the native macOS file picker and application menu. On Linux, Blink603 uses **GLib/GIO** to call the **XDG Desktop Portal** file picker over D-Bus. [AppKit](https://developer.apple.com/documentation/appkit) · [GIO](https://docs.gtk.org/gio/overview.html) · [XDG FileChooser](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html)
 - **Atkinson Hyperlegible** Regular and Bold, from the **Braille Institute of America** and distributed through Google Fonts, are the source for the SDL interface’s embedded glyph atlas. The fonts are available under the SIL Open Font License 1.1. [Braille Institute](https://www.brailleinstitute.org/freefont/) · [Glyph atlas details](../assets/fonts/README.md) · [Font license](../assets/fonts/Atkinson-Hyperlegible-OFL.txt)

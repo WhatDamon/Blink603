@@ -15,9 +15,9 @@ hardware settings and disks together.
 ## Quick Start
 
 Build from the repository root with **CMake 3.20 or later**, **Ninja**,
-**pkg-config**, a **C11/C++17 toolchain**, **zlib**, and the **SDL2 development
-files**. Install **libslirp 4.7 or later** to build the macOS app bundle or use
-user-mode NAT on either platform.
+**pkg-config**, a **C11/C++17 toolchain**, **zlib**, and development files for
+**SDL3 3.2 or later**. Install **libslirp 4.7 or later** to build the macOS app
+bundle or use user-mode NAT on either platform.
 
 ### macOS
 

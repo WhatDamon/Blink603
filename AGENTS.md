@@ -32,7 +32,7 @@ ctest --preset dev
   `BLINK603_TEST_DISK` to a local installed BeOS PowerPC disk image to enable
   the `media` tests. The Hobbit integration test accepts an optional disk
   through the `BLINK603_HOBBIT_TEST_DISK` environment variable.
-- CMake detects SDL2 for the desktop frontend, libslirp for user-mode NAT,
+- CMake detects SDL3 3.2 or later for the desktop frontend, libslirp for user-mode NAT,
   and GIO for the Linux system file picker. Check the configure output when
   verifying those features. For release builds and app packaging, use the
   documented presets. [Build guide](docs/BUILD.md)

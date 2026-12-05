@@ -73,27 +73,8 @@ if(NOT EXISTS "${resources}/Blink603.icns" OR NOT icon_result STREQUAL "0")
     configure_file("${icon_source}/Blink603.icns" "${resources}/Blink603.icns" COPYONLY)
 endif()
 
-# sdl2-compat opens SDL3 by basename next to its own dylib at runtime.
-# This dependency does not appear in the Mach-O link commands.
-set(runtime_libraries "")
-foreach(library IN LISTS SDL2_LIBRARIES)
-    if(library MATCHES "\\.dylib$" AND EXISTS "${library}")
-        file(STRINGS "${library}" sdl3_loader REGEX "^@loader_path/libSDL3\\.dylib$" LIMIT_COUNT 1)
-        if(sdl3_loader)
-            get_filename_component(sdl2_dir "${library}" DIRECTORY)
-            find_file(sdl3_dylib libSDL3.dylib HINTS "${sdl2_dir}" "${SDL3_LIBDIR}")
-            if(NOT sdl3_dylib)
-                message(FATAL_ERROR "sdl2-compat requires libSDL3.dylib. Install SDL3 before packaging.")
-            endif()
-            configure_file("${sdl3_dylib}" "${frameworks}/libSDL3.dylib" COPYONLY)
-            list(APPEND runtime_libraries "${frameworks}/libSDL3.dylib")
-            break()
-        endif()
-    endif()
-endforeach()
-
 set(BU_CHMOD_BUNDLE_ITEMS ON)
-fixup_bundle("${app}" "${runtime_libraries}" "")
+fixup_bundle("${app}" "" "")
 verify_macos_deployment_target("${app}" "${BLINK_DEPLOYMENT_TARGET}")
 
 file(GLOB_RECURSE dylibs LIST_DIRECTORIES FALSE "${frameworks}/*.dylib")

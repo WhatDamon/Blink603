@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#include <SDL2/SDL_syswm.h>
+#include <SDL3/SDL_video.h>
 
 void plat_apply_dark_appearance_macos(void)
 {
@@ -12,10 +12,10 @@ void plat_apply_dark_appearance_macos(void)
 static NSWindow *native_window(SDL_Window *window)
 {
     if (!window) return nil;
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_COCOA) return nil;
-    return info.info.cocoa.window;
+    const SDL_PropertiesID properties = SDL_GetWindowProperties(window);
+    if (!properties) return nil;
+    return (__bridge NSWindow *)SDL_GetPointerProperty(
+        properties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
 }
 
 void plat_dialog_prepare_macos(SDL_Window *sdl_window, SDL_Window *owner)

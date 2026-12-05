@@ -11,8 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef BEBOX_HAVE_SDL2
-#include <SDL2/SDL.h>
+#ifdef BEBOX_HAVE_SDL3
+#include <SDL3/SDL.h>
 #endif
 
 static int failures;
@@ -162,7 +162,7 @@ static void test_read_without_inject(void)
 /* ------------------------------------------------------------------ */
 /* ------------------------------------------------------------------ */
 
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
 
 /* Mirror the application's bebox_kbc_sink adapter. */
 static int sink(void *user, uint8_t sc)
@@ -174,8 +174,8 @@ static void push_key(SDL_Scancode sc, int down, int repeat)
 {
     SDL_Event e;
     memset(&e, 0, sizeof e);
-    e.type            = down ? SDL_KEYDOWN : SDL_KEYUP;
-    e.key.keysym.scancode = sc;
+    e.type            = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.scancode = sc;
     e.key.repeat      = repeat;
     SDL_PushEvent(&e);
 }
@@ -185,7 +185,7 @@ static void test_sdl_key_bridge(void)
     kbc_dev k;
     kbc_reset(&k);
 
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return;
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
     plat_input_reset();
     plat_input_set_sink(&k, sink);
 
@@ -253,13 +253,13 @@ static void test_sdl_mouse(void)
     kbc_dev k;
     kbc_reset(&k);
 
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return;
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
     plat_input_reset();
 
     k.cmd_byte |= 2;
     k.aux_enabled = 1;
     plat_input_set_mouse_sink(&k, mouse_sink);
-    SDL_Event motion = { .type = SDL_MOUSEMOTION };
+    SDL_Event motion = { .type = SDL_EVENT_MOUSE_MOTION };
     motion.motion.xrel = 12;
     motion.motion.yrel = 7;
     CHECK_EQ(SDL_PushEvent(&motion), 1);
@@ -279,7 +279,7 @@ static void test_sdl_mouse(void)
      */
     SDL_Event e;
     memset(&e, 0, sizeof e);
-    e.type = SDL_MOUSEBUTTONDOWN;
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     e.button.button = SDL_BUTTON_LEFT;
     e.button.x = 100;
     e.button.y = 200;
@@ -293,7 +293,7 @@ static void test_sdl_mouse(void)
     CHECK_EQ(mb, 1);
 
     memset(&e, 0, sizeof e);
-    e.type = SDL_MOUSEBUTTONUP;
+    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
     e.button.button = SDL_BUTTON_LEFT;
     e.button.x = 100;
     e.button.y = 200;
@@ -303,7 +303,7 @@ static void test_sdl_mouse(void)
     CHECK_EQ(mb, 0);
 
     memset(&e, 0, sizeof e);
-    e.type = SDL_MOUSEBUTTONDOWN;
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     e.button.button = SDL_BUTTON_RIGHT;
     SDL_PushEvent(&e);
     plat_input_poll();
@@ -335,7 +335,7 @@ static void push_mouse_button(unsigned type, int x, int y)
 
 static void test_sdl_toolbar_routing(void)
 {
-    CHECK_EQ(SDL_InitSubSystem(SDL_INIT_VIDEO), 0);
+    CHECK(SDL_InitSubSystem(SDL_INIT_VIDEO));
     kbc_dev k;
     kbc_reset(&k);
     k.aux_enabled = 1;
@@ -343,57 +343,63 @@ static void test_sdl_toolbar_routing(void)
     host_ui_status status = {.display = "Cirrus", .settings_enabled = 1, .cd_enabled = 1};
     CHECK_EQ(plat_video_open(&mode), 0);
     plat_video_present_ui(&status);
+    SDL_Window *window = NULL;
+    int window_count = 0;
+    SDL_Window **windows = SDL_GetWindows(&window_count);
+    if (windows && window_count) window = windows[0];
+    SDL_free(windows);
+    CHECK(window != NULL);
     plat_input_poll();
     plat_input_reset();
     plat_input_set_mouse_sink(&k, mouse_sink);
     plat_input_set_host_action(NULL, host_action);
     host_clicks = 0;
 
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 18, 15);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 48, 15);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 18, 15);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 48, 15);
     plat_input_poll();
     CHECK_EQ(host_clicks, 0);
 
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 180, 15);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 180, 15);
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 180, 67);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 180, 67);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 180, 15);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 180, 15);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 180, 67);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 180, 67);
     plat_input_poll();
     CHECK_EQ(host_clicks, 1);
     CHECK_EQ(last_host_action, HOST_UI_HARDWARE);
 
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 180, 15);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 180, 15);
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 90, 100);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 90, 100);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 180, 15);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 180, 15);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 90, 100);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 90, 100);
     plat_input_poll();
     CHECK_EQ(host_clicks, 1);
     CHECK_EQ(kbc_pending(&k), 0);
-    CHECK_EQ(SDL_GetRelativeMouseMode(), SDL_FALSE);
+    CHECK_EQ(SDL_GetWindowRelativeMouseMode(window), false);
 
     /* A 320-pixel frame is centered in the 480-unit host window. */
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 79, 100);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 79, 100);
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, 400, 100);
-    push_mouse_button(SDL_MOUSEBUTTONUP, 400, 100);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 79, 100);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 79, 100);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 400, 100);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 400, 100);
     plat_input_poll();
     CHECK_EQ(kbc_pending(&k), 0);
-    CHECK_EQ(SDL_GetRelativeMouseMode(), SDL_FALSE);
+    CHECK_EQ(SDL_GetWindowRelativeMouseMode(window), false);
 
     int cd_x = 0;
     const int status_y = HOST_UI_TOP + HOST_UI_BOTTOM / 2;
     while (cd_x < HOST_UI_MIN_WIDTH && host_ui_hit(HOST_UI_MIN_WIDTH, cd_x, status_y) != HOST_UI_CD)
         ++cd_x;
     CHECK(cd_x < HOST_UI_MIN_WIDTH);
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, cd_x, mode.height + status_y);
-    push_mouse_button(SDL_MOUSEBUTTONUP, cd_x, mode.height + status_y);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, cd_x, mode.height + status_y);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, cd_x, mode.height + status_y);
     plat_input_poll();
     CHECK_EQ(host_clicks, 2);
     CHECK_EQ(last_host_action, HOST_UI_CD);
     status.cd_enabled = 0;
     plat_video_present_ui(&status);
-    push_mouse_button(SDL_MOUSEBUTTONDOWN, cd_x, mode.height + status_y);
-    push_mouse_button(SDL_MOUSEBUTTONUP, cd_x, mode.height + status_y);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, cd_x, mode.height + status_y);
+    push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, cd_x, mode.height + status_y);
     plat_input_poll();
     CHECK_EQ(host_clicks, 2);
     CHECK_EQ(kbc_pending(&k), 0);
@@ -403,11 +409,17 @@ static void test_sdl_toolbar_routing(void)
 
 static void test_sdl_mouse_capture(void)
 {
-    CHECK_EQ(SDL_InitSubSystem(SDL_INIT_VIDEO), 0);
+    CHECK(SDL_InitSubSystem(SDL_INIT_VIDEO));
     const plat_video_mode mode = {480, 200, 8, HOST_UI_ROWS, HOST_UI_TOP};
     const host_ui_status status = {.display = "Cirrus", .settings_enabled = 1};
     CHECK_EQ(plat_video_open(&mode), 0);
     plat_video_present_ui(&status);
+    SDL_Window *window = NULL;
+    int window_count = 0;
+    SDL_Window **windows = SDL_GetWindows(&window_count);
+    if (windows && window_count) window = windows[0];
+    SDL_free(windows);
+    CHECK(window != NULL);
     plat_input_poll();
     plat_input_reset();
 
@@ -419,16 +431,16 @@ static void test_sdl_mouse_capture(void)
     plat_input_set_host_action(NULL, host_action);
 
     /* Probe availability independently of the emulator's capture policy. */
-    if (SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
-        SDL_SetRelativeMouseMode(SDL_FALSE);
-        SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
-        push_mouse_button(SDL_MOUSEBUTTONDOWN, 150, 160);
-        push_mouse_button(SDL_MOUSEBUTTONUP, 150, 160);
+    if (SDL_SetWindowRelativeMouseMode(window, true)) {
+        SDL_SetWindowRelativeMouseMode(window, false);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 150, 160);
+        push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 150, 160);
         plat_input_poll();
-        CHECK_EQ(SDL_GetRelativeMouseMode(), SDL_TRUE);
+        CHECK_EQ(SDL_GetWindowRelativeMouseMode(window), true);
         CHECK_EQ(kbc_pending(&k), 0);
 
-        push_mouse_button(SDL_MOUSEBUTTONDOWN, 18, 15);
+        push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 18, 15);
         plat_input_poll();
         CHECK_EQ(kbc_pending(&k), 3);
         for (unsigned i = 0; i < 3; i++) {
@@ -437,19 +449,19 @@ static void test_sdl_mouse_capture(void)
             CHECK_EQ(byte, i == 0 ? 9 : 0);
         }
 
-        SDL_Event key = {.type = SDL_KEYDOWN};
-        key.key.keysym.scancode = SDL_SCANCODE_F12;
+        SDL_Event key = {.type = SDL_EVENT_KEY_DOWN};
+        key.key.scancode = SDL_SCANCODE_F12;
 #if defined(__APPLE__)
-        key.key.keysym.mod = KMOD_LCTRL;
+        key.key.mod = SDL_KMOD_LCTRL;
 #else
-        key.key.keysym.mod = KMOD_RCTRL;
+        key.key.mod = SDL_KMOD_RCTRL;
 #endif
         CHECK_EQ(SDL_PushEvent(&key), 1);
-        key.type = SDL_KEYUP;
-        key.key.keysym.mod = KMOD_NONE;
+        key.type = SDL_EVENT_KEY_UP;
+        key.key.mod = SDL_KMOD_NONE;
         CHECK_EQ(SDL_PushEvent(&key), 1);
         plat_input_poll();
-        CHECK_EQ(SDL_GetRelativeMouseMode(), SDL_FALSE);
+        CHECK_EQ(SDL_GetWindowRelativeMouseMode(window), false);
         CHECK_EQ(kbc_pending(&k), 3);
         for (unsigned i = 0; i < 3; i++) {
             uint8_t byte = 0;
@@ -458,8 +470,8 @@ static void test_sdl_mouse_capture(void)
         }
 
         host_clicks = 0;
-        push_mouse_button(SDL_MOUSEBUTTONDOWN, 18, 15);
-        push_mouse_button(SDL_MOUSEBUTTONUP, 18, 15);
+        push_mouse_button(SDL_EVENT_MOUSE_BUTTON_DOWN, 18, 15);
+        push_mouse_button(SDL_EVENT_MOUSE_BUTTON_UP, 18, 15);
         plat_input_poll();
         CHECK_EQ(host_clicks, 1);
         CHECK_EQ(last_host_action, HOST_UI_POWER);
@@ -471,15 +483,15 @@ static void test_sdl_mouse_capture(void)
 
 static void test_sdl_quit(void)
 {
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return;
-    SDL_Event event = { .type = SDL_QUIT };
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
+    SDL_Event event = { .type = SDL_EVENT_QUIT };
     CHECK_EQ(SDL_PushEvent(&event), 1);
     CHECK_EQ(plat_input_poll(), -1);
 }
 
 static void test_no_sink(void)
 {
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return;
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
     plat_input_reset();
 
     push_key(SDL_SCANCODE_A, 1, 0);
@@ -487,7 +499,7 @@ static void test_no_sink(void)
     CHECK(1);
 }
 
-#endif /* BEBOX_HAVE_SDL2 */
+#endif /* BEBOX_HAVE_SDL3 */
 
 static void test_firmware_buffer_timing(void)
 {
@@ -599,7 +611,7 @@ int main(void)
     test_firmware_buffer_timing();
     test_firmware_keyboard_scan_set();
     test_script_grammar();
-#ifdef BEBOX_HAVE_SDL2
+#ifdef BEBOX_HAVE_SDL3
     test_sdl_key_bridge();
     test_sdl_mouse();
     test_sdl_toolbar_routing();

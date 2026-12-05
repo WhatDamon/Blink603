@@ -1,4 +1,4 @@
-/* Shared SDL file chooser. Included by plat_posix.c inside BEBOX_HAVE_SDL2. */
+/* Shared SDL file chooser. Included by plat_posix.c inside BEBOX_HAVE_SDL3. */
 #include "disk/disk.h"
 #include "platform/native_file_picker.h"
 
@@ -156,11 +156,11 @@ static int run_sdl_file_picker(SDL_Window *owner, const char *current, enum file
         int action = -1;
         int motion = 0;
         int enter_entry = 0;
-        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
-            const SDL_Keycode key = event.key.keysym.sym;
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.key;
             if (key == SDLK_ESCAPE) { result = 0; break; }
             if (key == SDLK_TAB) {
-                const int step = (event.key.keysym.mod & KMOD_SHIFT) ? HOST_FILE_FOCUS_COUNT - 1 : 1;
+                const int step = (event.key.mod & SDL_KMOD_SHIFT) ? HOST_FILE_FOCUS_COUNT - 1 : 1;
                 focus = (focus + step) % HOST_FILE_FOCUS_COUNT;
             } else if (key == SDLK_BACKSPACE) action = HOST_FILE_PARENT;
             else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
@@ -174,7 +174,7 @@ static int run_sdl_file_picker(SDL_Window *owner, const char *current, enum file
                 if (key == SDLK_HOME) selected = 0;
                 if (key == SDLK_END && list.count) selected = list.count - 1;
             }
-        } else if (event.type == SDL_MOUSEBUTTONUP && event.button.windowID == id &&
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.windowID == id &&
                    event.button.button == SDL_BUTTON_LEFT) {
             unsigned row = 0;
             action = host_file_hit(event.button.x, event.button.y, &row);
@@ -189,11 +189,9 @@ static int run_sdl_file_picker(SDL_Window *owner, const char *current, enum file
                 if (action == HOST_FILE_SCROLL_DOWN && offset + HOST_FILE_VISIBLE < list.count)
                     motion = HOST_FILE_VISIBLE;
             }
-        } else if (event.type == SDL_MOUSEWHEEL && event.wheel.windowID == id) {
+        } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == id) {
             const int up = (event.wheel.y > 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED);
             if (event.wheel.y) motion = up ? -3 : 3;
-        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
-            SDL_free(event.drop.file);
         }
 
         if (motion) {
@@ -279,24 +277,22 @@ static int wait_for_native_picker(void *opaque)
     if (wait->interrupted && wait->interrupted()) return 1;
     SDL_Event event;
     if (!SDL_WaitEventTimeout(&event, 25)) return 0;
-    if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT)
-        SDL_free(event.drop.file);
-    if (event.type == SDL_QUIT) {
+    if (event.type == SDL_EVENT_QUIT) {
         wait->close_event = event;
         return 1;
     }
-    if (event.type == SDL_WINDOWEVENT) {
+    if (ui_is_window_event(event.type)) {
         SDL_Window *window = SDL_GetWindowFromID(event.window.windowID);
         int is_owner = window && window == wait->owner;
         for (struct ui_dialog *dialog = active_dialog; !is_owner && window && dialog; dialog = dialog->previous)
             is_owner = dialog->owner == window;
-        if (is_owner && event.window.event == SDL_WINDOWEVENT_CLOSE) {
+        if (is_owner && event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
             wait->close_event = event;
             return 1;
         }
-        if (is_owner && (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
-                         event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
-                         event.window.event == SDL_WINDOWEVENT_RESTORED))
+        if (is_owner && (event.type == SDL_EVENT_WINDOW_EXPOSED ||
+                         event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                         event.type == SDL_EVENT_WINDOW_RESTORED))
             repaint_dialog_owner(window);
     }
     return 0;
@@ -324,7 +320,7 @@ static int run_file_picker(SDL_Window *owner, const char *current, enum file_pic
     if (picked == NATIVE_PICK_INTERRUPTED && wait.close_event.type &&
         active_dialog && active_dialog->window == owner) {
         active_dialog->pending_close = wait.close_event;
-        if (wait.close_event.type == SDL_WINDOWEVENT &&
+        if (ui_is_window_event(wait.close_event.type) &&
             wait.close_event.window.windowID == SDL_GetWindowID(owner))
             return NATIVE_PICK_CANCELLED;
     }

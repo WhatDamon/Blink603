@@ -148,7 +148,7 @@ def check_resume(binary, work, desktop):
             "loading the checkpoint changed the framebuffer")
     (work / "bebox.cfg").write_text("scsi0 = boot.img\nnosound = yes\nseconds = 3\n"
                                   "serial = continued.serial\nshot = continued.ppm\n")
-    env = dict(guest_environment(), SDL_VIDEODRIVER="dummy", BEBOX_KEYS="0.5:1c:0.15,1.5:1c:0.15")
+    env = dict(guest_environment(), SDL_VIDEO_DRIVER="dummy", BEBOX_KEYS="0.5:1c:0.15,1.5:1c:0.15")
     run_guest(binary, work, ("-local",), timeout=25, log="continue.log", env=env)
     require(not (work / "bebox.sav").exists(), "automatic resume did not consume the checkpoint")
     continued = (work / "continue.log").read_text(errors="replace")

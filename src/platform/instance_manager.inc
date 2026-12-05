@@ -1,4 +1,4 @@
-#if defined(BEBOX_HAVE_SDL2)
+#if defined(BEBOX_HAVE_SDL3)
 extern char **environ;
 
 static volatile sig_atomic_t manager_stop;
@@ -31,7 +31,7 @@ static int manager_open_path(const char *path)
         }
     }
     url[used] = 0;
-    return SDL_OpenURL(url);
+    return SDL_OpenURL(url) ? 0 : -1;
 #else
     return -1;
 #endif
@@ -53,11 +53,11 @@ static int manager_step_menu(int menu, int current, int direction, int running, 
 
 static int manager_hotkey_menu(SDL_Keycode key, unsigned mods)
 {
-    if (mods & (KMOD_CTRL | KMOD_GUI)) {
-        if (key == SDLK_l) return HOST_MANAGER_LIBRARY_MENU;
-        if (key == SDLK_m) return HOST_MANAGER_APP_MENU;
+    if (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
+        if (key == SDLK_L) return HOST_MANAGER_LIBRARY_MENU;
+        if (key == SDLK_M) return HOST_MANAGER_APP_MENU;
     }
-    if (key == SDLK_MENU || (key == SDLK_F10 && (mods & KMOD_SHIFT)))
+    if (key == SDLK_MENU || (key == SDLK_F10 && (mods & SDL_KMOD_SHIFT)))
         return HOST_MANAGER_INSTANCE_MENU;
     return 0;
 }
@@ -110,11 +110,11 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int a
         if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
 
         int action = 0;
-        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
-            const SDL_Keycode key = event.key.keysym.sym;
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.key;
             if (key == SDLK_ESCAPE) break;
             if (key == SDLK_TAB) {
-                const int reverse = (event.key.keysym.mod & KMOD_SHIFT) != 0;
+                const int reverse = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 do {
                     if (reverse) focused = focused == HOST_PREFERENCES_BROWSE
                         ? HOST_PREFERENCES_LIBRARY : focused - 1;
@@ -126,21 +126,19 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int a
             } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
                 action = focused;
             }
-        } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
             pressed = host_preferences_hit(event.button.x, event.button.y);
-        } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
             const int hit = host_preferences_hit(event.button.x, event.button.y);
             if (hit == pressed) action = hit;
             pressed = 0;
-        } else if (event.type == SDL_WINDOWEVENT) {
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = 0;
-            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
-                event.window.event == SDL_WINDOWEVENT_RESTORED) redraw = 1;
-        } else if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
-            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
+        } else if (ui_is_window_event(event.type)) {
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) pressed = 0;
+            if (event.type == SDL_EVENT_WINDOW_EXPOSED ||
+                event.type == SDL_EVENT_WINDOW_RESTORED) redraw = 1;
+        } else if (event.type == SDL_EVENT_RENDER_DEVICE_RESET || event.type == SDL_EVENT_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_EVENT_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
             redraw = 1;
-        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
-            SDL_free(event.drop.file);
         }
 
         if (!action) continue;
@@ -250,24 +248,27 @@ static SDL_Surface *manager_load_preview(const char *directory)
     closedir(dir);
     if (!*latest || !file_picker_join(path, sizeof path, directory, latest)) return NULL;
 
-    SDL_RWops *file = SDL_RWFromFile(path, "rb");
+    SDL_IOStream *file = SDL_IOFromFile(path, "rb");
     if (!file) return NULL;
     /* The emulator writes Windows BMPs. Bound the decoded size before allocating pixels. */
-    const int signature = SDL_ReadLE16(file);
-    if (signature != 0x4d42 || SDL_RWseek(file, 14, RW_SEEK_SET) != 14 || SDL_ReadLE32(file) < 40) {
-        SDL_RWclose(file);
+    Uint16 signature;
+    Uint32 header_size, width, height_bits;
+    if (!SDL_ReadU16LE(file, &signature) || signature != 0x4d42 ||
+        SDL_SeekIO(file, 14, SDL_IO_SEEK_SET) != 14 ||
+        !SDL_ReadU32LE(file, &header_size) || header_size < 40 ||
+        !SDL_ReadU32LE(file, &width) || !SDL_ReadU32LE(file, &height_bits)) {
+        SDL_CloseIO(file);
         return NULL;
     }
-    const Uint32 width = SDL_ReadLE32(file);
-    const Sint32 height = (Sint32)SDL_ReadLE32(file);
-    if (!width || width > 4096 || !height || height < -4096 || height > 4096 || SDL_RWseek(file, 0, RW_SEEK_SET) != 0) {
-        SDL_RWclose(file);
+    const Sint32 height = (Sint32)height_bits;
+    if (!width || width > 4096 || !height || height < -4096 || height > 4096 || SDL_SeekIO(file, 0, SDL_IO_SEEK_SET) != 0) {
+        SDL_CloseIO(file);
         return NULL;
     }
-    SDL_Surface *original = SDL_LoadBMP_RW(file, 1);
+    SDL_Surface *original = SDL_LoadBMP_IO(file, 1);
     if (!original) return NULL;
-    SDL_Surface *preview = SDL_ConvertSurfaceFormat(original, SDL_PIXELFORMAT_ARGB8888, 0);
-    SDL_FreeSurface(original);
+    SDL_Surface *preview = SDL_ConvertSurface(original, SDL_PIXELFORMAT_ARGB8888);
+    SDL_DestroySurface(original);
     return preview;
 }
 
@@ -483,21 +484,21 @@ static void manager_stop_child(pid_t child)
 
 int plat_run_instance_manager(const char *executable)
 {
-#if defined(BEBOX_HAVE_SDL2)
+#if defined(BEBOX_HAVE_SDL3)
     char root[PATH_MAX];
     const int root_status = bebox_instances_root(root, sizeof root);
     if (root_status < 0) {
         fprintf(stderr, "bebox: cannot open the instance library (%s)\n", strerror(errno));
         return -1;
     }
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         fprintf(stderr, "bebox: cannot initialize instance manager video (%s)\n", SDL_GetError());
         return -1;
     }
 
     SDL_Window *window = ui_create_window("Blink603 Instances", SDL_WINDOWPOS_CENTERED,
                                           SDL_WINDOWPOS_CENTERED, HOST_MANAGER_WIDTH, HOST_MANAGER_HEIGHT,
-                                          SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
+                                          SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE);
     int result = -1;
     bebox_instance *items = NULL;
     const bebox_instance **shown = NULL;
@@ -513,7 +514,7 @@ int plat_run_instance_manager(const char *executable)
     SDL_SetWindowMinimumSize(window, HOST_MANAGER_MIN_WIDTH, HOST_MANAGER_MIN_HEIGHT);
     dialog = ui_dialog_open(window, HOST_MANAGER_WIDTH, HOST_MANAGER_HEIGHT);
     if (!dialog.renderer || bebox_instances_list(root, &items, &total) != 0) goto done;
-    SDL_SetWindowData(window, dialog_cache_key, &dialog);
+    ui_set_cached_dialog(window, &dialog);
 
     const Uint32 id = SDL_GetWindowID(window);
     char message[192] = "", running[BEBOX_INSTANCE_ID_SIZE] = "";
@@ -535,7 +536,7 @@ int plat_run_instance_manager(const char *executable)
     manager_stop = 0;
     installed_int = sigaction(SIGINT, &handler, &old_int) == 0;
     installed_term = sigaction(SIGTERM, &handler, &old_term) == 0;
-    SDL_StopTextInput();
+    SDL_StopTextInput(window);
 
     while (!manager_stop) {
         if (child) {
@@ -606,7 +607,7 @@ int plat_run_instance_manager(const char *executable)
                 if (bebox_instances_list(root, &items, &total) != 0)
                     snprintf(message, sizeof message, "Could not refresh the instance library.");
                 refilter = redraw = details_stale = 1;
-                SDL_RaiseWindow(window);
+                if (!child) ui_modal_focus(window);
             }
         }
 
@@ -615,7 +616,7 @@ int plat_run_instance_manager(const char *executable)
         if (width < HOST_MANAGER_MIN_WIDTH) width = HOST_MANAGER_MIN_WIDTH;
         if (height < HOST_MANAGER_MIN_HEIGHT) height = HOST_MANAGER_MIN_HEIGHT;
         if ((unsigned)width != dialog.width || (unsigned)height != dialog.height) {
-            if (SDL_RenderSetLogicalSize(dialog.renderer, width, height) != 0) break;
+            if (!SDL_SetRenderLogicalPresentation(dialog.renderer, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) break;
             dialog.width = width;
             dialog.height = height;
             redraw = 1;
@@ -635,7 +636,7 @@ int plat_run_instance_manager(const char *executable)
         if (count && bebox_instance_path(instance_path, sizeof instance_path, root, shown[selected]->id) != 0)
             instance_path[0] = 0;
         if (details_stale || strcmp(instance_path, detail_path)) {
-            SDL_FreeSurface(preview);
+            SDL_DestroySurface(preview);
             preview = *instance_path ? manager_load_preview(instance_path) : NULL;
             strcpy(detail_path, instance_path);
             char config[PATH_MAX];
@@ -670,11 +671,12 @@ int plat_run_instance_manager(const char *executable)
 
         SDL_Event event;
         if (!ui_wait_event(&event)) continue;
-        int command = 0, close = event.type == SDL_QUIT;
+        SDL_ConvertEventToRenderCoordinates(dialog.renderer, &event);
+        int command = 0, close = event.type == SDL_EVENT_QUIT;
         const char *launch_id = NULL;
         int resume = 0, try_hard_disk = 0;
-        if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
-            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
+        if (event.type == SDL_EVENT_RENDER_DEVICE_RESET || event.type == SDL_EVENT_RENDER_TARGETS_RESET) {
+            if (event.type == SDL_EVENT_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
             redraw = 1;
             continue;
         }
@@ -683,16 +685,16 @@ int plat_run_instance_manager(const char *executable)
             command = HOST_MANAGER_ABOUT;
         } else if (menu_action == UI_MENU_PREFERENCES) {
             command = HOST_MANAGER_PREFERENCES;
-        } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == id) {
-            if (event.window.event == SDL_WINDOWEVENT_CLOSE) close = 1;
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        } else if (ui_is_window_event(event.type) && event.window.windowID == id) {
+            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) close = 1;
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 pressed = 0;
                 if (menu) {
                     menu = 0;
                     redraw = 1;
                 }
             }
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 details_stale = redraw = 1;
                 if (child && count) strcpy(wanted, shown[selected]->id);
                 if (child && bebox_instances_list(root, &items, &total) == 0) {
@@ -704,17 +706,15 @@ int plat_run_instance_manager(const char *executable)
                     }
                 }
             }
-            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
-                event.window.event == SDL_WINDOWEVENT_RESTORED ||
-                event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED
-#if SDL_VERSION_ATLEAST(2, 0, 18)
-                || event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED
-#endif
+            if (event.type == SDL_EVENT_WINDOW_EXPOSED ||
+                event.type == SDL_EVENT_WINDOW_RESTORED ||
+                event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+                || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED
             ) redraw = 1;
-        } else if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
-            const SDL_Keycode key = event.key.keysym.sym;
-            const unsigned mods = event.key.keysym.mod;
-            const int shortcut = (mods & (KMOD_CTRL | KMOD_GUI)) != 0;
+        } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.key;
+            const unsigned mods = event.key.mod;
+            const int shortcut = (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0;
             redraw = 1;
             const int menu_shortcut = manager_hotkey_menu(key, mods);
             if (menu_shortcut) {
@@ -736,23 +736,23 @@ int plat_run_instance_manager(const char *executable)
                     query[0] = 0;
                     search_edit = (host_path_edit){0};
                     searching = 0;
-                    SDL_StopTextInput();
+                    SDL_StopTextInput(window);
                     refilter = 1;
                 } else close = 1;
             } else if (key == SDLK_COMMA && shortcut) {
                 command = HOST_MANAGER_PREFERENCES;
-            } else if ((key == SDLK_f && shortcut) || (key == SDLK_TAB && !searching)) {
+            } else if ((key == SDLK_F && shortcut) || (key == SDLK_TAB && !searching)) {
                 command = HOST_MANAGER_SEARCH;
-            } else if (key == SDLK_n && shortcut) command = HOST_MANAGER_NEW;
-            else if (key == SDLK_e && shortcut) command = HOST_MANAGER_SETTINGS;
-            else if (key == SDLK_c && shortcut && (mods & KMOD_SHIFT)) {
-                if (SDL_SetClipboardText(*instance_path ? instance_path : root) == 0)
+            } else if (key == SDLK_N && shortcut) command = HOST_MANAGER_NEW;
+            else if (key == SDLK_E && shortcut) command = HOST_MANAGER_SETTINGS;
+            else if (key == SDLK_C && shortcut && (mods & SDL_KMOD_SHIFT)) {
+                if (SDL_SetClipboardText(*instance_path ? instance_path : root))
                     snprintf(message, sizeof message, "Folder path copied.");
             }
             else if (key == SDLK_F2) command = HOST_MANAGER_RENAME;
             else if (searching && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_TAB)) {
                 searching = 0;
-                SDL_StopTextInput();
+                SDL_StopTextInput(window);
             }
             else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) command = HOST_MANAGER_START;
             else if (key == SDLK_UP && selected) --selected;
@@ -764,28 +764,28 @@ int plat_run_instance_manager(const char *executable)
                 if (count) strcpy(wanted, shown[selected]->id);
                 refilter = 1;
             }
-        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id) {
+        } else if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == id) {
             if (searching) {
                 if (count) strcpy(wanted, shown[selected]->id);
                 media_path_insert(query, sizeof query, &search_edit, event.text.text, 0, message, sizeof message);
                 refilter = redraw = 1;
             }
-        } else if (event.type == SDL_MOUSEMOTION && event.motion.windowID == id && menu) {
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION && event.motion.windowID == id && menu) {
             const int hit = host_manager_menu_hit(menu, width, height, event.motion.x, event.motion.y);
             if (hit != menu_focus && host_manager_menu_enabled(hit, child != 0, *instance_path != 0, can_add_cd)) {
                 menu_focus = hit;
                 redraw = 1;
             }
-        } else if (event.type == SDL_MOUSEWHEEL && event.wheel.windowID == id && !menu && count) {
+        } else if (event.type == SDL_EVENT_MOUSE_WHEEL && event.wheel.windowID == id && !menu && count) {
             selected = file_picker_move(selected, count, event.wheel.y > 0 ? -1 : event.wheel.y < 0);
             redraw = 1;
-        } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
+        } else if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
                    event.button.windowID == id && event.button.button == SDL_BUTTON_LEFT) {
             unsigned row = 0;
             const int hit = menu
                 ? host_manager_menu_hit(menu, width, height, event.button.x, event.button.y)
                 : host_manager_hit(width, height, event.button.x, event.button.y, &row, has_startup_issue);
-            if (event.type == SDL_MOUSEBUTTONDOWN) {
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 pressed = hit;
                 pressed_row = row;
             } else {
@@ -806,14 +806,12 @@ int plat_run_instance_manager(const char *executable)
                     }
                     if (searching && hit != HOST_MANAGER_SEARCH) {
                         searching = 0;
-                        SDL_StopTextInput();
+                        SDL_StopTextInput(window);
                     }
                     redraw = 1;
                 }
                 pressed = 0;
             }
-        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
-            SDL_free(event.drop.file);
         }
 
         if (close) {
@@ -852,14 +850,14 @@ int plat_run_instance_manager(const char *executable)
             menu_focus = manager_step_menu(menu, 0, 1, child != 0, *instance_path != 0, can_add_cd);
             if (searching) {
                 searching = 0;
-                SDL_StopTextInput();
+                SDL_StopTextInput(window);
             }
         } else if (command == HOST_MANAGER_SEARCH) {
             searching = 1;
             search_edit = (host_path_edit){strlen(query), *query != 0};
-            SDL_StartTextInput();
+            SDL_StartTextInput(window);
         } else if (command == HOST_MANAGER_NEW && !child) {
-            if (searching) SDL_StopTextInput();
+            if (searching) SDL_StopTextInput(window);
             searching = 0;
             const int created = run_instance_wizard(window, root, wanted, manager_interrupted);
             if (created == -2) { result = 0; break; }
@@ -952,7 +950,7 @@ int plat_run_instance_manager(const char *executable)
             char directory[PATH_MAX];
             memcpy(wanted, shown[selected]->id, sizeof wanted);
             const int was_searching = searching;
-            if (was_searching) SDL_StopTextInput();
+            if (was_searching) SDL_StopTextInput(window);
             if (bebox_instance_path(directory, sizeof directory, root, wanted) != 0) {
                 snprintf(message, sizeof message, "Could not locate the instance directory.");
             } else {
@@ -968,7 +966,7 @@ int plat_run_instance_manager(const char *executable)
                     refilter = details_stale = 1;
                 }
             }
-            if (was_searching) SDL_StartTextInput();
+            if (was_searching) SDL_StartTextInput(window);
         } else if (command == HOST_MANAGER_START && !child && count) {
             launch_id = shown[selected]->id;
             resume = shown[selected]->suspended;
@@ -1010,12 +1008,12 @@ done:
     if (startup_fd >= 0) close(startup_fd);
     if (installed_int) sigaction(SIGINT, &old_int, NULL);
     if (installed_term) sigaction(SIGTERM, &old_term, NULL);
-    SDL_FreeSurface(preview);
+    SDL_DestroySurface(preview);
     free(shown);
     free(items);
     if (window) {
-        SDL_StopTextInput();
-        SDL_SetWindowData(window, dialog_cache_key, NULL);
+        SDL_StopTextInput(window);
+        ui_set_cached_dialog(window, NULL);
         ui_dialog_close(&dialog);
         SDL_DestroyWindow(window);
     }

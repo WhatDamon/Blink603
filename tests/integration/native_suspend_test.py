@@ -13,7 +13,7 @@ import tempfile
 
 def run(binary, work, *args, ok=True, status=None):
     result = subprocess.run([binary, *args], cwd=work, text=True, capture_output=True,
-                            env=dict(os.environ, SDL_VIDEODRIVER='dummy'), timeout=30)
+                            env=dict(os.environ, SDL_VIDEO_DRIVER='dummy'), timeout=30)
     assert (result.returncode == 0) == ok, result.stdout + result.stderr
     if status is not None:
         assert result.returncode == status, (result.returncode, result.stdout + result.stderr)

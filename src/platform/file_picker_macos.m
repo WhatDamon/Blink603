@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#include <SDL2/SDL_syswm.h>
+#include <SDL3/SDL_video.h>
 
 #include "platform/native_file_picker.h"
 #include "disk/disk.h"
@@ -23,13 +23,11 @@
 
 int plat_native_file_pick(const struct native_file_request *request)
 {
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(request->owner, &info) || info.subsystem != SDL_SYSWM_COCOA)
-        return NATIVE_PICK_UNAVAILABLE;
-
     @autoreleasepool {
-        NSWindow *parent = info.info.cocoa.window;
+        const SDL_PropertiesID properties = SDL_GetWindowProperties(request->owner);
+        if (!properties) return NATIVE_PICK_UNAVAILABLE;
+        NSWindow *parent = (__bridge NSWindow *)SDL_GetPointerProperty(
+            properties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
         if (!parent || !parent.isVisible || parent.attachedSheet) return NATIVE_PICK_UNAVAILABLE;
 
         NSOpenPanel *panel = [NSOpenPanel openPanel];
