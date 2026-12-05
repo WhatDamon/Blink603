@@ -949,6 +949,7 @@ static void dialog_message(struct panel p, unsigned x, unsigned y, unsigned line
 }
 
 #include "host_instance_ui.inc"
+#include "host_wizard_ui.inc"
 
 enum {
     CD_DRIVE_Y = 32, CD_DRIVE_WIDTH = 54, CD_DRIVE_STEP = 62,

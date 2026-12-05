@@ -109,6 +109,29 @@ void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setu
                               unsigned percent, int cancelling, int cancel_focused);
 int host_setup_progress_cancel_hit(int x, int y, unsigned height);
 
+enum { HOST_WIZARD_HEIGHT = 464 };
+typedef enum {
+    HOST_WIZARD_MACHINE, HOST_WIZARD_MEDIA, HOST_WIZARD_BOOT, HOST_WIZARD_REVIEW,
+    HOST_WIZARD_PAGES
+} host_wizard_page;
+enum {
+    HOST_WIZARD_DIRECT = HOST_SETUP_ROWS, HOST_WIZARD_ROM, HOST_WIZARD_BACK,
+    HOST_WIZARD_NEXT, HOST_WIZARD_EDIT_MACHINE, HOST_WIZARD_EDIT_MEDIA, HOST_WIZARD_EDIT_BOOT,
+    HOST_WIZARD_CONTROLS
+};
+typedef struct {
+    const bebox_machine_setup *setup;
+    const char *name, *status, *error;
+    host_path_edit path_edit, name_edit;
+    host_wizard_page page;
+    int focus, ready, status_error;
+} host_wizard_view;
+const char *host_wizard_page_title(host_wizard_page page);
+void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view);
+int host_wizard_hit(const host_wizard_view *view, int x, int y, int *direction);
+int host_wizard_enabled(const host_wizard_view *view, int id);
+size_t host_wizard_name_caret_at(const char *name, host_path_edit edit, int x);
+
 enum {
     HOST_MANAGER_WIDTH = 870, HOST_MANAGER_HEIGHT = 514,
     HOST_MANAGER_MIN_WIDTH = 760, HOST_MANAGER_MIN_HEIGHT = 448,

@@ -894,7 +894,7 @@ int plat_run_instance_manager(const char *executable)
                 memcpy(wanted, shown[selected]->id, sizeof wanted);
                 snprintf(message, sizeof message, "Instance renamed.");
             } else {
-                const int created = run_setup(window, NULL, NULL, 0, root, wanted, manager_interrupted);
+                const int created = run_instance_wizard(window, root, wanted, manager_interrupted);
                 if (created == -2) { result = 0; break; }
                 if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
                 else if (created > 0) {

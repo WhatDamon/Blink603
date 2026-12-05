@@ -1170,6 +1170,8 @@ static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_ed
 
 enum { SETUP_CREATED = 1, SETUP_CREATED_AND_START };
 
+#include "instance_wizard.inc"
+
 static int run_setup(SDL_Window *owner, const char *config_path, char *replacement, size_t replacement_size,
                      const char *instance_root, char *instance_id,
                      int (*interrupted)(void))
