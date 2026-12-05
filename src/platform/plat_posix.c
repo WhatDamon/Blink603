@@ -48,8 +48,6 @@
 #include <X11/Xlib.h>
 #endif
 #if defined(__APPLE__)
-void *plat_settings_drag_begin(SDL_Window *window);
-void plat_settings_drag_end(void *handle);
 void plat_apply_dark_appearance_macos(void);
 void plat_dialog_prepare_macos(SDL_Window *window, SDL_Window *owner);
 void plat_install_app_menu_macos(void);
@@ -1895,9 +1893,6 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     int redraw = 1, present = 0;
     int result = -1;
 
-#if defined(__APPLE__)
-    void *drag = plat_settings_drag_begin(window);
-#endif
     if (!text_was_active) SDL_StartTextInput(window);
     while (dialog.renderer) {
         if (interrupted && interrupted()) { result = -2; break; }
@@ -2274,9 +2269,6 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         }
     }
     if (!text_was_active) SDL_StopTextInput(window);
-#if defined(__APPLE__)
-    plat_settings_drag_end(drag);
-#endif
     if (result == 0 && appearance_saved) result = INSTANCE_SETTINGS_APPEARANCE_SAVED;
     return ui_modal_close(&dialog, result);
 }
