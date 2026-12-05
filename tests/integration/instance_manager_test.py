@@ -247,6 +247,16 @@ def exercise(binary, image, work, env, *, offline):
         wait_for(lambda: name.read_bytes() == original, "restoring the automatic icon")
         assert config.read_bytes() == saved_config and pending.read_bytes() == b"ram = 64\n"
         assert (second / "name").read_bytes() == other_name
+        key(win, "ctrl+e")
+        settings = window("Blink603 Instance Settings")
+        click(settings, 81, 358)  # Display
+        key(settings, "Right", "Tab", "Right", "Return")
+        display = first / "display"
+        wait_for(lambda: display.exists() and display.read_text() == "sizing=integer\nfilter=nearest\n",
+                 "Display preferences did not save")
+        assert config.read_bytes() == saved_config and pending.read_bytes() == b"ram = 64\n"
+        assert not (second / "display").exists()
+
         pending.unlink()
 
         config.write_bytes(b"unrecognized configuration\n")

@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "config/machine_setup.h"
+#include "config/display_preferences.h"
 #include "config/instances.h"
 #include "plat.h"
 
@@ -11,7 +12,7 @@ enum { HOST_UI_TOP = 30, HOST_UI_BOTTOM = 24, HOST_UI_ROWS = HOST_UI_TOP + HOST_
 enum { HOST_UI_IDLE_RGB = 0x10151d };
 enum {
     HOST_UI_MENU_X = 166, HOST_UI_MENU_Y = HOST_UI_TOP, HOST_UI_MENU_WIDTH = 196,
-    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 7, HOST_UI_MENU_PAD = 4,
+    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 10, HOST_UI_MENU_PAD = 4,
     HOST_UI_MENU_HEIGHT = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * HOST_UI_MENU_COUNT
 };
 
@@ -33,6 +34,7 @@ typedef enum {
     HOST_UI_FLOPPY,
     HOST_UI_ABOUT,
     HOST_UI_INSTALL_GUEST_TOOLS,
+    HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
     HOST_UI_ACTION_COUNT
 } host_ui_action;
 
@@ -55,6 +57,8 @@ typedef struct {
     int fast, mouse_captured, fullscreen;
     host_ui_action hover;
     const char *notice;
+    const char *scale_label;
+    video_sizing sizing;
     uint8_t panel_leds;
     host_ui_activity activity[HOST_ACTIVITY_COUNT];
 } host_ui_status;
@@ -202,7 +206,7 @@ enum { HOST_HARDWARE_WIDTH = 760 };
 typedef enum {
     HOST_HARDWARE_GENERAL, HOST_HARDWARE_BOOT, HOST_HARDWARE_MACHINE, HOST_HARDWARE_DISKS, HOST_HARDWARE_NETWORK,
     HOST_HARDWARE_SERIAL, HOST_HARDWARE_INPUT, HOST_HARDWARE_ADVANCED,
-    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_PAGES,
+    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_DISPLAY, HOST_HARDWARE_PAGES,
     HOST_HARDWARE_FORWARD_FORM = HOST_HARDWARE_PAGES, HOST_HARDWARE_SERIAL_FORM
 } host_hardware_page;
 typedef enum {
@@ -227,6 +231,7 @@ typedef struct {
     bebox_instance_icon icon;
     int hobbit, cpu_603e;
 } host_instance_appearance;
+enum { HOST_DISPLAY_SIZING, HOST_DISPLAY_FILTER, HOST_DISPLAY_ROWS };
 enum { HOST_RUNTIME_SCOPE = HOST_LIVE_VOLUME + 1 };
 enum {
     HOST_ADV_CDIDE, HOST_ADV_CDOFFSET, HOST_ADV_SHARE, HOST_ADV_SHAREFREE,
@@ -249,7 +254,7 @@ void host_hardware_draw(host_ui_canvas canvas, const struct bebox_hardware_setti
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
                         int pending, int save_runtime, const host_connection_form *connection,
-                        const host_instance_appearance *appearance);
+                        const host_instance_appearance *appearance, const video_preferences *display);
 
 enum { HOST_CD_WIDTH = 480, HOST_CD_HEIGHT = 221, HOST_OFFER_WIDTH = 480, HOST_OFFER_HEIGHT = 164 };
 enum {

@@ -339,7 +339,7 @@ static void test_sdl_toolbar_routing(void)
     kbc_dev k;
     kbc_reset(&k);
     k.aux_enabled = 1;
-    const plat_video_mode mode = {320, 200, 8, HOST_UI_ROWS, HOST_UI_TOP};
+    const plat_video_mode mode = {320, 300, 8, HOST_UI_ROWS, HOST_UI_TOP};
     host_ui_status status = {.display = "Cirrus", .settings_enabled = 1, .cd_enabled = 1};
     CHECK_EQ(plat_video_open(&mode), 0);
     plat_video_present_ui(&status);
@@ -410,7 +410,7 @@ static void test_sdl_toolbar_routing(void)
 static void test_sdl_mouse_capture(void)
 {
     CHECK(SDL_InitSubSystem(SDL_INIT_VIDEO));
-    const plat_video_mode mode = {480, 200, 8, HOST_UI_ROWS, HOST_UI_TOP};
+    const plat_video_mode mode = {480, 300, 8, HOST_UI_ROWS, HOST_UI_TOP};
     const host_ui_status status = {.display = "Cirrus", .settings_enabled = 1};
     CHECK_EQ(plat_video_open(&mode), 0);
     plat_video_present_ui(&status);

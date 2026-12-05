@@ -472,7 +472,10 @@ static struct {
     SDL_Texture  *tex;
     struct ui_raster host_raster, menu_raster;
     unsigned enabled_actions;
-    int guest_uploaded, idle;
+    int guest_uploaded;
+    int has_status;
+    host_ui_status status;
+    char display_name[64], status_notice[192];
     int menu_open;
     host_ui_action menu_selected;
     int           sdl_inited;
@@ -483,12 +486,14 @@ static struct {
 #if defined(BEBOX_HAVE_SDL3)
 static char g_instance_title[BEBOX_INSTANCE_NAME_SIZE + sizeof " - Blink603"] = "Blink603";
 static int g_managed_instance;
+static video_preferences g_display_preferences;
 #endif
 
 void plat_set_instance_title(const char *name)
 {
 #if defined(BEBOX_HAVE_SDL3)
     snprintf(g_instance_title, sizeof g_instance_title, "%s - Blink603", name);
+    if (!g_managed_instance) g_display_preferences = bebox_instance_load_display(".");
     g_managed_instance = 1;
     if (g_video.win) SDL_SetWindowTitle(g_video.win, g_instance_title);
 #endif
@@ -515,23 +520,28 @@ static int video_window_height(int frame_height, int fixed)
 }
 
 struct video_layout {
-    int width, height, output_w, output_h;
+    int window_w, window_h, width, height, output_w, output_h;
+    int fallback;
     video_rect guest;
 };
 
 static struct video_layout video_layout_for_window(void)
 {
     struct video_layout layout = {0};
-    SDL_GetWindowSize(g_video.win, &layout.width, &layout.height);
-    if (layout.width <= 0 || layout.height <= HOST_UI_ROWS ||
+    if (!SDL_GetWindowSize(g_video.win, &layout.window_w, &layout.window_h) ||
+        layout.window_w <= 0 || layout.window_h <= 0 ||
         !SDL_GetRenderOutputSize(g_video.ren, &layout.output_w, &layout.output_h) ||
         layout.output_w <= 0 || layout.output_h <= 0)
         return (struct video_layout){0};
 
+    const float scale = SDL_GetWindowDisplayScale(g_video.win);
+    layout.width = scale > 0 ? (int)lround(layout.output_w / (double)scale) : layout.window_w;
+    layout.height = scale > 0 ? (int)lround(layout.output_h / (double)scale) : layout.window_h;
+    if (layout.width <= 0 || layout.height <= HOST_UI_ROWS) return (struct video_layout){0};
     const int top = (int)((int64_t)HOST_UI_TOP * layout.output_h / layout.height);
     const int bottom = (int)((int64_t)(layout.height - HOST_UI_BOTTOM) * layout.output_h / layout.height);
-    layout.guest = video_guest_viewport(g_video.width, g_video.height - HOST_UI_ROWS,
-        (video_rect){0, top, layout.output_w, bottom - top});
+    layout.guest = video_scaled_viewport(g_video.width, g_video.height - HOST_UI_ROWS,
+        (video_rect){0, top, layout.output_w, bottom - top}, g_display_preferences.sizing, &layout.fallback);
     return layout;
 }
 #endif
@@ -671,8 +681,7 @@ static int video_present_fixed(const host_ui_status *status, int cached)
     const int output_w = layout.output_w, output_h = layout.output_h;
     if (!width) return 0;
 
-    const int idle = cached ? g_video.idle : status && (status->powered_off || !status->display);
-    g_video.idle = idle;
+    const int idle = status && (status->powered_off || !status->display);
     const unsigned background = idle ? HOST_UI_IDLE_RGB : 0;
     if (!SDL_SetRenderDrawColor(g_video.ren, (Uint8)(background >> 16), (Uint8)(background >> 8),
                               (Uint8)background, SDL_ALPHA_OPAQUE) ||
@@ -686,10 +695,20 @@ static int video_present_fixed(const host_ui_status *status, int cached)
             if (!SDL_UpdateTexture(g_video.tex, NULL, pixels, g_video.width * 4)) return -1;
             g_video.guest_uploaded = 1;
         }
-        if (!video_render_rect(g_video.ren, g_video.tex, NULL, dst)) return -1;
+        const video_filter filter = video_effective_filter(g_display_preferences, view,
+            g_video.width, g_video.height - HOST_UI_ROWS, layout.fallback);
+        if (!SDL_SetTextureScaleMode(g_video.tex, filter == VIDEO_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST) ||
+            !video_render_rect(g_video.ren, g_video.tex, NULL, dst)) return -1;
     }
     if (status) {
         host_ui_status chrome = *status;
+        char scale_label[48];
+        chrome.sizing = g_display_preferences.sizing;
+        if (!idle && layout.guest.w && layout.guest.h) {
+            snprintf(scale_label, sizeof scale_label, "%.2gx%s", (double)layout.guest.w / g_video.width,
+                     layout.fallback ? " (Fit fallback)" : "");
+            chrome.scale_label = scale_label;
+        }
         video_hover(&chrome, width, height);
         if (g_video.menu_open) chrome.hover = HOST_UI_MENU;
         const unsigned scale = output_w > width && output_h > height ? 2u : 1u;
@@ -701,15 +720,13 @@ static int video_present_fixed(const host_ui_status *status, int cached)
             const host_ui_canvas canvas = ui_raster_begin(&g_video.menu_raster, g_video.ren,
                                                           area.w, area.h, scale);
             if (!canvas.pixels) return -1;
-            host_ui_draw_menu(canvas, status, g_video.menu_selected);
+            host_ui_draw_menu(canvas, &chrome, g_video.menu_selected);
             area = video_output_rect(area, width, height, output_w, output_h);
             if (ui_raster_upload(&g_video.menu_raster) != 0 ||
                 !video_render_rect(g_video.ren, g_video.menu_raster.texture, NULL, area))
                 return -1;
         }
     }
-    if (cached && g_video.host_raster.texture &&
-        video_copy_chrome(width, height, output_w, output_h) != 0) return -1;
     SDL_RenderPresent(g_video.ren);
     return 0;
 }
@@ -755,7 +772,7 @@ static void video_repaint(void)
 {
     if (!g_video.open || !g_video.ren || video_ensure_texture() != 0) return;
     if (fixed_chrome(g_video.ui_top, g_video.ui_rows))
-        video_present_fixed(NULL, 1);
+        video_present_fixed(g_video.has_status ? &g_video.status : NULL, 1);
     else
         video_present_unframed(1);
 }
@@ -767,21 +784,8 @@ static void video_reset_textures(void)
     g_video.tex = NULL;
     g_video.guest_uploaded = 0;
 
-    /* The CPU rasters still contain the last drawn chrome and menu. */
-    struct ui_raster *rasters[] = {&g_video.host_raster, &g_video.menu_raster};
-    for (unsigned i = 0; i < sizeof rasters / sizeof rasters[0]; ++i) {
-        struct ui_raster *raster = rasters[i];
-        if (!raster->texture) continue;
-        SDL_DestroyTexture(raster->texture);
-        raster->texture = SDL_CreateTexture(g_video.ren, SDL_PIXELFORMAT_ARGB8888,
-            SDL_TEXTUREACCESS_STREAMING, (int)(raster->width * raster->scale),
-            (int)(raster->height * raster->scale));
-        if (!raster->texture || ui_raster_upload(raster) != 0) {
-            ui_raster_free(raster);
-        } else {
-            SDL_SetTextureScaleMode(raster->texture, SDL_SCALEMODE_LINEAR);
-        }
-    }
+    ui_raster_free(&g_video.host_raster);
+    ui_raster_free(&g_video.menu_raster);
     video_repaint();
 }
 
@@ -841,6 +845,19 @@ void plat_video_present_ui(const host_ui_status *status)
     if (video_ensure_texture() != 0) return;
 
     if (fixed) {
+        g_video.has_status = status != NULL;
+        if (status) {
+            g_video.status = *status;
+            g_video.status.scale_label = NULL;
+            if (status->display) {
+                snprintf(g_video.display_name, sizeof g_video.display_name, "%s", status->display);
+                g_video.status.display = g_video.display_name;
+            }
+            if (status->notice) {
+                snprintf(g_video.status_notice, sizeof g_video.status_notice, "%s", status->notice);
+                g_video.status.notice = g_video.status_notice;
+            }
+        }
         g_video.enabled_actions = 0;
         for (host_ui_action action = HOST_UI_NONE + 1; status && action < HOST_UI_ACTION_COUNT; ++action)
             if (host_ui_action_enabled(action, status)) g_video.enabled_actions |= 1u << action;
@@ -1872,6 +1889,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             appearance.cpu_603e = committed.cpu_603e;
         }
     }
+    video_preferences candidate_display = directory ? bebox_instance_load_display(directory) : g_display_preferences;
+    video_preferences saved_display = candidate_display;
     host_instance_appearance saved_appearance = appearance;
     int appearance_saved = 0;
     host_hardware_page page = initial_page;
@@ -1910,7 +1929,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 if (!canvas.pixels) break;
                 host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error,
                                    pending, save_runtime, &connection.fields,
-                                   has_appearance ? &appearance : NULL);
+                                   has_appearance ? &appearance : NULL, &candidate_display);
                 if (ui_dialog_present(&dialog) != 0) break;
             } else if (ui_dialog_present_cached(&dialog) != 0) {
                 break;
@@ -1932,11 +1951,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             if (event.window.windowID != id) continue;
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 pressed_page = pressed_row = pressed_choice = -1;
-            if (event.type == SDL_EVENT_WINDOW_EXPOSED ||
-                event.type == SDL_EVENT_WINDOW_RESTORED ||
-                event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
-                || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED
-            ) present = 1;
+            if (ui_window_needs_repaint(event.type)) present = 1;
             continue;
         }
 
@@ -1986,7 +2001,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 } while (!settings_row_available(&candidate, &connection, page, selected, mode, pending));
                 moved_focus = 1;
             } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-                if (page == HOST_HARDWARE_GENERAL && selected < rows) selected = rows;
+                if ((page == HOST_HARDWARE_GENERAL || page == HOST_HARDWARE_DISPLAY) &&
+                    selected < rows) selected = rows;
                 if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY)) activate = 1;
                 else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                     save_runtime = !save_runtime;
@@ -2003,7 +2019,14 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 else if (media_path_key(field, capacity, &edit, key, mods, edit_error, sizeof edit_error))
                     error = "";
             } else if (selected < rows && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
-                if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
+                if (page == HOST_HARDWARE_DISPLAY) {
+                    const unsigned count = selected == HOST_DISPLAY_SIZING ? VIDEO_SIZING_COUNT : VIDEO_FILTER_COUNT;
+                    const unsigned step = key == SDLK_RIGHT ? 1 : count - 1;
+                    if (selected == HOST_DISPLAY_SIZING)
+                        candidate_display.sizing = (candidate_display.sizing + step) % count;
+                    else
+                        candidate_display.filter = (candidate_display.filter + step) % count;
+                } else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                     save_runtime = key == SDLK_RIGHT;
                 else if (form)
                     connection_action = key == SDLK_RIGHT ? 1 : 0;
@@ -2054,7 +2077,10 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         edit.all_selected = 0;
                     }
                 } else if (!activate && choice >= 0) {
-                    if (page == HOST_HARDWARE_GENERAL)
+                    if (page == HOST_HARDWARE_DISPLAY) {
+                        if (selected == HOST_DISPLAY_SIZING) candidate_display.sizing = (video_sizing)choice;
+                        else candidate_display.filter = (video_filter)choice;
+                    } else if (page == HOST_HARDWARE_GENERAL)
                         appearance.icon = (bebox_instance_icon)choice;
                     else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                         save_runtime = choice != 0;
@@ -2146,6 +2172,30 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 edit = (host_path_edit){0};
                 error = "";
                 redraw = 1;
+                continue;
+            }
+            const int display_changed = candidate_display.sizing != saved_display.sizing ||
+                                        candidate_display.filter != saved_display.filter;
+            if (page == HOST_HARDWARE_DISPLAY) {
+                if (selected != rows) { result = 0; break; }
+                if (display_changed && directory && bebox_instance_save_display(directory, candidate_display) != 0) {
+                    error = "Could not save the display preferences.";
+                    continue;
+                }
+                saved_display = candidate_display;
+                if (owner == g_video.win) {
+                    g_display_preferences = candidate_display;
+                    video_repaint();
+                }
+                if (memcmp(settings, &candidate, sizeof candidate) ||
+                    (runtime && memcmp(runtime, &candidate_runtime, sizeof candidate_runtime)) ||
+                    appearance.icon != saved_appearance.icon || strcmp(appearance.name, saved_appearance.name)) continue;
+                result = 0;
+                break;
+            }
+            if (display_changed && (selected == rows ||
+                (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY))) {
+                error = "Save your display changes on the Display page first.";
                 continue;
             }
             if (page == HOST_HARDWARE_GENERAL) {
@@ -2878,8 +2928,24 @@ static void video_pointer_size(int *width, int *height)
 {
     *width = g_video.width;
     *height = g_video.height;
-    if (g_video.win && fixed_chrome(g_video.ui_top, g_video.ui_rows))
-        SDL_GetWindowSize(g_video.win, width, height);
+    if (g_video.win && g_video.ren && fixed_chrome(g_video.ui_top, g_video.ui_rows)) {
+        const struct video_layout layout = video_layout_for_window();
+        *width = layout.width;
+        *height = layout.height;
+    }
+}
+
+static void video_host_pointer(float x, float y, int *logical_x, int *logical_y)
+{
+    if (g_video.win && g_video.ren && fixed_chrome(g_video.ui_top, g_video.ui_rows)) {
+        const struct video_layout layout = video_layout_for_window();
+        if (layout.window_w && layout.window_h) {
+            x *= (float)layout.width / layout.window_w;
+            y *= (float)layout.height / layout.window_h;
+        }
+    }
+    *logical_x = (int)floorf(x);
+    *logical_y = (int)floorf(y);
 }
 
 static int host_chrome_y(int x, int y, int width, int height)
@@ -2897,7 +2963,7 @@ static int video_guest_contains(float x, float y, int width, int height)
     if (!g_video.win || !g_video.ren) return 0;
 
     const struct video_layout layout = video_layout_for_window();
-    return video_viewport_contains(layout.guest, layout.width, layout.height,
+    return video_viewport_contains(layout.guest, layout.window_w, layout.window_h,
                                    layout.output_w, layout.output_h, x, y);
 }
 
@@ -2964,6 +3030,15 @@ static void dispatch_host_action(host_ui_action action)
     g_video.menu_open = action == HOST_UI_MENU && !g_video.menu_open;
     if (g_video.menu_open) {
         g_video.menu_selected = HOST_UI_NONE;
+        video_repaint();
+    } else if (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL) {
+        video_preferences preferences = g_display_preferences;
+        preferences.sizing = (video_sizing)(action - HOST_UI_SCALE_FIT);
+        if (!g_managed_instance || bebox_instance_save_display(".", preferences) == 0)
+            g_display_preferences = preferences;
+        else
+            fprintf(stderr, "plat: cannot save display preferences (%s)\n", strerror(errno));
+        video_repaint();
     } else if (action != HOST_UI_MENU && g_host_action) {
         g_host_action(g_host_action_user, action);
     }
@@ -2996,6 +3071,7 @@ static int handle_menu_key(SDL_Scancode key, int down, int repeat)
             g_menu_key_down[key] = 1;
             dispatch_host_action(HOST_UI_MENU);
             menu_step(1);
+            video_repaint();
             return 1;
         }
         return down && g_menu_key_down[key];
@@ -3007,10 +3083,10 @@ static int handle_menu_key(SDL_Scancode key, int down, int repeat)
     switch (key) {
     case SDL_SCANCODE_ESCAPE:
     case SDL_SCANCODE_F4:
-        if (!repeat) g_video.menu_open = 0;
+        if (!repeat) { g_video.menu_open = 0; video_repaint(); }
         break;
-    case SDL_SCANCODE_UP: menu_step(-1); break;
-    case SDL_SCANCODE_DOWN: menu_step(1); break;
+    case SDL_SCANCODE_UP: menu_step(-1); video_repaint(); break;
+    case SDL_SCANCODE_DOWN: menu_step(1); video_repaint(); break;
     case SDL_SCANCODE_RETURN:
     case SDL_SCANCODE_KP_ENTER:
         if (!repeat && g_video.menu_selected != HOST_UI_NONE) dispatch_host_action(g_video.menu_selected);
@@ -3157,10 +3233,13 @@ int plat_input_poll(void)
         }
 
         case SDL_EVENT_MOUSE_MOTION: {
-            g_mouse_x = ev.motion.x;
-            g_mouse_y = ev.motion.y;
+            video_host_pointer(ev.motion.x, ev.motion.y, &g_mouse_x, &g_mouse_y);
             if (g_video.menu_open) {
-                g_video.menu_selected = host_ui_menu_hit(g_mouse_x, g_mouse_y);
+                const host_ui_action hover = host_ui_menu_hit(g_mouse_x, g_mouse_y);
+                if (hover != g_video.menu_selected) {
+                    g_video.menu_selected = hover;
+                    video_repaint();
+                }
                 break;
             }
             int w, h;
@@ -3179,7 +3258,8 @@ int plat_input_poll(void)
             else if (ev.button.button == SDL_BUTTON_MIDDLE) bit = 0x2;
             else if (ev.button.button == SDL_BUTTON_RIGHT)  bit = 0x4;
             const int down = ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-            const int x = ev.button.x, y = ev.button.y;
+            int x, y;
+            video_host_pointer(ev.button.x, ev.button.y, &x, &y);
             int w, h;
             video_pointer_size(&w, &h);
             const int chrome_y = g_mouse_grabbed ? -1 : host_chrome_y(x, y, w, h);
@@ -3194,6 +3274,7 @@ int plat_input_poll(void)
                     if (action == HOST_UI_NONE) {
                         g_video.menu_open = 0;
                         g_host_press = 1;  /* The dismissal click belongs to the host. */
+                        video_repaint();
                     }
                 } else if (action != HOST_UI_NONE && action == g_host_press_action) {
                     g_host_press_action = HOST_UI_NONE;

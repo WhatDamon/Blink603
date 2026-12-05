@@ -706,11 +706,7 @@ int plat_run_instance_manager(const char *executable)
                     }
                 }
             }
-            if (event.type == SDL_EVENT_WINDOW_EXPOSED ||
-                event.type == SDL_EVENT_WINDOW_RESTORED ||
-                event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
-                || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED
-            ) redraw = 1;
+            if (ui_window_needs_repaint(event.type)) redraw = 1;
         } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
             const SDL_Keycode key = event.key.key;
             const unsigned mods = event.key.mod;

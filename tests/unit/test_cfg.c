@@ -2,6 +2,7 @@
 
 #include "config/bebox_cfg.h"
 #include "config/instances.h"
+#include "config/display_preferences.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,8 +249,32 @@ static void test_retired_config_keys(void)
     CHECK(cfg.err_kind == BEBEX_CFG_ERR_UNKNOWN_OPTION);
 }
 
+static void test_display_preferences(void)
+{
+    char temp[] = "/tmp/blink603-display-XXXXXX";
+    CHECK(mkdtemp(temp) != NULL);
+    video_preferences prefs = bebox_instance_load_display(temp);
+    CHECK(prefs.sizing == VIDEO_FIT && prefs.filter == VIDEO_AUTOMATIC);
+    CHECK(bebox_instance_save_display(temp, (video_preferences){VIDEO_ORIGINAL, VIDEO_LINEAR}) == 0);
+    prefs = bebox_instance_load_display(temp);
+    CHECK(prefs.sizing == VIDEO_ORIGINAL && prefs.filter == VIDEO_LINEAR);
+    char path[sizeof temp + sizeof "/display"];
+    snprintf(path, sizeof path, "%s/display", temp);
+    FILE *file = fopen(path, "w");
+    CHECK(file != NULL);
+    if (file) {
+        CHECK(fputs("sizing=future\nfilter=nearest\n", file) >= 0);
+        CHECK(fclose(file) == 0);
+    }
+    prefs = bebox_instance_load_display(temp);
+    CHECK(prefs.sizing == VIDEO_FIT && prefs.filter == VIDEO_NEAREST);
+    CHECK(unlink(path) == 0);
+    CHECK(rmdir(temp) == 0);
+}
+
 int main(void)
 {
+    test_display_preferences();
     test_accepts_and_applies();
     test_requires_equals();
     test_bool_validation();

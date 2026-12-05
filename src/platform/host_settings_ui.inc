@@ -291,6 +291,13 @@ static const struct hardware_row_spec runtime_rows[] = {
     {"Apply runtime to", HW_CHOICE, {.choices = {runtime_scope, 2}}},
 };
 
+static const char *const sizing_labels[] = {"Fit to Window", "Integer", "Original 1x"};
+static const char *const filter_labels[] = {"Automatic", "Nearest", "Linear"};
+static const struct hardware_row_spec display_rows[] = {
+    [HOST_DISPLAY_SIZING] = {"Sizing", HW_CHOICE, {.choices = {sizing_labels, VIDEO_SIZING_COUNT}}},
+    [HOST_DISPLAY_FILTER] = {"Fit filter", HW_CHOICE, {.choices = {filter_labels, VIDEO_FILTER_COUNT}}},
+};
+
 static const struct {
     const char *title;
     const struct hardware_row_spec *rows;
@@ -308,6 +315,7 @@ static const struct {
     [HOST_HARDWARE_ADVANCED] = {"Advanced",
                                 advanced_rows, HOST_ADV_ROWS},
     [HOST_HARDWARE_RUNTIME] = {"Runtime", runtime_rows, sizeof runtime_rows / sizeof runtime_rows[0]},
+    [HOST_HARDWARE_DISPLAY] = {"Display", display_rows, HOST_DISPLAY_ROWS},
     [HOST_HARDWARE_BOOT] = {"Boot", boot_rows, sizeof boot_rows / sizeof boot_rows[0]},
     [HOST_HARDWARE_FORWARD_FORM] = {"NAT Port Forwarding", forward_rows, sizeof forward_rows / sizeof forward_rows[0]},
     [HOST_HARDWARE_SERIAL_FORM] = {"Serial Backend", serial_form_rows, sizeof serial_form_rows / sizeof serial_form_rows[0]},
@@ -339,6 +347,7 @@ static struct settings_box hardware_button_box(host_hardware_page page, int appl
 int host_hardware_page_available(host_hardware_page page, host_settings_mode mode, int has_appearance)
 {
     if (page == HOST_HARDWARE_GENERAL) return has_appearance;
+    if (page == HOST_HARDWARE_DISPLAY) return 1;
     if (mode == HOST_SETTINGS_APPEARANCE_ONLY) return 0;
     if (mode == HOST_SETTINGS_SUSPENDED) return page == HOST_HARDWARE_RUNTIME;
     if (mode == HOST_SETTINGS_RUNNING) return page >= HOST_HARDWARE_MACHINE && page < HOST_HARDWARE_RUNTIME;
@@ -607,7 +616,7 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
                         int pending, int save_runtime, const host_connection_form *connection,
-                        const host_instance_appearance *appearance)
+                        const host_instance_appearance *appearance, const video_preferences *display)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_HARDWARE_WIDTH,
                             host_hardware_height(page), canvas.scale};
@@ -704,6 +713,9 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         case HOST_HARDWARE_INPUT:
             value = settings->joystick;
             break;
+        case HOST_HARDWARE_DISPLAY:
+            choice = i == HOST_DISPLAY_SIZING ? display->sizing : display->filter;
+            break;
         case HOST_HARDWARE_RUNTIME:
             if (i == HOST_LIVE_SPEED) choice = runtime->fast != 0;
             else if (i == HOST_LIVE_SOUND) choice = runtime->sound != 0;
@@ -760,7 +772,7 @@ footer:
     settings_footer(p, hardware_footer_position(page));
     settings_button(p, cancel, "Cancel", 0, selected == rows + 1);
     settings_button(p, hardware_button_box(page, 1),
-                    page == HOST_HARDWARE_GENERAL ? "Save" : page >= HOST_HARDWARE_PAGES ? "Done" :
+                    (page == HOST_HARDWARE_GENERAL || page == HOST_HARDWARE_DISPLAY) ? "Save" : page >= HOST_HARDWARE_PAGES ? "Done" :
                     mode == HOST_SETTINGS_RUNNING ? "Apply and restart" :
                     mode == HOST_SETTINGS_SESSION ? (page == HOST_HARDWARE_RUNTIME ? "Apply" : "Save for Cold Start") :
                     "Save", 1, selected == rows);
@@ -768,6 +780,9 @@ footer:
         struct panel copy = p;
         copy.width = HW_RIGHT;
         text(copy, HW_CONTENT_X, hardware_footer_position(page) - 23, error, dialog_error);
+    } else if (page == HOST_HARDWARE_DISPLAY) {
+        text(p, HW_CONTENT_X, 155, "Integer and Original use nearest sampling when they fit.", dialog_muted);
+        text(p, HW_CONTENT_X, 175, "If 1x is too large, the display temporarily uses Fit.", dialog_muted);
     } else if (mode == HOST_SETTINGS_SUSPENDED && page != HOST_HARDWARE_GENERAL) {
         text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware is locked while suspended.", dialog_muted);
     } else if (mode == HOST_SETTINGS_SESSION && page != HOST_HARDWARE_RUNTIME && page != HOST_HARDWARE_GENERAL) {

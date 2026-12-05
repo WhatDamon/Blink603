@@ -38,6 +38,15 @@ cmake --build --preset release
 ./build-release/blink603
 ```
 
+### Guest display scaling
+
+Use **Instance Settings → Display** to save the sizing mode and Fit filter.
+The running window's machine menu changes sizing immediately. **Fit to Window**
+keeps the aspect ratio. **Integer Scale** uses the largest whole-number
+multiple of the guest pixels. **Original Pixels (1x)** uses one drawable pixel
+per guest pixel. When even 1x will not fit, the window temporarily uses Fit.
+Screenshots use the guest's native resolution.
+
 ### Create an instance
 
 1. Choose **New…**, then select PowerPC BeBox or AT&T Hobbit and choose

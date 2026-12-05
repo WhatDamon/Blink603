@@ -17,6 +17,35 @@ video_rect video_guest_viewport(int guest_width, int guest_height, video_rect av
     return (video_rect){available.x + (available.w - w) / 2, available.y + (available.h - h) / 2, w, h};
 }
 
+video_rect video_scaled_viewport(int guest_width, int guest_height, video_rect available,
+                                 video_sizing sizing, int *fallback)
+{
+    *fallback = 0;
+    if (guest_width <= 0 || guest_height <= 0 || available.w <= 0 || available.h <= 0)
+        return (video_rect){0};
+    if (sizing == VIDEO_FIT) return video_guest_viewport(guest_width, guest_height, available);
+
+    const int columns = available.w / guest_width, rows = available.h / guest_height;
+    const int scale = sizing == VIDEO_ORIGINAL && columns && rows ? 1 : columns < rows ? columns : rows;
+    if (!scale) {
+        *fallback = 1;
+        return video_guest_viewport(guest_width, guest_height, available);
+    }
+    const int w = guest_width * scale, h = guest_height * scale;
+    return (video_rect){available.x + (available.w - w) / 2, available.y + (available.h - h) / 2, w, h};
+}
+
+video_filter video_effective_filter(video_preferences preferences, video_rect view,
+                                    int guest_width, int guest_height, int fallback)
+{
+    if (preferences.sizing != VIDEO_FIT && !fallback) return VIDEO_NEAREST;
+    if (preferences.filter != VIDEO_AUTOMATIC) return preferences.filter;
+    if (guest_width > 0 && guest_height > 0 && view.w >= guest_width &&
+        view.w % guest_width == 0 && view.h % guest_height == 0 &&
+        view.w / guest_width == view.h / guest_height) return VIDEO_NEAREST;
+    return VIDEO_LINEAR;
+}
+
 int video_viewport_contains(video_rect view, int window_w, int window_h,
                             int output_w, int output_h, double x, double y)
 {

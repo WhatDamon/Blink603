@@ -51,6 +51,27 @@ static void test_guest_viewport(void)
     CHECK_EQ(view.h, 1);
     CHECK_EQ(video_guest_viewport(640, 480, (video_rect){0}).w, 0);
     CHECK_EQ(video_guest_viewport(0, 480, (video_rect){0, 0, 2, 2}).w, 0);
+
+    int fallback = -1;
+    const video_rect available = {0, 60, 1800, 1200};
+    view = video_scaled_viewport(640, 480, available, VIDEO_INTEGER, &fallback);
+    CHECK_EQ(view.w, 1280);
+    CHECK_EQ(view.h, 960);
+    CHECK_EQ(view.x, 260);
+    CHECK_EQ(view.y, 180);
+    CHECK_EQ(fallback, 0);
+    CHECK_EQ(video_effective_filter((video_preferences){VIDEO_INTEGER, VIDEO_LINEAR},
+                                   view, 640, 480, fallback), VIDEO_NEAREST);
+    view = video_scaled_viewport(640, 480, available, VIDEO_ORIGINAL, &fallback);
+    CHECK_EQ(view.w, 640);
+    CHECK_EQ(view.h, 480);
+    view = video_scaled_viewport(640, 480, (video_rect){0, 0, 639, 479}, VIDEO_INTEGER, &fallback);
+    CHECK_EQ(view.w, 638);
+    CHECK_EQ(view.h, 479);
+    CHECK_EQ(fallback, 1);
+    CHECK_EQ(video_effective_filter((video_preferences){VIDEO_INTEGER, VIDEO_AUTOMATIC},
+                                   view, 640, 480, fallback), VIDEO_LINEAR);
+
 }
 
 static void test_ticks(void)
@@ -111,8 +132,9 @@ static void test_toolbar(void)
     CHECK_EQ(host_ui_hit(WIDTH, WIDTH - 18, 35), HOST_UI_NONE);
     CHECK_EQ(host_ui_menu_hit(180, 45), HOST_UI_SETTINGS);
     CHECK_EQ(host_ui_menu_hit(180, 67), HOST_UI_HARDWARE);
-    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_INSTALL_GUEST_TOOLS);
-    CHECK_EQ(host_ui_menu_hit(180, 199), HOST_UI_NONE);
+    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_SCALE_FIT);
+    CHECK_EQ(host_ui_menu_hit(180, 243), HOST_UI_INSTALL_GUEST_TOOLS);
+    CHECK_EQ(host_ui_menu_hit(180, 265), HOST_UI_NONE);
     CHECK(host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1}));
     CHECK(!host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1, .hobbit = 1}));
     frame[HOST_UI_TOP][0] = 0xff123456u;

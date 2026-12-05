@@ -1,3 +1,4 @@
+#include "display_preferences.h"
 #if defined(__linux__)
 #define _GNU_SOURCE
 #endif
@@ -129,21 +130,17 @@ int bebox_instances_root(char *path, size_t size)
     return BEBOX_LIBRARY_READY;
 }
 
-static int save_path_preference(char *root, const char *name, const char *path)
+static int save_preference(const char *preference, const char *content)
 {
-    char preference[PATH_MAX], temporary[PATH_MAX];
-    if (join(preference, sizeof preference, root, name) != 0) return -1;
-    if (!*path) return unlink(preference) == 0 || errno == ENOENT ? 0 : -1;
-    if (path[0] != '/' || strpbrk(path, "\r\n")) { errno = EINVAL; return -1; }
+    char temporary[PATH_MAX];
     const int n = snprintf(temporary, sizeof temporary, "%s.XXXXXX", preference);
     if (n < 0 || (size_t)n >= sizeof temporary) { errno = ENAMETOOLONG; return -1; }
-    if (ensure_directory(root) != 0) return -1;
     const int fd = mkstemp(temporary);
     if (fd < 0) return -1;
     FILE *file = fdopen(fd, "w");
     int ok = 0;
     if (file) {
-        ok = fprintf(file, "%s\n", path) > 0 && fflush(file) == 0 && fsync(fd) == 0;
+        ok = fputs(content, file) >= 0 && fflush(file) == 0 && fsync(fd) == 0;
         if (fclose(file) != 0) ok = 0;
     } else {
         close(fd);
@@ -153,6 +150,63 @@ static int save_path_preference(char *root, const char *name, const char *path)
     unlink(temporary);
     errno = error;
     return -1;
+}
+static int save_path_preference(char *root, const char *name, const char *path)
+{
+    char preference[PATH_MAX], content[PATH_MAX + 1];
+    if (join(preference, sizeof preference, root, name) != 0) return -1;
+    if (!*path) return unlink(preference) == 0 || errno == ENOENT ? 0 : -1;
+    if (path[0] != '/' || strpbrk(path, "\r\n")) { errno = EINVAL; return -1; }
+    const int n = snprintf(content, sizeof content, "%s\n", path);
+    if (n < 0 || (size_t)n >= sizeof content) { errno = ENAMETOOLONG; return -1; }
+    if (ensure_directory(root) != 0) return -1;
+    return save_preference(preference, content);
+}
+
+static const char *const sizing_names[] = {"fit", "integer", "original"};
+static const char *const filter_names[] = {"automatic", "nearest", "linear"};
+
+video_preferences bebox_instance_load_display(const char *directory)
+{
+    video_preferences preferences = {0};
+    char path[PATH_MAX], content[256];
+    if (join(path, sizeof path, directory, "display") != 0) return preferences;
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return preferences;
+    struct stat info;
+    const ssize_t length = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+        info.st_size > 0 && info.st_size < (off_t)sizeof content
+        ? read(fd, content, sizeof content - 1) : -1;
+    close(fd);
+    if (length < 1 || length != info.st_size || memchr(content, 0, (size_t)length)) return preferences;
+
+    content[length] = 0;
+    char *next = content;
+    while (*next) {
+        char *line = strsep(&next, "\r\n");
+        if (!strncmp(line, "sizing=", 7)) {
+            preferences.sizing = VIDEO_FIT;
+            for (int i = 0; i < VIDEO_SIZING_COUNT; ++i)
+                if (!strcmp(line + 7, sizing_names[i])) preferences.sizing = (video_sizing)i;
+        } else if (!strncmp(line, "filter=", 7)) {
+            preferences.filter = VIDEO_AUTOMATIC;
+            for (int i = 0; i < VIDEO_FILTER_COUNT; ++i)
+                if (!strcmp(line + 7, filter_names[i])) preferences.filter = (video_filter)i;
+        }
+        if (!next) break;
+    }
+    return preferences;
+}
+
+int bebox_instance_save_display(const char *directory, video_preferences preferences)
+{
+    if ((unsigned)preferences.sizing >= VIDEO_SIZING_COUNT ||
+        (unsigned)preferences.filter >= VIDEO_FILTER_COUNT) { errno = EINVAL; return -1; }
+    char path[PATH_MAX], content[64];
+    if (join(path, sizeof path, directory, "display") != 0) return -1;
+    snprintf(content, sizeof content, "sizing=%s\nfilter=%s\n",
+             sizing_names[preferences.sizing], filter_names[preferences.filter]);
+    return save_preference(path, content);
 }
 
 int bebox_instances_save_root(const char *path)

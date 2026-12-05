@@ -877,6 +877,9 @@ static void bebox_host_action(void *user, host_ui_action action)
         break;
     case HOST_UI_NONE:
     case HOST_UI_MENU:
+    case HOST_UI_SCALE_FIT:
+    case HOST_UI_SCALE_INTEGER:
+    case HOST_UI_SCALE_ORIGINAL:
     case HOST_UI_ACTION_COUNT:
         break;
     }

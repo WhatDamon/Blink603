@@ -158,7 +158,8 @@ static const struct chrome_button chrome_buttons[] = {
 
 static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
     HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
-    HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE, HOST_UI_INSTALL_GUEST_TOOLS,
+    HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
+    HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL, HOST_UI_INSTALL_GUEST_TOOLS,
 };
 
 static int chrome_x(const struct chrome_button *button, unsigned width)
@@ -189,11 +190,14 @@ host_ui_action host_ui_hit(unsigned width, int x, int y)
 int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
 {
     if (action == HOST_UI_NONE) return 0;
+    if (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL)
+        return !s->powered_off;
     if (s->hobbit) {
         return action == HOST_UI_POWER || action == HOST_UI_PAUSE ||
                action == HOST_UI_RESET || action == HOST_UI_FLOPPY ||
                action == HOST_UI_SCREENSHOT || action == HOST_UI_FULLSCREEN ||
-               (s->settings_enabled && (action == HOST_UI_MENU || action == HOST_UI_SETTINGS ||
+               (action == HOST_UI_MENU && !s->powered_off) ||
+               (s->settings_enabled && (action == HOST_UI_SETTINGS ||
                  action == HOST_UI_HARDWARE || action == HOST_UI_SPEED));
     }
     if (s->powered_off) return action == HOST_UI_POWER || action == HOST_UI_FULLSCREEN;
@@ -222,6 +226,9 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_MUTE: return "Mute";
     case HOST_UI_SUSPEND: return "Suspend";
     case HOST_UI_CTRL_ALT_DELETE: return "Send Ctrl+Alt+Delete";
+    case HOST_UI_SCALE_FIT: return "Fit to Window";
+    case HOST_UI_SCALE_INTEGER: return "Integer Scale";
+    case HOST_UI_SCALE_ORIGINAL: return "Original Pixels (1x)";
     case HOST_UI_INSTALL_GUEST_TOOLS: return "Install Guest Tools...";
     default: return "";
     }
@@ -271,7 +278,9 @@ void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host
         const int enabled = host_ui_action_enabled(action, status);
         if (selected == action && enabled)
             rectangle(p, 2, y, p.width - 4, HOST_UI_MENU_ROW, 0xff31568au);
-        if ((action == HOST_UI_SPEED && status->fast) || (action == HOST_UI_MUTE && status->muted))
+        if ((action == HOST_UI_SPEED && status->fast) || (action == HOST_UI_MUTE && status->muted) ||
+            (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL &&
+             action - HOST_UI_SCALE_FIT == (unsigned)status->sizing))
             text(p, 8, y + 3, "+", UI_BLUE);
         text(p, 24, y + 3, chrome_label(action, status), enabled ? 0xffe8f0f9u : 0xff8291a5u);
     }
@@ -375,6 +384,11 @@ void host_ui_draw_chrome(host_ui_canvas upper, host_ui_canvas lower, unsigned wi
     }
     struct panel message = bottom;
     message.width = cpu_left - 8;
+    if (status->scale_label && text_width(status->scale_label) + 94 < message.width) {
+        const unsigned x = message.width - text_width(status->scale_label);
+        text(message, x, 4, status->scale_label, 0xffa8b9cbu);
+        message.width = x - 12;
+    }
     text(message, 8, 4, hint, status->paused ? 0xfff4b979u : 0xffa8b9cbu);
 }
 

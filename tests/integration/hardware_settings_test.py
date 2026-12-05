@@ -191,7 +191,7 @@ def verify(binary, image, work):
                 xdotool("key", "Right")
                 click(hardware, 550, 150)  # bbvideo is the middle display option.
                 click(hardware, 550, 182)
-                xdotool("key", "--delay", "100", "ctrl+shift+Tab", "Down", "Down")
+                xdotool("key", "--delay", "100", "ctrl+shift+Tab", "ctrl+shift+Tab", "Down", "Down")
                 xdotool("type", "--", "shared")
                 xdotool("key", "--delay", "100", "Down", "shift+Right", "Down", "Right")
                 advanced_height = 442
