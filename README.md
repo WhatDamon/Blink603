@@ -67,6 +67,10 @@ starts. Choose **Configured Drives** to use the saved installer
 association again. Use **Storage & Media** to repair disk and disc paths
 and **Boot** to locate the ROM.
 
+Open **Settings… → General** to change the instance name or icon. The
+**Automatic** icon follows the configured processor. To select the name
+field directly from the instance list, press **F2**.
+
 In a running instance, use the machine menu to open **Instance settings**.
 Hardware changes are tried at the next cold start. If initialization
 fails, open the instance settings to fix the draft or use **Discard

@@ -449,6 +449,7 @@ void plat_set_instance_title(const char *name)
 #if defined(BEBOX_HAVE_SDL2)
     snprintf(g_instance_title, sizeof g_instance_title, "%s - Blink603", name);
     g_managed_instance = 1;
+    if (g_video.win) SDL_SetWindowTitle(g_video.win, g_instance_title);
 #endif
 }
 
@@ -1684,14 +1685,6 @@ static char *hardware_text_field(bebox_hardware_settings *settings, host_hardwar
     return NULL;
 }
 
-static host_path_edit hardware_path_focus(bebox_hardware_settings *settings, host_hardware_page page,
-                                          unsigned row)
-{
-    size_t capacity;
-    const char *field = hardware_text_field(settings, page, row, &capacity);
-    return (host_path_edit){field ? strlen(field) : 0, 0};
-}
-
 static int hardware_settings_in_range(bebox_hardware_settings *settings)
 {
     if (!bebox_hardware_ram_valid(settings->hobbit, settings->ram_mb) ||
@@ -1730,15 +1723,30 @@ static void change_instance_settings(bebox_hardware_settings *hardware, bebox_li
 
 #include "connection_settings.inc"
 
+enum { INSTANCE_SETTINGS_APPEARANCE_SAVED = 4 };
+
+static char *instance_settings_field(bebox_hardware_settings *hardware, connection_settings *connection,
+                                    host_instance_appearance *appearance, host_hardware_page page,
+                                    unsigned selected, size_t *capacity)
+{
+    if (page == HOST_HARDWARE_GENERAL && selected == HOST_GENERAL_NAME) {
+        *capacity = sizeof appearance->name;
+        return appearance->name;
+    }
+    if (page >= HOST_HARDWARE_PAGES) return connection_field(connection, page, selected, capacity);
+    return hardware_text_field(hardware, page, selected, capacity);
+}
+
 static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *settings,
                                  bebox_live_settings *runtime, host_settings_mode mode,
                                  host_hardware_page initial_page, const char *directory, const char *config,
-                                 int (*interrupted)(void))
+                                 int select_name, int (*interrupted)(void))
 {
     if (!owner || !settings || (mode == HOST_SETTINGS_RUNNING && settings->hobbit)) return -1;
     if (interrupted && interrupted()) return -2;
     bebox_hardware_settings candidate = *settings;
-    if (mode != HOST_SETTINGS_SUSPENDED && !hardware_settings_in_range(&candidate)) return -1;
+    if (mode != HOST_SETTINGS_SUSPENDED && mode != HOST_SETTINGS_APPEARANCE_ONLY &&
+        !hardware_settings_in_range(&candidate)) return -1;
     bebox_live_settings candidate_runtime = runtime ? *runtime : (bebox_live_settings){0};
     char pending_path[PATH_MAX];
     const int pending = config && bebox_setup_pending_path(config, pending_path, sizeof pending_path) == 0 &&
@@ -1747,8 +1755,23 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     connection_settings connection = {0};
 
     const int width = HOST_HARDWARE_WIDTH;
-    host_hardware_page page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : initial_page;
-    const unsigned page_count = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    host_instance_appearance appearance = {.hobbit = settings->hobbit, .cpu_603e = settings->cpu_603e};
+    const int has_appearance = directory && config &&
+        bebox_instance_read_appearance(directory, appearance.name, &appearance.icon) == 0;
+    if (mode == HOST_SETTINGS_APPEARANCE_ONLY && !has_appearance) return -1;
+    if (has_appearance && pending) {
+        bebox_cfg committed;
+        bebox_cfg_init(&committed);
+        if (bebox_cfg_parse_file(&committed, config) == 0) {
+            appearance.hobbit = committed.hobbit;
+            appearance.cpu_603e = committed.cpu_603e;
+        }
+    }
+    host_instance_appearance saved_appearance = appearance;
+    int appearance_saved = 0;
+    host_hardware_page page = initial_page;
+    if (!host_hardware_page_available(page, mode, has_appearance))
+        page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_MACHINE;
     const int height = (int)host_hardware_height(page);
     const char *title = mode == HOST_SETTINGS_RUNNING ? "Blink603 Hardware Settings" : "Blink603 Instance Settings";
     struct ui_dialog dialog;
@@ -1757,7 +1780,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     const Uint32 id = SDL_GetWindowID(window);
     const SDL_bool text_was_active = SDL_IsTextInputActive();
     unsigned selected = 0;
-    host_path_edit edit = {0};
+    host_path_edit edit = page == HOST_HARDWARE_GENERAL ?
+        (host_path_edit){strlen(appearance.name), select_name} : (host_path_edit){0};
     const char *error = "";
     char boot_error[256];
     int pressed_page = -1, pressed_row = -1, pressed_choice = -1;
@@ -1783,7 +1807,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                                                         width, dialog.height, scale);
                 if (!canvas.pixels) break;
                 host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error,
-                                   pending, save_runtime, &connection.fields);
+                                   pending, save_runtime, &connection.fields,
+                                   has_appearance ? &appearance : NULL);
                 if (ui_dialog_present(&dialog) != 0) break;
             } else if (ui_dialog_present_cached(&dialog) != 0) {
                 break;
@@ -1819,8 +1844,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         const unsigned rows = host_hardware_rows(page);
         const unsigned focus_count = rows + 2;
         size_t capacity = 0;
-        char *field = form ? connection_field(&connection, page, selected, &capacity) :
-                            hardware_text_field(&candidate, page, selected, &capacity);
+        char *field = instance_settings_field(&candidate, &connection, &appearance, page, selected, &capacity);
         char edit_error[96] = "";
         int activate = 0;
         int moved_focus = 0;
@@ -1840,12 +1864,21 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             }
             redraw = 1;
             if (key == SDLK_TAB && (mods & KMOD_CTRL)) {
-                if (mode != HOST_SETTINGS_SUSPENDED && !form) {
-                    const unsigned step = (mods & KMOD_SHIFT) ? page_count - 1 : 1;
-                    page = (host_hardware_page)((page + step) % page_count);
+                if (!form) {
+                    const unsigned step = (mods & KMOD_SHIFT) ? HOST_HARDWARE_PAGES - 1 : 1;
+                    do {
+                        page = (host_hardware_page)((page + step) % HOST_HARDWARE_PAGES);
+                    } while (!host_hardware_page_available(page, mode, has_appearance));
                     selected = 0;
                     moved_focus = 1;
                 }
+            } else if (page == HOST_HARDWARE_GENERAL && selected == HOST_GENERAL_ICON &&
+                       (key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_UP || key == SDLK_DOWN)) {
+                const int step = key == SDLK_LEFT ? -1 : key == SDLK_RIGHT ? 1 :
+                           key == SDLK_UP ? -HOST_GENERAL_ICON_COLUMNS : HOST_GENERAL_ICON_COLUMNS;
+                const int icon = (int)appearance.icon + step;
+                if (icon >= 0 && icon < BEBOX_ICON_COUNT) appearance.icon = (bebox_instance_icon)icon;
+                error = "";
             } else if (key == SDLK_TAB || key == SDLK_UP || key == SDLK_DOWN) {
                 const int backwards = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
                 do {
@@ -1853,6 +1886,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 } while (!settings_row_available(&candidate, &connection, page, selected, mode, pending));
                 moved_focus = 1;
             } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                if (page == HOST_HARDWARE_GENERAL && selected < rows) selected = rows;
                 if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY)) activate = 1;
                 else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                     save_runtime = !save_runtime;
@@ -1886,7 +1920,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
                    event.button.windowID == id &&
                    event.button.button == SDL_BUTTON_LEFT) {
-            const int tab = form ? -1 : host_hardware_tab_hit(event.button.x, event.button.y, mode);
+            const int tab = form ? -1 : host_hardware_tab_hit(event.button.x, event.button.y, mode, has_appearance);
             int choice;
             int hit = host_hardware_control_hit(page, mode, candidate.hobbit, pending,
                                                       event.button.x, event.button.y, &choice);
@@ -1904,16 +1938,12 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 redraw = 1;
             } else if (hit >= 0 && hit == pressed_row && choice == pressed_choice) {
                 redraw = 1;
-                if (selected != (unsigned)hit) {
-                    const char *next_field = form ? connection_field(&connection, page, (unsigned)hit, &capacity) : NULL;
-                    edit = form ? (host_path_edit){.caret = next_field ? strlen(next_field) : 0} :
-                                  hardware_path_focus(&candidate, page, (unsigned)hit);
-                }
+                const int new_focus = selected != (unsigned)hit;
                 selected = (unsigned)hit;
                 error = "";
                 activate = selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY);
-                field = form ? connection_field(&connection, page, selected, &capacity) :
-                               hardware_text_field(&candidate, page, selected, &capacity);
+                field = instance_settings_field(&candidate, &connection, &appearance, page, selected, &capacity);
+                if (new_focus) edit = (host_path_edit){.caret = field ? strlen(field) : 0};
                 if (field) {
                     if (choice == 2) {
                         browse = 1;
@@ -1926,7 +1956,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         edit.all_selected = 0;
                     }
                 } else if (!activate && choice >= 0) {
-                    if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
+                    if (page == HOST_HARDWARE_GENERAL)
+                        appearance.icon = (bebox_instance_icon)choice;
+                    else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                         save_runtime = choice != 0;
                     else if (form || page == HOST_HARDWARE_SERIAL ||
                              (page == HOST_HARDWARE_NETWORK && selected == HOST_NET_FORWARDS))
@@ -1962,9 +1994,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         if (edit_error[0]) error = "The value is too long or contains a line break.";
         if (moved_focus) {
             while (!settings_row_available(&candidate, &connection, page, selected, mode, pending)) ++selected;
-            const char *next_field = form ? connection_field(&connection, page, selected, &capacity) : NULL;
-            edit = form ? (host_path_edit){.caret = next_field ? strlen(next_field) : 0} :
-                          hardware_path_focus(&candidate, page, selected);
+            const char *next_field = instance_settings_field(&candidate, &connection, &appearance,
+                                                             page, selected, &capacity);
+            edit = (host_path_edit){.caret = next_field ? strlen(next_field) : 0};
             error = "";
         }
         if (browse) {
@@ -2016,6 +2048,35 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 edit = (host_path_edit){0};
                 error = "";
                 redraw = 1;
+                continue;
+            }
+            if (page == HOST_HARDWARE_GENERAL) {
+                if (selected != rows) { result = 0; break; }
+                if (!bebox_instance_valid_name(appearance.name)) {
+                    selected = HOST_GENERAL_NAME;
+                    edit = (host_path_edit){strlen(appearance.name), 1};
+                    error = "Enter an instance name.";
+                    continue;
+                }
+                if (bebox_instance_save_appearance(directory, appearance.name, appearance.icon) != 0) {
+                    error = "Could not save the instance name and icon.";
+                    continue;
+                }
+                appearance_saved = 1;
+                saved_appearance = appearance;
+                if (mode == HOST_SETTINGS_SESSION) plat_set_instance_title(appearance.name);
+                if (memcmp(settings, &candidate, sizeof candidate) ||
+                    (runtime && memcmp(runtime, &candidate_runtime, sizeof candidate_runtime))) {
+                    /* Keep the dialog open when other pages still have unapplied edits. */
+                    continue;
+                }
+                result = INSTANCE_SETTINGS_APPEARANCE_SAVED;
+                break;
+            }
+            if ((selected == rows || (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY)) &&
+                (appearance.icon != saved_appearance.icon ||
+                 strcmp(appearance.name, saved_appearance.name))) {
+                error = "Save your name or icon changes in General first.";
                 continue;
             }
             if (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_DISCARD) {
@@ -2113,6 +2174,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
 #if defined(__APPLE__)
     plat_settings_drag_end(drag);
 #endif
+    if (result == 0 && appearance_saved) result = INSTANCE_SETTINGS_APPEARANCE_SAVED;
     return ui_modal_close(&dialog, result);
 }
 #endif
@@ -2121,7 +2183,7 @@ int plat_run_hardware_settings(bebox_hardware_settings *settings, int (*interrup
 {
 #if defined(BEBOX_HAVE_SDL2)
     return run_instance_settings(g_video.win, settings, NULL, HOST_SETTINGS_RUNNING,
-                                 HOST_HARDWARE_MACHINE, g_managed_instance ? "." : NULL, NULL, interrupted);
+                                 HOST_HARDWARE_MACHINE, g_managed_instance ? "." : NULL, NULL, 0, interrupted);
 #else
     return -1;
 #endif
@@ -2136,9 +2198,10 @@ int plat_run_session_settings(const char *config, bebox_live_settings *runtime,
     bebox_live_settings configured;
     if (bebox_setup_load_draft(config, &draft, &configured) != 0 &&
         bebox_setup_load_settings(config, &draft, &configured) != 0) return -1;
-    return run_instance_settings(g_video.win, &draft, runtime, HOST_SETTINGS_SESSION,
+    const int result = run_instance_settings(g_video.win, &draft, runtime, HOST_SETTINGS_SESSION,
                                  show_runtime ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_MACHINE,
-                                 g_managed_instance ? "." : NULL, config, interrupted);
+                                 g_managed_instance ? "." : NULL, config, 0, interrupted);
+    return result == INSTANCE_SETTINGS_APPEARANCE_SAVED ? 0 : result;
 #else
     return -1;
 #endif

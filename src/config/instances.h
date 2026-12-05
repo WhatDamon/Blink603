@@ -50,13 +50,15 @@ int bebox_instances_list(const char *root, bebox_instance **items, size_t *count
 int bebox_instance_has_checkpoint(const char *directory);
 int bebox_instance_path(char *path, size_t size, const char *root, const char *id);
 int bebox_instance_valid_name(const char *name);
+int bebox_instance_read_appearance(const char *directory, char name[BEBOX_INSTANCE_NAME_SIZE],
+                                   bebox_instance_icon *icon);
+int bebox_instance_save_appearance(const char *directory, const char *name, bebox_instance_icon icon);
 int bebox_instance_read_name(const char *directory, char name[BEBOX_INSTANCE_NAME_SIZE]);
 int bebox_instance_create(const char *root, const char *name, const bebox_machine_setup *setup,
                           char id[BEBOX_INSTANCE_ID_SIZE], char *error, size_t error_size);
 int bebox_instance_create_progress(const char *root, const char *name, const bebox_machine_setup *setup,
                                    const bebox_setup_progress *progress,
                                    char id[BEBOX_INSTANCE_ID_SIZE], char *error, size_t error_size);
-int bebox_instance_rename(const char *directory, const char *name);
 /* On incomplete deletion, remaining receives the hidden directory's name. */
 int bebox_instance_delete(const char *root, const char *id, const char *name,
                           char remaining[BEBOX_INSTANCE_ID_SIZE]);

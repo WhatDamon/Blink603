@@ -95,7 +95,17 @@ static void test_hobbit_settings(void)
     snprintf(directory, sizeof directory, "%s/test", root);
     snprintf(config, sizeof config, "%s/bebox.cfg", directory);
     CHECK(mkdir(directory, 0700) == 0);
-    CHECK(bebox_instance_rename(directory, "Test machine") == 0);
+    CHECK(bebox_instance_save_appearance(directory, "Test machine", BEBOX_ICON_AUTOMATIC) == 0);
+    char name[BEBOX_INSTANCE_NAME_SIZE];
+    bebox_instance_icon icon = BEBOX_ICON_CLASSIC;
+    CHECK(bebox_instance_read_appearance(directory, name, &icon) == 0);
+    CHECK(!strcmp(name, "Test machine") && icon == BEBOX_ICON_AUTOMATIC);
+    for (unsigned preset = 1; preset < BEBOX_ICON_COUNT; ++preset) {
+        CHECK(bebox_instance_save_appearance(directory, "Test machine", (bebox_instance_icon)preset) == 0);
+        CHECK(bebox_instance_read_appearance(directory, name, &icon) == 0 && icon == preset);
+    }
+    CHECK(bebox_instance_save_appearance(directory, "", BEBOX_ICON_AUTOMATIC) != 0);
+    CHECK(bebox_instance_read_name(directory, name) == 0 && !strcmp(name, "Test machine"));
     FILE *file = fopen(config, "w");
     CHECK(file != NULL);
     if (file) {
@@ -124,8 +134,19 @@ static void test_hobbit_settings(void)
     bebox_instance *items = NULL;
     size_t count = 0;
     CHECK(bebox_instances_list(root, &items, &count) == 0);
-    CHECK(count == 1 && items[0].hobbit && items[0].ram_mb == 32);
+    CHECK(count == 1 && items[0].hobbit && items[0].ram_mb == 32 && items[0].icon == BEBOX_ICON_CLASSIC);
     free(items);
+
+    char name_path[sizeof directory + sizeof "/name"];
+    snprintf(name_path, sizeof name_path, "%s/name", directory);
+    file = fopen(name_path, "w");
+    CHECK(file != NULL);
+    if (file) {
+        CHECK(fputs("Test machine\nicon=future-preset\n", file) >= 0);
+        CHECK(fclose(file) == 0);
+        CHECK(bebox_instance_read_appearance(directory, name, &icon) == 0);
+        CHECK(!strcmp(name, "Test machine") && icon == BEBOX_ICON_AUTOMATIC);
+    }
 
     hardware.hobbit = 0;
     hardware.cpu_603e = 1;
@@ -139,8 +160,6 @@ static void test_hobbit_settings(void)
     CHECK(!cfg.hobbit && cfg.cpu_603e && cfg.ram_mb == 16);
     CHECK(cfg.s3 && cfg.voodoo && cfg.voodoo1tmu && !strcmp(cfg.hobbit_kernel, "boot files/kernel"));
 
-    char name_path[sizeof directory + sizeof "/name"];
-    snprintf(name_path, sizeof name_path, "%s/name", directory);
     CHECK(unlink(config) == 0);
     CHECK(unlink(name_path) == 0);
     CHECK(rmdir(directory) == 0);

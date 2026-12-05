@@ -210,6 +210,22 @@ static const struct hardware_row_spec boot_rows[] = {
     {"One-time boot", HW_CHOICE, {.choices = {boot_trial, 1}}},
     {"Next cold start", HW_CHOICE, {.choices = {boot_discard, 1}}},
 };
+static const struct hardware_row_spec general_rows[HOST_GENERAL_ROWS] = {
+    [HOST_GENERAL_NAME] = {"Name", HW_TEXT, {.placeholder = "Enter an instance name"}},
+    [HOST_GENERAL_ICON] = {"Icon", HW_CHOICE, {.placeholder = NULL}},
+};
+static const char *const instance_icon_labels[BEBOX_ICON_COUNT] = {
+    [BEBOX_ICON_AUTOMATIC] = "Automatic", [BEBOX_ICON_PPC_603] = "PPC 603",
+    [BEBOX_ICON_PPC_603E] = "PPC 603e", [BEBOX_ICON_HOBBIT] = "Hobbit",
+    [BEBOX_ICON_BE_RED_BLUE] = "Be Red / Blue", [BEBOX_ICON_CRT] = "CRT",
+    [BEBOX_ICON_TOWER] = "Tower", [BEBOX_ICON_TERMINAL] = "Terminal",
+    [BEBOX_ICON_FLOPPY] = "Floppy Disk", [BEBOX_ICON_DRIVE_STACK] = "Drive Stack",
+    [BEBOX_ICON_CIRCUIT_BOARD] = "Circuit Board", [BEBOX_ICON_DUAL_CORE] = "Dual Processor",
+    [BEBOX_ICON_NETWORK] = "Network Jack", [BEBOX_ICON_SIGNAL] = "Signal",
+    [BEBOX_ICON_ARCHIVE] = "Archive Box", [BEBOX_ICON_MOSAIC] = "Color Tiles",
+    [BEBOX_ICON_CLASSIC] = "Classic",
+};
+
 static const struct hardware_row_spec machine_rows[HOST_MACHINE_ROWS] = {
     [HOST_MACHINE_RAM] = {"Memory", HW_STEPPER, {.placeholder = NULL}},
     [HOST_MACHINE_CPU] = {"CPU", HW_CHOICE, {.choices = {processors, HOST_CPU_COUNT}}},
@@ -280,6 +296,7 @@ static const struct {
     const struct hardware_row_spec *rows;
     unsigned count;
 } hardware_pages[HOST_HARDWARE_SERIAL_FORM + 1] = {
+    [HOST_HARDWARE_GENERAL] = {"General", general_rows, HOST_GENERAL_ROWS},
     [HOST_HARDWARE_MACHINE] = {"Machine",
                                machine_rows, sizeof machine_rows / sizeof machine_rows[0]},
     [HOST_HARDWARE_DISKS] = {"Storage & Media",
@@ -319,11 +336,29 @@ static struct settings_box hardware_button_box(host_hardware_page page, int appl
                    (struct settings_box){HW_RIGHT - 264, y, 80, 28};
 }
 
-static struct settings_box hardware_nav_box(unsigned page, host_settings_mode mode)
+int host_hardware_page_available(host_hardware_page page, host_settings_mode mode, int has_appearance)
 {
-    (void)mode;
-    const unsigned row = page == HOST_HARDWARE_BOOT ? 0 : page + 1;
+    if (page == HOST_HARDWARE_GENERAL) return has_appearance;
+    if (mode == HOST_SETTINGS_APPEARANCE_ONLY) return 0;
+    if (mode == HOST_SETTINGS_SUSPENDED) return page == HOST_HARDWARE_RUNTIME;
+    if (mode == HOST_SETTINGS_RUNNING) return page >= HOST_HARDWARE_MACHINE && page < HOST_HARDWARE_RUNTIME;
+    return (unsigned)page < HOST_HARDWARE_PAGES;
+}
+
+static struct settings_box hardware_nav_box(host_hardware_page page, host_settings_mode mode, int has_appearance)
+{
+    unsigned row = 0;
+    for (host_hardware_page previous = HOST_HARDWARE_GENERAL; previous < page; ++previous)
+        row += host_hardware_page_available(previous, mode, has_appearance);
     return (struct settings_box){8, HW_NAV_TOP + row * HW_NAV_HEIGHT, HW_SIDEBAR - 16, HW_NAV_HEIGHT - 3};
+}
+
+static struct settings_box general_icon_box(unsigned icon)
+{
+    const unsigned column = icon % HOST_GENERAL_ICON_COLUMNS;
+    const unsigned row = icon / HOST_GENERAL_ICON_COLUMNS;
+    const unsigned width = (HW_RIGHT - HW_CONTENT_X) / HOST_GENERAL_ICON_COLUMNS;
+    return (struct settings_box){HW_CONTENT_X + column * width, 141 + row * 62, width - 4, 58};
 }
 
 static struct settings_box hardware_value_box(unsigned row)
@@ -348,13 +383,11 @@ int host_hardware_field_has_browser(host_hardware_page page, unsigned row)
     return row < host_hardware_rows(page) && hardware_pages[page].rows[row].control == HW_IMAGE;
 }
 
-int host_hardware_tab_hit(int x, int y, host_settings_mode mode)
+int host_hardware_tab_hit(int x, int y, host_settings_mode mode, int has_appearance)
 {
-    const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
-    const unsigned end = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME + 1 : HOST_HARDWARE_PAGES;
-    for (unsigned page = first; page < end; ++page)
-        if ((mode != HOST_SETTINGS_RUNNING || page < HOST_HARDWARE_RUNTIME) &&
-            settings_contains(hardware_nav_box(page, mode), x, y)) return (int)page;
+    for (host_hardware_page page = HOST_HARDWARE_GENERAL; page < HOST_HARDWARE_PAGES; ++page)
+        if (host_hardware_page_available(page, mode, has_appearance) &&
+            settings_contains(hardware_nav_box(page, mode, has_appearance), x, y)) return (int)page;
     return -1;
 }
 
@@ -400,7 +433,15 @@ int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, 
     if (settings_contains(hardware_button_box(page, 0), x, y)) return (int)rows + 1;
     if (settings_contains(hardware_button_box(page, 1), x, y)) return (int)rows;
 
-    for (unsigned i = 0; i < rows; ++i) {
+    if (page == HOST_HARDWARE_GENERAL) {
+        for (unsigned icon = 0; icon < BEBOX_ICON_COUNT; ++icon) {
+            if (!settings_contains(general_icon_box(icon), x, y)) continue;
+            *choice = (int)icon;
+            return HOST_GENERAL_ICON;
+        }
+    }
+    const unsigned fields = page == HOST_HARDWARE_GENERAL ? 1 : rows;
+    for (unsigned i = 0; i < fields; ++i) {
         const struct settings_box box = hardware_value_box(i);
         if (!settings_contains(box, x, y) || !host_hardware_row_enabled(page, i, hobbit) ||
             !host_hardware_row_visible(page, i, mode, pending)) continue;
@@ -523,15 +564,14 @@ static void hardware_path(struct panel p, struct settings_box box, const char *v
         hardware_field_action(p, hardware_edge_box(box, HW_BROWSE_WIDTH, 1), "Browse...");
 }
 
-static void hardware_navigation(struct panel p, host_hardware_page page, host_settings_mode mode)
+static void hardware_navigation(struct panel p, host_hardware_page page, host_settings_mode mode,
+                               int has_appearance)
 {
     rectangle(p, 0, 0, HW_SIDEBAR, hardware_footer_position(page), dialog_surface);
     rectangle(p, HW_SIDEBAR - 1, 0, 1, hardware_footer_position(page), dialog_border);
-    const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
-    const unsigned end = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME + 1 : HOST_HARDWARE_PAGES;
-    for (unsigned i = first; i < end; ++i) {
-        if (mode == HOST_SETTINGS_RUNNING && i >= HOST_HARDWARE_RUNTIME) continue;
-        const struct settings_box box = hardware_nav_box(i, mode);
+    for (host_hardware_page i = HOST_HARDWARE_GENERAL; i < HOST_HARDWARE_PAGES; ++i) {
+        if (!host_hardware_page_available(i, mode, has_appearance)) continue;
+        const struct settings_box box = hardware_nav_box(i, mode, has_appearance);
         if (i == (unsigned)page) {
             settings_fill(p, box, dialog_selected);
             rectangle(p, box.x, box.y, 2, box.h, dialog_accent);
@@ -541,10 +581,33 @@ static void hardware_navigation(struct panel p, host_hardware_page page, host_se
     }
 }
 
+static void general_draw_fields(struct panel p, const host_instance_appearance *appearance,
+                                unsigned selected, host_path_edit edit)
+{
+    const struct settings_box name = hardware_value_box(HOST_GENERAL_NAME);
+    text(p, HW_CONTENT_X, settings_text_y(name), general_rows[HOST_GENERAL_NAME].name, dialog_ink);
+    hardware_path(p, name, appearance->name, general_rows[HOST_GENERAL_NAME].data.placeholder,
+                  edit, selected == HOST_GENERAL_NAME, 0);
+    text(p, HW_CONTENT_X, 117, general_rows[HOST_GENERAL_ICON].name, dialog_ink);
+    for (unsigned icon = 0; icon < BEBOX_ICON_COUNT; ++icon) {
+        const struct settings_box box = general_icon_box(icon);
+        const int chosen = icon == (unsigned)appearance->icon;
+        settings_frame(p, box, chosen ? dialog_selected : dialog_surface,
+                       chosen ? dialog_accent : dialog_border);
+        if (chosen && selected == HOST_GENERAL_ICON)
+            rectangle(p, box.x + 1, box.y + 1, box.w - 2, 1, dialog_accent);
+        draw_instance_icon(p, box.x + (box.w - INSTANCE_ICON_SIZE) / 2, box.y + 5,
+                           (bebox_instance_icon)icon, appearance->hobbit, appearance->cpu_603e);
+        settings_centered(p, (struct settings_box){box.x, box.y + 32, box.w, 22},
+                          instance_icon_labels[icon], chosen ? dialog_ink : dialog_muted);
+    }
+}
+
 void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
-                        int pending, int save_runtime, const host_connection_form *connection)
+                        int pending, int save_runtime, const host_connection_form *connection,
+                        const host_instance_appearance *appearance)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_HARDWARE_WIDTH,
                             host_hardware_height(page), canvas.scale};
@@ -552,8 +615,13 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     if (!rows) return;
     hardware_navigation(p, page == HOST_HARDWARE_FORWARD_FORM ? HOST_HARDWARE_NETWORK :
-                         page == HOST_HARDWARE_SERIAL_FORM ? HOST_HARDWARE_SERIAL : page, mode);
+                         page == HOST_HARDWARE_SERIAL_FORM ? HOST_HARDWARE_SERIAL : page, mode, appearance != NULL);
+    const struct settings_box cancel = hardware_button_box(page, 0);
     heading(p, HW_CONTENT_X, 20, hardware_pages[page].title, dialog_ink);
+    if (page == HOST_HARDWARE_GENERAL) {
+        general_draw_fields(p, appearance, selected, edit);
+        goto footer;
+    }
     char subtitle[64] = "";
     if (page == HOST_HARDWARE_FORWARD_FORM) {
         if (connection->count)
@@ -688,11 +756,11 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         }
     }
 
-    const struct settings_box cancel = hardware_button_box(page, 0);
+footer:
     settings_footer(p, hardware_footer_position(page));
     settings_button(p, cancel, "Cancel", 0, selected == rows + 1);
     settings_button(p, hardware_button_box(page, 1),
-                    page >= HOST_HARDWARE_PAGES ? "Done" :
+                    page == HOST_HARDWARE_GENERAL ? "Save" : page >= HOST_HARDWARE_PAGES ? "Done" :
                     mode == HOST_SETTINGS_RUNNING ? "Apply and restart" :
                     mode == HOST_SETTINGS_SESSION ? (page == HOST_HARDWARE_RUNTIME ? "Apply" : "Save for Cold Start") :
                     "Save", 1, selected == rows);
@@ -700,9 +768,9 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         struct panel copy = p;
         copy.width = HW_RIGHT;
         text(copy, HW_CONTENT_X, hardware_footer_position(page) - 23, error, dialog_error);
-    } else if (mode == HOST_SETTINGS_SUSPENDED) {
+    } else if (mode == HOST_SETTINGS_SUSPENDED && page != HOST_HARDWARE_GENERAL) {
         text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware is locked while suspended.", dialog_muted);
-    } else if (mode == HOST_SETTINGS_SESSION && page != HOST_HARDWARE_RUNTIME) {
+    } else if (mode == HOST_SETTINGS_SESSION && page != HOST_HARDWARE_RUNTIME && page != HOST_HARDWARE_GENERAL) {
         text(p, HW_CONTENT_X, hardware_footer_position(page) - 23,
              "Hardware changes apply the next time you start from power off.", dialog_muted);
     }

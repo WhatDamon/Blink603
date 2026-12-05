@@ -136,9 +136,8 @@ size_t host_wizard_name_caret_at(const char *name, host_path_edit edit, int x);
 enum {
     HOST_MANAGER_WIDTH = 870, HOST_MANAGER_HEIGHT = 514,
     HOST_MANAGER_MIN_WIDTH = 760, HOST_MANAGER_MIN_HEIGHT = 448,
-    HOST_MANAGER_NAME_WIDTH = 452, HOST_MANAGER_NAME_HEIGHT = 154,
     HOST_MANAGER_LIST = 1, HOST_MANAGER_NEW, HOST_MANAGER_RENAME,
-    HOST_MANAGER_START, HOST_MANAGER_SAVE, HOST_MANAGER_CANCEL, HOST_MANAGER_NAME,
+    HOST_MANAGER_START,
     HOST_MANAGER_SETTINGS, HOST_MANAGER_LIBRARY, HOST_MANAGER_FOLDER, HOST_MANAGER_SEARCH,
     HOST_MANAGER_LIBRARY_MENU, HOST_MANAGER_DELETE, HOST_MANAGER_ABOUT,
     HOST_MANAGER_PREFERENCES, HOST_MANAGER_APP_MENU, HOST_MANAGER_INSTANCE_MENU, HOST_MANAGER_ADD_CD,
@@ -161,14 +160,11 @@ typedef struct {
 } host_manager_view;
 unsigned host_manager_visible(unsigned height);
 int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row, int has_startup_issue);
-int host_manager_name_hit(int x, int y);
 int host_manager_menu_hit(int menu, unsigned width, unsigned height, int x, int y);
 int host_manager_menu_action(int menu, unsigned row);
 int host_manager_menu_enabled(int action, int running, int has_instance, int can_add_cd);
 void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
                        const host_manager_view *view);
-void host_manager_draw_name(host_ui_canvas canvas, const char *name,
-                            host_path_edit edit, const char *message);
 enum { HOST_PREFERENCES_WIDTH = 600, HOST_PREFERENCES_HEIGHT = 256 };
 enum {
     HOST_PREFERENCES_BROWSE = 1, HOST_PREFERENCES_CLEAR, HOST_PREFERENCES_CANCEL, HOST_PREFERENCES_SAVE,
@@ -204,13 +200,14 @@ void host_settings_draw(host_ui_canvas canvas, const bebox_live_settings *settin
 
 enum { HOST_HARDWARE_WIDTH = 760 };
 typedef enum {
-    HOST_HARDWARE_MACHINE, HOST_HARDWARE_DISKS, HOST_HARDWARE_NETWORK,
+    HOST_HARDWARE_GENERAL, HOST_HARDWARE_BOOT, HOST_HARDWARE_MACHINE, HOST_HARDWARE_DISKS, HOST_HARDWARE_NETWORK,
     HOST_HARDWARE_SERIAL, HOST_HARDWARE_INPUT, HOST_HARDWARE_ADVANCED,
-    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_BOOT, HOST_HARDWARE_PAGES,
+    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_PAGES,
     HOST_HARDWARE_FORWARD_FORM = HOST_HARDWARE_PAGES, HOST_HARDWARE_SERIAL_FORM
 } host_hardware_page;
 typedef enum {
-    HOST_SETTINGS_RUNNING, HOST_SETTINGS_STOPPED, HOST_SETTINGS_SUSPENDED, HOST_SETTINGS_SESSION
+    HOST_SETTINGS_RUNNING, HOST_SETTINGS_STOPPED, HOST_SETTINGS_SUSPENDED, HOST_SETTINGS_SESSION,
+    HOST_SETTINGS_APPEARANCE_ONLY
 } host_settings_mode;
 enum {
     HOST_MACHINE_RAM, HOST_MACHINE_CPU, HOST_MACHINE_DISPLAY, HOST_MACHINE_VOODOO, HOST_MACHINE_ROWS
@@ -223,6 +220,13 @@ typedef struct {
     unsigned index, count, type;
     char address[16], port[6], guest[6], path[1024];
 } host_connection_form;
+enum { HOST_GENERAL_NAME, HOST_GENERAL_ICON, HOST_GENERAL_ROWS };
+enum { HOST_GENERAL_ICON_COLUMNS = 6 };
+typedef struct {
+    char name[BEBOX_INSTANCE_NAME_SIZE];
+    bebox_instance_icon icon;
+    int hobbit, cpu_603e;
+} host_instance_appearance;
 enum { HOST_RUNTIME_SCOPE = HOST_LIVE_VOLUME + 1 };
 enum {
     HOST_ADV_CDIDE, HOST_ADV_CDOFFSET, HOST_ADV_SHARE, HOST_ADV_SHAREFREE,
@@ -232,7 +236,8 @@ struct bebox_hardware_settings;
 /* On each page, Apply and Cancel follow the editable rows in the focus order. */
 unsigned host_hardware_rows(host_hardware_page page);
 unsigned host_hardware_height(host_hardware_page page);
-int host_hardware_tab_hit(int x, int y, host_settings_mode mode);
+int host_hardware_page_available(host_hardware_page page, host_settings_mode mode, int has_appearance);
+int host_hardware_tab_hit(int x, int y, host_settings_mode mode, int has_appearance);
 int host_hardware_row_enabled(host_hardware_page page, unsigned row, int hobbit);
 int host_hardware_row_visible(host_hardware_page page, unsigned row, host_settings_mode mode, int pending);
 int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, int hobbit,
@@ -243,7 +248,8 @@ size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const 
 void host_hardware_draw(host_ui_canvas canvas, const struct bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
-                        int pending, int save_runtime, const host_connection_form *connection);
+                        int pending, int save_runtime, const host_connection_form *connection,
+                        const host_instance_appearance *appearance);
 
 enum { HOST_CD_WIDTH = 480, HOST_CD_HEIGHT = 221, HOST_OFFER_WIDTH = 480, HOST_OFFER_HEIGHT = 164 };
 enum {

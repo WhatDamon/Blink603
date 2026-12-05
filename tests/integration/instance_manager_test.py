@@ -189,6 +189,7 @@ def exercise(binary, image, work, env, *, offline):
         locked = subprocess.run([binary, "-instance", str(first)], env=env, cwd=work,
                                 capture_output=True, timeout=5)
         assert locked.returncode != 0 and b"being edited" in locked.stderr
+        click(settings, 80, 106)  # Machine
         key(settings, "Right", "Escape")
         assert "ram = 48" not in (first / "bebox.cfg").read_text()
 
@@ -199,8 +200,9 @@ def exercise(binary, image, work, env, *, offline):
             placeholder.mkdir()
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")
+        click(settings, 80, 106)  # Machine
         key(settings, "Right")
-        click(settings, 80, 282)  # Runtime
+        click(settings, 80, 318)  # Runtime
         key(settings, "Down", "Down", "Left", "Down", "Return")
         wait_for(lambda: "ram = 48" in (first / "bebox.cfg").read_text(), "offline hardware save")
         assert "volume = 95" in (first / "bebox.cfg").read_text()
@@ -212,10 +214,58 @@ def exercise(binary, image, work, env, *, offline):
             placeholder.rmdir()
         assert local_config.read_text() == "headless = yes\nseconds = 0\n"
 
+    def verify_general_settings(win, first, second):
+        name = first / "name"
+        config = first / "bebox.cfg"
+        other_name = (second / "name").read_bytes()
+        original = name.read_bytes()
+        saved_config = config.read_bytes()
+        pending = first / "bebox.cfg.pending"
+        pending.write_bytes(b"ram = 64\n")
+        key(win, "F2")
+        settings = window("Blink603 Instance Settings")
+        type_text("Discard this name")
+        click(settings, 602, 286)  # Classic
+        key(settings, "Escape")
+        assert name.read_bytes() == original
+
+        click(win, 405, 107)
+        settings = window("Blink603 Instance Settings")
+        click(settings, 602, 286)  # Classic
+        click(settings, 650, 420)
+        wait_for(lambda: name.read_bytes() == original + b"icon=classic\n", "Classic icon save")
+
+        key(win, "ctrl+e")
+        settings = window("Blink603 Instance Settings")
+        key(settings, "Tab", "Left", "Return")
+        wait_for(lambda: name.read_bytes() == original + b"icon=mosaic\n", "persisted icon selection")
+
+        key(win, "ctrl+e")
+        settings = window("Blink603 Instance Settings")
+        click(settings, 231, 165)  # Automatic
+        click(settings, 650, 420)
+        wait_for(lambda: name.read_bytes() == original, "restoring the automatic icon")
+        assert config.read_bytes() == saved_config and pending.read_bytes() == b"ram = 64\n"
+        assert (second / "name").read_bytes() == other_name
+        pending.unlink()
+
+        config.write_bytes(b"unrecognized configuration\n")
+        key(win, "F2")
+        settings = window("Blink603 Instance Settings")
+        type_text("Temporarily renamed")
+        key(settings, "Return")
+        wait_for(lambda: name.read_bytes() == b"Temporarily renamed\n", "rename with unreadable hardware settings")
+        key(win, "F2")
+        settings = window("Blink603 Instance Settings")
+        type_text(original.decode().strip())
+        key(settings, "Return")
+        wait_for(lambda: name.read_bytes() == original, "restore the instance name")
+        config.write_bytes(saved_config)
+
     def verify_connection_settings(win, instance):
         click(win, 405, 107)
         settings = window("Blink603 Instance Settings")
-        click(settings, 80, 142)  # Network
+        click(settings, 80, 178)  # Network
         click(settings, 540, 86)  # NAT
         click(settings, 550, 150)  # Port forwarding
         click(settings, 595, 86)  # Add
@@ -224,7 +274,7 @@ def exercise(binary, image, work, env, *, offline):
         click(settings, 390, 214)
         type_text("23")
         click(settings, 650, 420)  # Done
-        click(settings, 80, 177)  # Serial
+        click(settings, 80, 214)  # Serial
         click(settings, 550, 86)  # Port 1
         click(settings, 663, 86)  # Listen
         click(settings, 390, 182)
@@ -386,6 +436,7 @@ def exercise(binary, image, work, env, *, offline):
             assert not os.path.samefile(disk_a, image)
             key(win, "Home")
             verify_offline_settings(win, first, second, disk_a)
+            verify_general_settings(win, first, second)
             config = first / "bebox.cfg"
             assert 'scsi3 = "empty-cd"' in config.read_text(), "A new PowerPC instance needs a CD drive"
             with config.open("a") as stream:
@@ -406,7 +457,7 @@ def exercise(binary, image, work, env, *, offline):
             instance_action(win, 193)
             key(win, "Escape")
             instance_action(win, 142)
-            naming = window("Rename Instance")
+            naming = window("Blink603 Instance Settings")
             key(naming, "ctrl+a")
             type_text("BeOS A renamed")
             key(naming, "Return")
@@ -557,7 +608,7 @@ def exercise(binary, image, work, env, *, offline):
         verify_offline_settings(win, first, second, disk_a)
 
         key(win, "Home", "F2")
-        naming = window("Rename Instance")
+        naming = window("Blink603 Instance Settings")
         assert window("Blink603 Instances") == win
         xdo("windowfocus", naming)
         type_text("BeOS A renamed")
@@ -595,6 +646,18 @@ def exercise(binary, image, work, env, *, offline):
         installer.write_bytes(tools_image)
         # Xvfb has no window manager to raise the guest over the instance manager.
         xdo("windowraise", guest, "windowmove", guest, "10", "10")
+
+        config_before_appearance = (first / "bebox.cfg").read_bytes()
+        for name_after in ("Running BeOS", "BeOS A renamed"):
+            key(guest, "F4", "Down", "Return")
+            settings = window("Blink603 Instance Settings")
+            click(settings, 80, 34)  # General
+            key(settings, "ctrl+a")
+            type_text(name_after)
+            key(settings, "Return")
+            assert window(f"{name_after} - Blink603") == guest
+        assert (first / "bebox.cfg").read_bytes() == config_before_appearance
+        assert not (first / "bebox.cfg.pending").exists()
 
         def open_install_dialog():
             dialogs = xdo("search", "--onlyvisible", "--name", "^Install Guest Tools$", check=False)

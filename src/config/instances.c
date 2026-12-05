@@ -195,41 +195,86 @@ int bebox_instance_valid_name(const char *name)
     return visible;
 }
 
-static int read_instance_name(int base, const char *path, char name[BEBOX_INSTANCE_NAME_SIZE])
+static const char *const instance_icon_ids[BEBOX_ICON_COUNT] = {
+    [BEBOX_ICON_PPC_603] = "ppc-603", [BEBOX_ICON_PPC_603E] = "ppc-603e",
+    [BEBOX_ICON_HOBBIT] = "hobbit", [BEBOX_ICON_BE_RED_BLUE] = "be-red-blue",
+    [BEBOX_ICON_CRT] = "crt", [BEBOX_ICON_TOWER] = "tower", [BEBOX_ICON_TERMINAL] = "terminal",
+    [BEBOX_ICON_FLOPPY] = "floppy", [BEBOX_ICON_DRIVE_STACK] = "drive-stack",
+    [BEBOX_ICON_CIRCUIT_BOARD] = "circuit-board", [BEBOX_ICON_DUAL_CORE] = "dual-core",
+    [BEBOX_ICON_NETWORK] = "network", [BEBOX_ICON_SIGNAL] = "signal", [BEBOX_ICON_ARCHIVE] = "archive",
+    [BEBOX_ICON_MOSAIC] = "mosaic", [BEBOX_ICON_CLASSIC] = "classic",
+};
+
+static int read_instance_appearance(int base, const char *path, char name[BEBOX_INSTANCE_NAME_SIZE],
+                                    bebox_instance_icon *icon)
 {
     const int fd = openat(base, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
+    /* The first line remains the instance name. An optional second line stores the icon. */
+    char text[BEBOX_INSTANCE_NAME_SIZE + 64 + 1];
     struct stat info;
-    int result = -1;
-    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
-        info.st_size > 0 && info.st_size <= BEBOX_INSTANCE_NAME_SIZE) {
-        char text[BEBOX_INSTANCE_NAME_SIZE + 1];
-        const ssize_t count = read(fd, text, sizeof text);
-        if (count > 0 && count <= BEBOX_INSTANCE_NAME_SIZE && !memchr(text, 0, (size_t)count)) {
-            const size_t length = (size_t)count - (text[count - 1] == '\n');
-            text[length] = 0;
-            if (bebox_instance_valid_name(text)) {
-                memcpy(name, text, length + 1);
-                result = 0;
+    ssize_t count = -1;
+    if (fstat(fd, &info) == 0) {
+        if (S_ISREG(info.st_mode) && info.st_size > 0 && info.st_size < (off_t)sizeof text) {
+            do {
+                count = read(fd, text, sizeof text);
+            } while (count < 0 && errno == EINTR);
+        } else {
+            errno = EINVAL;
+        }
+    }
+    const int read_error = errno;
+    close(fd);
+    if (count <= 0 || count >= (ssize_t)sizeof text) {
+        errno = count < 0 ? read_error : EINVAL;
+        return -1;
+    }
+    text[count] = 0;
+    char *line = memchr(text, '\n', (size_t)count);
+    const size_t length = line ? (size_t)(line - text) : (size_t)count;
+    text[length] = 0;
+    if (memchr(text, 0, length) || !bebox_instance_valid_name(text)) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(name, text, length + 1);
+    if (icon) {
+        *icon = BEBOX_ICON_AUTOMATIC;
+        if (line && !strncmp(line + 1, "icon=", 5) && !memchr(line + 1, 0, (size_t)count - length - 1)) {
+            char *value = line + 6;
+            char *end = strchr(value, '\n');
+            if (end) *end = 0;
+            for (unsigned i = 1; i < BEBOX_ICON_COUNT; ++i) {
+                if (!strcmp(value, instance_icon_ids[i])) {
+                    *icon = (bebox_instance_icon)i;
+                    break;
+                }
             }
         }
     }
-    close(fd);
-    if (result != 0) errno = EINVAL;
-    return result;
+    return 0;
+}
+
+int bebox_instance_read_appearance(const char *directory, char name[BEBOX_INSTANCE_NAME_SIZE],
+                                   bebox_instance_icon *icon)
+{
+    char path[PATH_MAX];
+    if (join(path, sizeof path, directory, "name") != 0) return -1;
+    return read_instance_appearance(AT_FDCWD, path, name, icon);
 }
 
 int bebox_instance_read_name(const char *directory, char name[BEBOX_INSTANCE_NAME_SIZE])
 {
-    char path[PATH_MAX];
-    if (join(path, sizeof path, directory, "name") != 0) return -1;
-    return read_instance_name(AT_FDCWD, path, name);
+    return bebox_instance_read_appearance(directory, name, NULL);
 }
 
-int bebox_instance_rename(const char *directory, const char *name)
+int bebox_instance_save_appearance(const char *directory, const char *name, bebox_instance_icon icon)
 {
     char path[PATH_MAX], temporary[PATH_MAX];
-    if (!bebox_instance_valid_name(name)) { errno = EINVAL; return -1; }
+    if (!bebox_instance_valid_name(name) || (unsigned)icon >= BEBOX_ICON_COUNT) {
+        errno = EINVAL;
+        return -1;
+    }
     if (join(path, sizeof path, directory, "name") != 0 ||
         join(temporary, sizeof temporary, directory, ".name-XXXXXX") != 0) return -1;
     const int fd = mkstemp(temporary);
@@ -237,7 +282,9 @@ int bebox_instance_rename(const char *directory, const char *name)
     FILE *file = fdopen(fd, "w");
     int ok = 0;
     if (file) {
-        ok = fprintf(file, "%s\n", name) > 0 && fflush(file) == 0 && fsync(fd) == 0;
+        ok = fprintf(file, "%s\n", name) > 0 &&
+             (icon == BEBOX_ICON_AUTOMATIC || fprintf(file, "icon=%s\n", instance_icon_ids[icon]) > 0) &&
+             fflush(file) == 0 && fsync(fd) == 0;
         if (fclose(file) != 0) ok = 0;
     } else {
         close(fd);
@@ -286,7 +333,7 @@ int bebox_instance_create_progress(const char *root, const char *name, const beb
     } else {
         result = bebox_setup_apply_managed(config, setup, progress, error, error_size);
         if (result == 0) {
-            if (bebox_instance_rename(temporary, name) != 0) {
+            if (bebox_instance_save_appearance(temporary, name, BEBOX_ICON_AUTOMATIC) != 0) {
                 snprintf(error, error_size, "Could not save the instance name.");
                 result = -1;
             } else if (progress && progress->report(progress->context, BEBOX_SETUP_FINISHING, 0, 0)) {
@@ -352,7 +399,7 @@ int bebox_instances_list(const char *root, bebox_instance **items, size_t *count
         struct stat info;
         if (join(directory, sizeof directory, root, entry->d_name) != 0 ||
             lstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) ||
-            bebox_instance_read_name(directory, instance.name) != 0)
+            bebox_instance_read_appearance(directory, instance.name, &instance.icon) != 0)
             continue;
         strcpy(instance.id, entry->d_name);
         bebox_cfg cfg;
@@ -502,7 +549,7 @@ int bebox_instance_delete(const char *root, const char *id, const char *name,
     if (lock < 0) goto done;
     if (fstat(folder, &original) != 0 ||
         fstatat(folder, "bebox.cfg", &config, AT_SYMLINK_NOFOLLOW) != 0 ||
-        read_instance_name(folder, "name", actual) != 0) goto done;
+        read_instance_appearance(folder, "name", actual, NULL) != 0) goto done;
     if (!S_ISREG(config.st_mode) || strcmp(actual, name)) { errno = ESTALE; goto done; }
     if (join(temporary, sizeof temporary, root, ".delete-XXXXXX") != 0 ||
         !mkdtemp(temporary)) goto done;

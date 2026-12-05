@@ -191,77 +191,6 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int a
     return ui_modal_close(&dialog, result);
 }
 
-static int manager_rename_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAME_SIZE], const char *directory)
-{
-    struct ui_dialog dialog;
-    if (!ui_modal_open(&dialog, owner, "Rename Instance",
-                       HOST_MANAGER_NAME_WIDTH, HOST_MANAGER_NAME_HEIGHT)) return -1;
-    const Uint32 id = SDL_GetWindowID(dialog.window);
-    const SDL_bool text_was_active = SDL_IsTextInputActive();
-    if (!text_was_active) SDL_StartTextInput();
-    host_path_edit edit = {strlen(name), *name != 0};
-    char message[128] = "";
-    int pressed = 0, result = -1, redraw = 1;
-    while (!manager_interrupted()) {
-        if (redraw) {
-            host_ui_canvas canvas = ui_dialog_begin(&dialog);
-            if (!canvas.pixels) break;
-            host_manager_draw_name(canvas, name, edit, message);
-            if (ui_dialog_present(&dialog) != 0) break;
-            redraw = 0;
-        }
-        SDL_Event event;
-        const int next = ui_modal_wait(&dialog, &event, manager_interrupted);
-        if (next == UI_DIALOG_IDLE) continue;
-        if (next != UI_DIALOG_EVENT) { result = next == UI_DIALOG_ABORTED ? -2 : 0; break; }
-        int submit = 0;
-        if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
-            const SDL_Keycode key = event.key.keysym.sym;
-            if (key == SDLK_ESCAPE) { result = 0; break; }
-            submit = !event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER);
-            if (!submit)
-                redraw = media_path_key(name, BEBOX_INSTANCE_NAME_SIZE, &edit, key, event.key.keysym.mod,
-                                        message, sizeof message);
-        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id) {
-            media_path_insert(name, BEBOX_INSTANCE_NAME_SIZE, &edit, event.text.text, 0,
-                              message, sizeof message);
-            redraw = 1;
-        } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
-            pressed = host_manager_name_hit(event.button.x, event.button.y);
-        } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
-            const int hit = host_manager_name_hit(event.button.x, event.button.y);
-            if (hit == pressed) {
-                if (hit == HOST_MANAGER_CANCEL) { result = 0; break; }
-                if (hit == HOST_MANAGER_NAME) {
-                    edit = (host_path_edit){strlen(name), 0};
-                    redraw = 1;
-                }
-                submit = hit == HOST_MANAGER_SAVE;
-            }
-            pressed = 0;
-        } else if (event.type == SDL_WINDOWEVENT) {
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) pressed = 0;
-            if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
-                event.window.event == SDL_WINDOWEVENT_RESTORED)
-                redraw = 1;
-        } else if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
-            if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
-            redraw = 1;
-        } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
-            SDL_free(event.drop.file);
-        }
-        if (!submit) continue;
-        if (!bebox_instance_valid_name(name))
-            snprintf(message, sizeof message, "Enter an instance name.");
-        else if (bebox_instance_rename(directory, name) != 0)
-            snprintf(message, sizeof message, "Could not rename the instance.");
-        else { result = 1; break; }
-        redraw = 1;
-    }
-    if (!text_was_active) SDL_StopTextInput();
-    return ui_modal_close(&dialog, result);
-}
-
 static int manager_matches(const char *name, const char *query)
 {
     const size_t length = strlen(query);
@@ -368,7 +297,7 @@ static int manager_spawn(pid_t *child, int *startup_fd, const char *executable,
     return error;
 }
 
-static int manager_settings(SDL_Window *owner, const char *directory, host_hardware_page page,
+static int manager_settings(SDL_Window *owner, const char *directory, host_hardware_page page, int select_name,
                             char *message, size_t size)
 {
     const int lock = bebox_instance_lock(directory);
@@ -379,20 +308,25 @@ static int manager_settings(SDL_Window *owner, const char *directory, host_hardw
     }
 
     char config[PATH_MAX];
-    bebox_hardware_settings hardware;
-    bebox_live_settings runtime;
+    bebox_hardware_settings hardware = {0};
+    bebox_live_settings runtime = {0};
     int result = -1;
     const int suspended = bebox_instance_has_checkpoint(directory);
-    if (!file_picker_join(config, sizeof config, directory, "bebox.cfg") ||
-        ((suspended || bebox_setup_load_draft(config, &hardware, &runtime) != 0) &&
-         bebox_setup_load_settings(config, &hardware, &runtime) != 0)) {
+    const int path_ok = file_picker_join(config, sizeof config, directory, "bebox.cfg");
+    const int settings_ok = path_ok &&
+        ((!suspended && bebox_setup_load_draft(config, &hardware, &runtime) == 0) ||
+         bebox_setup_load_settings(config, &hardware, &runtime) == 0) &&
+        (suspended || hardware_settings_in_range(&hardware));
+    if (!path_ok || (!settings_ok && page != HOST_HARDWARE_GENERAL)) {
         snprintf(message, size, "Could not read the instance configuration.");
     } else {
-        const host_settings_mode mode = suspended
-            ? HOST_SETTINGS_SUSPENDED : HOST_SETTINGS_STOPPED;
+        const host_settings_mode mode = !settings_ok ? HOST_SETTINGS_APPEARANCE_ONLY :
+            suspended ? HOST_SETTINGS_SUSPENDED : HOST_SETTINGS_STOPPED;
         result = run_instance_settings(owner, &hardware, &runtime, mode, page, directory, config,
-                                       manager_interrupted);
-        if (result == 1)
+                                       select_name, manager_interrupted);
+        if (result == INSTANCE_SETTINGS_APPEARANCE_SAVED)
+            snprintf(message, size, "Name and icon saved.");
+        else if (result == 1)
             snprintf(message, size, "Settings saved.");
         else if (result == 3)
             snprintf(message, size, "Pending settings discarded. Start with the saved configuration.");
@@ -758,7 +692,18 @@ int plat_run_instance_manager(const char *executable)
                     redraw = 1;
                 }
             }
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) details_stale = redraw = 1;
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                details_stale = redraw = 1;
+                if (child && count) strcpy(wanted, shown[selected]->id);
+                if (child && bebox_instances_list(root, &items, &total) == 0) {
+                    refilter = 1;
+                    for (size_t i = 0; i < total; ++i) {
+                        if (strcmp(items[i].id, running)) continue;
+                        strcpy(running_name, items[i].name);
+                        break;
+                    }
+                }
+            }
             if (event.window.event == SDL_WINDOWEVENT_EXPOSED ||
                 event.window.event == SDL_WINDOWEVENT_RESTORED ||
                 event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED
@@ -913,37 +858,18 @@ int plat_run_instance_manager(const char *executable)
             searching = 1;
             search_edit = (host_path_edit){strlen(query), *query != 0};
             SDL_StartTextInput();
-        } else if ((command == HOST_MANAGER_NEW || command == HOST_MANAGER_RENAME) && !child &&
-            (command == HOST_MANAGER_NEW || count)) {
-            const int rename = command == HOST_MANAGER_RENAME;
+        } else if (command == HOST_MANAGER_NEW && !child) {
             if (searching) SDL_StopTextInput();
             searching = 0;
-            if (rename) {
-                char name[BEBOX_INSTANCE_NAME_SIZE], directory[PATH_MAX];
-                snprintf(name, sizeof name, "%s", shown[selected]->name);
-                if (bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0) {
-                    snprintf(message, sizeof message, "Could not locate the instance.");
-                    continue;
-                }
-                const int named = manager_rename_dialog(window, name, directory);
-                if (named == -2) { result = 0; break; }
-                if (named <= 0) {
-                    if (named < 0) snprintf(message, sizeof message, "Could not open the instance name dialog.");
-                    continue;
-                }
-                memcpy(wanted, shown[selected]->id, sizeof wanted);
-                snprintf(message, sizeof message, "Instance renamed.");
-            } else {
-                const int created = run_instance_wizard(window, root, wanted, manager_interrupted);
-                if (created == -2) { result = 0; break; }
-                if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
-                else if (created > 0) {
-                    if (created == SETUP_CREATED_AND_START) launch_id = wanted;
-                    snprintf(message, sizeof message, "Instance created.");
-                    query[0] = 0;
-                    search_edit = (host_path_edit){0};
-                } else message[0] = 0;
-            }
+            const int created = run_instance_wizard(window, root, wanted, manager_interrupted);
+            if (created == -2) { result = 0; break; }
+            if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
+            else if (created > 0) {
+                if (created == SETUP_CREATED_AND_START) launch_id = wanted;
+                snprintf(message, sizeof message, "Instance created.");
+                query[0] = 0;
+                search_edit = (host_path_edit){0};
+            } else message[0] = 0;
             if (bebox_instances_list(root, &items, &total) != 0)
                 snprintf(message, sizeof message, "Could not refresh the instance library.");
             refilter = details_stale = 1;
@@ -1015,9 +941,10 @@ int plat_run_instance_manager(const char *executable)
         } else if (command == HOST_MANAGER_ADD_CD && !child && can_add_cd) {
             manager_add_cd_drive(instance_path, message, sizeof message);
             details_stale = redraw = 1;
-        } else if ((command == HOST_MANAGER_SETTINGS || command == HOST_MANAGER_BOOT_SETTINGS) &&
-                   !child && count) {
-            host_hardware_page page = HOST_HARDWARE_MACHINE;
+        } else if ((command == HOST_MANAGER_SETTINGS || command == HOST_MANAGER_RENAME ||
+                    command == HOST_MANAGER_BOOT_SETTINGS) && !child && count) {
+            const int select_name = command == HOST_MANAGER_RENAME;
+            host_hardware_page page = HOST_HARDWARE_GENERAL;
             if (command == HOST_MANAGER_BOOT_SETTINGS) {
                 page = has_startup_issue && strstr(launch_issue, "Locate it in instance Settings")
                     ? HOST_HARDWARE_DISKS : HOST_HARDWARE_BOOT;
@@ -1029,7 +956,7 @@ int plat_run_instance_manager(const char *executable)
             if (bebox_instance_path(directory, sizeof directory, root, wanted) != 0) {
                 snprintf(message, sizeof message, "Could not locate the instance directory.");
             } else {
-                const int edited = manager_settings(window, directory, page, message, sizeof message);
+                const int edited = manager_settings(window, directory, page, select_name, message, sizeof message);
                 if (edited == -2) { result = 0; break; }
                 if (edited == 2) {
                     launch_id = wanted;

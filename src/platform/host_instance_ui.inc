@@ -2,7 +2,6 @@ enum {
     MANAGER_MARGIN = 12, MANAGER_TOOLBAR = 46, MANAGER_SIDEBAR = 230,
     MANAGER_SEARCH_Y = 56, MANAGER_LIST_Y = 94, MANAGER_ROW_HEIGHT = 40,
     MANAGER_STATUS_HEIGHT = 24, MANAGER_BUTTON_HEIGHT = 28,
-    MANAGER_NAME_FIELD_Y = 42, MANAGER_NAME_BUTTON_Y = 110,
     MANAGER_LIBRARY_X = 6, MANAGER_LIBRARY_WIDTH = 350,
     MANAGER_MENU_WIDTH = 170, MANAGER_MENU_ITEM_HEIGHT = 26, MANAGER_MENU_INSET = 4,
     MANAGER_DETAIL_X = MANAGER_SIDEBAR + 18, MANAGER_DETAIL_ACTION_Y = 93,
@@ -121,16 +120,6 @@ static struct settings_box manager_menu_row(int menu, struct settings_box box, u
                                  box.w - 2 * MANAGER_MENU_INSET, MANAGER_MENU_ITEM_HEIGHT};
 }
 
-static const struct settings_box manager_name_field = {
-    MANAGER_MARGIN, MANAGER_NAME_FIELD_Y, HOST_MANAGER_NAME_WIDTH - 2 * MANAGER_MARGIN, 28,
-};
-static const struct settings_box manager_name_cancel = {
-    HOST_MANAGER_NAME_WIDTH - 210, MANAGER_NAME_BUTTON_Y, 86, MANAGER_BUTTON_HEIGHT,
-};
-static const struct settings_box manager_name_save = {
-    HOST_MANAGER_NAME_WIDTH - 116, MANAGER_NAME_BUTTON_Y, 104, MANAGER_BUTTON_HEIGHT,
-};
-
 unsigned host_manager_visible(unsigned height)
 {
     return (height - MANAGER_STATUS_HEIGHT - MANAGER_LIST_Y) / MANAGER_ROW_HEIGHT;
@@ -148,13 +137,6 @@ int host_manager_menu_hit(int menu, unsigned width, unsigned height, int x, int 
     return 0;
 }
 
-int host_manager_name_hit(int x, int y)
-{
-    if (settings_contains(manager_name_save, x, y)) return HOST_MANAGER_SAVE;
-    if (settings_contains(manager_name_cancel, x, y)) return HOST_MANAGER_CANCEL;
-    if (settings_contains(manager_name_field, x, y)) return HOST_MANAGER_NAME;
-    return 0;
-}
 
 int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row, int has_startup_issue)
 {
@@ -499,20 +481,6 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
     manager_draw_details(p, view);
     manager_draw_status(p, view);
     manager_draw_menu(p, view);
-}
-
-void host_manager_draw_name(host_ui_canvas canvas, const char *name,
-                            host_path_edit edit, const char *message)
-{
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_MANAGER_NAME_WIDTH,
-                            HOST_MANAGER_NAME_HEIGHT, canvas.scale};
-    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
-    text(p, MANAGER_MARGIN, 17, "Instance name", dialog_ink);
-    manager_edit_field(p, manager_name_field, name, "", edit, 1);
-    if (*message) text(p, MANAGER_MARGIN, 78, message, dialog_error);
-    dialog_footer(p, MANAGER_NAME_BUTTON_Y);
-    manager_button(p, manager_name_cancel, "Cancel", MANAGER_ICON_NONE, 0, 1);
-    manager_button(p, manager_name_save, "Save", MANAGER_ICON_NONE, 1, 1);
 }
 
 static const struct settings_box preference_buttons[] = {
