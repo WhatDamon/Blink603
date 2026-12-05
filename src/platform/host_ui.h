@@ -99,7 +99,7 @@ typedef struct {
     const char *name, *media_status;
     host_path_edit name_edit;
     uint64_t image_size;
-    int ready, media_error;
+    int ready, media_error, requires_firmware;
 } host_setup_preview;
 
 void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
@@ -155,10 +155,12 @@ enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
        HOST_ABOUT_ICON_Y = 24, HOST_ABOUT_ICON_SIZE = 64 };
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);
 int host_about_close_hit(int x, int y);
-unsigned host_setup_height(const bebox_machine_setup *setup, int managed, int advanced);
+unsigned host_setup_height(const bebox_machine_setup *setup, const host_setup_preview *preview, int advanced);
 /* direction is -1 or +1 on a hardware stepper, and 0 elsewhere. */
-int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setup, int managed, int advanced);
-int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced);
+int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setup,
+                   const host_setup_preview *preview, int advanced);
+int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup,
+                           const host_setup_preview *preview, int advanced);
 int host_recovery_hit(int x, int y);
 void host_recovery_draw(host_ui_canvas canvas, const char *image,
                         unsigned selected, host_path_edit edit, const char *error);

@@ -250,6 +250,31 @@ def exercise(binary, image, work, env, *, offline):
         wait_for(open_details_log, "startup failure did not offer its run log in the instance details")
         return config.parent
 
+    def verify_firmware_boot(win):
+        optical = work / "firmware-only.iso"
+        optical.write_bytes(bytes(4096))
+        firmware = work / "00-firmware"
+        firmware.mkdir()
+        (firmware / "bootnub.rom").write_bytes(bytes(0x4000))
+        (firmware / "bootmain.rom").write_bytes(b"setup test")
+        key(win, "ctrl+n")
+        setup = window("New Blink603")
+        type_text(optical)
+        wait_for(lambda: "HEIGHT=650" in xdo("getwindowgeometry", "--shell", setup),
+                 "Setup did not reveal the firmware picker")
+        click(setup, 370, 622)
+        assert not list(root.glob("instance-*")), "Setup published a disc without firmware"
+        click(setup, 568, 552)
+        picker = window("Choose BeBox Firmware Folder")
+        key(picker, "Home", "Return")
+        click(picker, 510, 370)
+        config = submit_setup(setup, 370, 622, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+                              "Setup did not publish the disc with firmware")
+        settings = config.read_text()
+        assert f'rom = "{firmware.resolve()}"' in settings
+        assert f'scsi3 = "{optical}"' in settings and "s3 = no" in settings
+        return config.parent
+
     if offline:
         verify_failed_suspend_shutdown()
         with manager() as proc:
@@ -271,6 +296,12 @@ def exercise(binary, image, work, env, *, offline):
             key(win, "Escape")
             assert proc.wait(timeout=5) == 0
             shutil.rmtree(failed_start)
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            firmware_boot = verify_firmware_boot(win)
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
+            shutil.rmtree(firmware_boot)
         with manager() as proc:
             win = window("Blink603 Instances")
             first = create(win, "BeOS A")

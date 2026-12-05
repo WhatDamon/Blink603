@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
     char volume[33];
     uint64_t size_bytes;
+    int requires_firmware;
 } bebox_setup_media;
 
 /* Inspect boot media and firmware without creating or modifying any files. */
@@ -37,7 +38,7 @@ int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
                       char *error, size_t error_size);
 
 typedef enum { BEBOX_SETUP_PREPARING, BEBOX_SETUP_COPYING, BEBOX_SETUP_FINISHING } bebox_setup_phase;
-enum { BEBOX_SETUP_CANCELLED = 1, BEBOX_SETUP_DR6_NEEDS_S3 = -2 };
+enum { BEBOX_SETUP_CANCELLED = 1, BEBOX_SETUP_NEEDS_FIRMWARE = -2 };
 typedef struct {
     /* Return nonzero to cancel before the instance is published. */
     int (*report)(void *context, bebox_setup_phase phase, uint64_t copied, uint64_t total);

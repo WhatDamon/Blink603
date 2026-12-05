@@ -57,29 +57,7 @@ static int save_config(const char *path, const char *settings)
     return -1;
 }
 
-static uint32_t read_be32(const uint8_t *bytes)
-{
-    return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
-           (uint32_t)bytes[2] << 8 | bytes[3];
-}
-
-/* DR6 uses a version-2 Be file system volume that the boot ROM reads directly. */
-static int dr6_install_cd(bebox_disk *disk)
-{
-    enum { SECTOR_SIZE = 512 };
-    uint8_t header[SECTOR_SIZE];
-    if (disk->kind != BEBOX_MEDIA_CDROM ||
-        bebox_disk_read_at(disk, 0, header, sizeof header) != sizeof header ||
-        read_be32(header) != 0x00020000 || read_be32(header + 0x18) != SECTOR_SIZE)
-        return 0;
-
-    const uint32_t root_sector = read_be32(header + 0x10);
-    const uint32_t total_sectors = read_be32(header + 0x14);
-    return root_sector != 0 && root_sector < total_sectors &&
-           total_sectors <= bebox_disk_logical_size(disk) / SECTOR_SIZE;
-}
-
-static int validate_boot_image(const char *image, int hobbit, int s3, bebox_setup_media *media,
+static int inspect_boot_image(const char *image, int hobbit, bebox_setup_media *media,
                                char *error, size_t error_size)
 {
     struct stat info;
@@ -102,21 +80,20 @@ static int validate_boot_image(const char *image, int hobbit, int s3, bebox_setu
         }
         return failed(error, error_size, "The image could not be opened.");
     }
-    if (dr6_install_cd(&disk)) {
-        strcpy(media->volume, "BeOS DR6");
+    uint8_t first_block[2048];
+    if (disk.block_size > sizeof first_block || !disk.blocks ||
+        bebox_disk_read_at(&disk, 0, first_block, disk.block_size) != disk.block_size) {
         bebox_disk_close(&disk);
-        if (!s3) {
-            failed(error, error_size, "Choose S3 Vision864 and BeBox firmware for DR6.");
-            return BEBOX_SETUP_DR6_NEEDS_S3;
-        }
-        return 0;
+        return failed(error, error_size, "The image has no readable data blocks.");
     }
     bfs_volume volume;
     bfs_inode kernel;
     const int bootable = bfs_find_boot(&volume, &disk, &kernel) == BFS_OK;
     bebox_disk_close(&disk);
-    if (!bootable) return failed(error, error_size, "No PowerPC BeOS boot volume was found in this image.");
-    snprintf(media->volume, sizeof media->volume, "%s", volume.sb.name);
+    if (bootable)
+        snprintf(media->volume, sizeof media->volume, "%s", volume.sb.name);
+    else
+        media->requires_firmware = 1;
     return 0;
 }
 
@@ -229,8 +206,7 @@ static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *medi
         return failed(error, error_size, "Choose an ISO or CUE installation CD image.");
     if (setup->source == BEBOX_SETUP_SOURCE_DISK && cd)
         return failed(error, error_size, "Choose a system disk image to import.");
-    const int valid = validate_boot_image(image, setup->hobbit, setup->display == BEBOX_DISPLAY_S3,
-                                          media, error, error_size);
+    const int valid = inspect_boot_image(image, setup->hobbit, media, error, error_size);
     if (valid != 0) return valid;
     if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
         return failed(error, error_size, "Choose a supported memory size.");
@@ -242,10 +218,16 @@ static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *medi
     if ((unsigned)display >= BEBOX_DISPLAY_COUNT || voodoo >= BEBOX_VOODOO_MODE_COUNT)
         return failed(error, error_size, "Choose a supported display adapter and Voodoo mode.");
 
-    if (display == BEBOX_DISPLAY_S3) {
+    if (media->requires_firmware || display == BEBOX_DISPLAY_S3) {
+        if (media->requires_firmware && !*setup->firmware) {
+            failed(error, error_size, "Built-in boot could not verify this image. Choose BeBox firmware.");
+            return BEBOX_SETUP_NEEDS_FIRMWARE;
+        }
         if (strnlen(setup->firmware, sizeof setup->firmware) == sizeof setup->firmware)
-            return failed(error, error_size, "Choose the BeBox firmware folder for S3 Vision864.");
-        return bebox_setup_resolve_firmware(setup->firmware, firmware, sizeof setup->firmware, error, error_size);
+            return failed(error, error_size, "Choose the BeBox firmware folder.");
+        if (bebox_setup_resolve_firmware(setup->firmware, firmware, sizeof setup->firmware,
+                                         error, error_size) != 0)
+            return media->requires_firmware ? BEBOX_SETUP_NEEDS_FIRMWARE : -1;
     }
     return 0;
 }
@@ -344,8 +326,10 @@ int bebox_setup_replace_install_cd(const char *config, const char *image,
 {
     if (!bebox_path_is_cd(image))
         return failed(error, error_size, "Choose an ISO or CUE installation CD image.");
-    bebox_setup_media media;
-    if (validate_boot_image(image, 0, 0, &media, error, error_size) != 0) return -1;
+    bebox_setup_media media = {0};
+    if (inspect_boot_image(image, 0, &media, error, error_size) != 0) return -1;
+    if (media.requires_firmware)
+        return failed(error, error_size, "This installation CD requires BeBox firmware. Create a new instance with it.");
 
     char setting[sizeof ((bebox_machine_setup *)0)->image + 16];
     snprintf(setting, sizeof setting, "\nscsi3 = \"%s\"\n", image);

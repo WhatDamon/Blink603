@@ -633,14 +633,14 @@ size_t host_setup_name_caret_at(const char *name, host_path_edit edit, int x)
     return dialog_caret_at(name, edit, MANAGED_VALUE_X, MANAGED_RIGHT, x);
 }
 
-unsigned host_setup_height(const bebox_machine_setup *setup, int managed, int advanced)
+unsigned host_setup_height(const bebox_machine_setup *setup, const host_setup_preview *preview, int advanced)
 {
-    if (!managed) return SETUP_HEIGHT;
+    if (!preview) return SETUP_HEIGHT;
     unsigned last_row = MANAGED_ADVANCED_Y;
     if (setup->hobbit)
         last_row = MANAGED_ROWS_Y + MANAGED_ROW_STEP;
     else if (advanced)
-        last_row = host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced) ?
+        last_row = host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, preview, advanced) ?
                    MANAGED_FIRMWARE_Y : MANAGED_FIRMWARE_Y - MANAGED_ROW_STEP;
     /* Reserve a line for submission errors above the footer. */
     return last_row + DESKTOP_CONTROL + 38 + (SETUP_HEIGHT - SETUP_ACTION_Y);
@@ -651,8 +651,10 @@ static unsigned setup_action_y(unsigned height)
     return height - (SETUP_HEIGHT - SETUP_ACTION_Y);
 }
 
-int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced)
+int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup,
+                           const host_setup_preview *preview, int advanced)
 {
+    const int managed = preview != NULL;
     if (row == HOST_SETUP_INSTALL) return managed && !setup->hobbit;
     if (row == HOST_SETUP_ADVANCED) return managed && !setup->hobbit;
     if (row == HOST_SETUP_START_NOW) return managed;
@@ -663,16 +665,19 @@ int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int m
     if (managed && row == HOST_SETUP_DISK)
         return !setup->hobbit && (setup->source == BEBOX_SETUP_SOURCE_CD ||
             (setup->source == BEBOX_SETUP_SOURCE_AUTO && bebox_path_is_cd(setup->image)));
-    if (row == HOST_SETUP_FIRMWARE) return !setup->hobbit && setup->display == BEBOX_DISPLAY_S3;
+    if (row == HOST_SETUP_FIRMWARE)
+        return !setup->hobbit && (!preview || setup->display == BEBOX_DISPLAY_S3 || preview->requires_firmware);
     return !setup->hobbit || (row != HOST_SETUP_DISK && row != HOST_SETUP_GRAPHICS &&
                               row != HOST_SETUP_VOODOO && row != HOST_SETUP_SOUND);
 }
 
-int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setup, int managed, int advanced)
+int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setup,
+                   const host_setup_preview *preview, int advanced)
 {
+    const int managed = preview != NULL;
     const int width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
     if (direction) *direction = 0;
-    const unsigned action_y = setup_action_y(host_setup_height(setup, managed, advanced));
+    const unsigned action_y = setup_action_y(host_setup_height(setup, preview, advanced));
     const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, managed ? MANAGED_PATH_Y : SETUP_PATH_Y,
                                      HOST_SETUP_IMAGE, HOST_SETUP_BROWSE);
     if (path >= 0) return path;
@@ -699,7 +704,7 @@ int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setu
                                          MANAGED_ADVANCED_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_ADVANCED;
     }
-    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced) &&
+    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, preview, advanced) &&
         dialog_hit(x, y, HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH,
                    managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y, DIALOG_BROWSE_WIDTH, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_FIRMWARE;
@@ -746,7 +751,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
                      const char *error, int advanced)
 {
     const int managed = preview != NULL;
-    const unsigned height = host_setup_height(setup, managed, advanced);
+    const unsigned height = host_setup_height(setup, preview, advanced);
     const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     bebox_setup_source source = setup->source;
@@ -816,7 +821,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
             i < 3 ? MANAGED_ROWS_Y + MANAGED_ROW_STEP * i : MANAGED_GRAPHICS_Y + MANAGED_ROW_STEP * (i - 3);
         const unsigned text_y = y + (value_h - DESKTOP_TEXT_HEIGHT) / 2;
         const unsigned row = controls[i];
-        const int enabled = host_setup_row_enabled(row, setup, managed, advanced);
+        const int enabled = host_setup_row_enabled(row, setup, preview, advanced);
         const int focused = enabled && selected == row;
         text(p, SETUP_LEFT, text_y, names[i], focused ? dialog_accent : enabled ? dialog_ink : dialog_muted);
         dialog_box(p, value_x, y, value_w, value_h,
@@ -834,7 +839,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
         dialog_button(p, SETUP_LEFT, MANAGED_ADVANCED_Y, MANAGED_ADVANCED_WIDTH,
                       advanced ? "Hide advanced settings" : "Advanced settings", 0,
                       selected == HOST_SETUP_ADVANCED, 1);
-    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced)) {
+    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, preview, advanced)) {
         const unsigned firmware_y = managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y;
         const unsigned browse_x = HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
         text(p, SETUP_LEFT, firmware_y + 8, "BeBox firmware", dialog_ink);

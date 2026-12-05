@@ -395,7 +395,7 @@ static void test_setup_layout(void)
     enum { WIDTH = HOST_SETUP_WIDTH, LEFT = 224, RIGHT = WIDTH - 24 };
     const bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
     const host_setup_preview preview = {.name = "Test instance", .media_status = ""};
-    const unsigned height = host_setup_height(&setup, 1, 0);
+    const unsigned height = host_setup_height(&setup, &preview, 0);
     uint32_t (*pixels)[WIDTH] = calloc(height, sizeof *pixels);
     CHECK(pixels != NULL);
     if (!pixels) return;
@@ -415,10 +415,10 @@ static void test_setup_layout(void)
     }
 
     int direction = 0;
-    CHECK_EQ(host_setup_hit(RIGHT - 1, 165, &direction, &setup, 1, 0), HOST_SETUP_NAME);
-    CHECK_EQ(host_setup_hit(RIGHT - 1, 304, &direction, &setup, 1, 0), HOST_SETUP_MEMORY);
+    CHECK_EQ(host_setup_hit(RIGHT - 1, 165, &direction, &setup, &preview, 0), HOST_SETUP_NAME);
+    CHECK_EQ(host_setup_hit(RIGHT - 1, 304, &direction, &setup, &preview, 0), HOST_SETUP_MEMORY);
     CHECK_EQ(direction, 1);
-    CHECK_EQ(host_setup_hit(RIGHT - 1, 320, &direction, &setup, 1, 0), -1);
+    CHECK_EQ(host_setup_hit(RIGHT - 1, 320, &direction, &setup, &preview, 0), -1);
     free(pixels);
 }
 

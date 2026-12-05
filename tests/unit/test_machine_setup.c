@@ -315,48 +315,40 @@ int main(int argc, char **argv)
     CHECK(stat(managed_disk, &after) == 0 && after.st_size == 512 * 1024 * 1024 &&
           after.st_blocks < 2048 && after.st_ino != disk.st_ino);
 
-    /* DR6 uses a version-2 Be volume with 512-byte allocation blocks. */
-    unsigned char dr6_header[4096] = {0};
-    write_be(dr6_header, 0x00020000, 4);
-    write_be(dr6_header + 0x10, 4, 4);
-    write_be(dr6_header + 0x14, sizeof dr6_header / 512, 4);
-    write_be(dr6_header + 0x18, 512, 4);
-    memcpy(dr6_header + 0x2c, "BeOS 1.1d6", sizeof "BeOS 1.1d6");
-    FILE *dr6 = fopen("dr6.iso", "wb");
-    CHECK(dr6 != NULL);
-    CHECK(fwrite(dr6_header, 1, sizeof dr6_header, dr6) == sizeof dr6_header);
-    CHECK(fclose(dr6) == 0);
+    /* Firmware can inspect a readable disc whose filesystem Blink603 does not know. */
+    const unsigned char unknown_media[4096] = "Unknown filesystem";
+    FILE *unknown = fopen("firmware-only.iso", "wb");
+    CHECK(unknown && fwrite(unknown_media, 1, sizeof unknown_media, unknown) == sizeof unknown_media);
+    CHECK(fclose(unknown) == 0);
 
-    char dr6_id[BEBOX_INSTANCE_ID_SIZE], dr6_path[PATH_MAX];
-    strcpy(setup.image, "dr6.iso");
+    strcpy(setup.image, "firmware-only.iso");
     setup.display = BEBOX_DISPLAY_CIRRUS;
-    CHECK(bebox_instance_create("instances", "DR6 without firmware", &setup,
-                                dr6_id, error, sizeof error) != 0);
-    CHECK(strstr(error, "Choose S3 Vision864") != NULL);
-    setup.display = BEBOX_DISPLAY_S3;
-    setup.firmware[0] = '\0';
-    CHECK(bebox_instance_create("instances", "DR6 without firmware", &setup,
-                                dr6_id, error, sizeof error) != 0);
-    CHECK(strstr(error, "Choose the BeBox firmware folder") != NULL);
+    setup.firmware[0] = 0;
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) == BEBOX_SETUP_NEEDS_FIRMWARE);
+    CHECK(media.requires_firmware && !*media.volume && strstr(error, "firmware") != NULL);
+    CHECK(bebox_setup_replace_install_cd(config, setup.image, error, sizeof error) != 0);
+
     strcpy(setup.firmware, "Test Firmware");
-    const int dr6_created = bebox_instance_create("instances", "DR6", &setup,
-                                                  dr6_id, error, sizeof error);
-    if (dr6_created != 0) fprintf(stderr, "%s\n", error);
-    CHECK(dr6_created == 0);
-    CHECK(bebox_instance_path(dr6_path, sizeof dr6_path, "instances", dr6_id) == 0);
-    char dr6_config[PATH_MAX + 16], dr6_disk[PATH_MAX + 16];
-    snprintf(dr6_config, sizeof dr6_config, "%s/bebox.cfg", dr6_path);
-    snprintf(dr6_disk, sizeof dr6_disk, "%s/beos.img", dr6_path);
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) == 0 && media.requires_firmware);
+    char fallback_id[BEBOX_INSTANCE_ID_SIZE], fallback_path[PATH_MAX];
+    CHECK(bebox_instance_create("instances", "Firmware boot", &setup, fallback_id, error, sizeof error) == 0);
+    CHECK(bebox_instance_path(fallback_path, sizeof fallback_path, "instances", fallback_id) == 0);
+    char fallback_config[PATH_MAX + 16], fallback_disk[PATH_MAX + 16], fallback_name[PATH_MAX + 16];
+    snprintf(fallback_config, sizeof fallback_config, "%s/bebox.cfg", fallback_path);
+    snprintf(fallback_disk, sizeof fallback_disk, "%s/beos.img", fallback_path);
+    snprintf(fallback_name, sizeof fallback_name, "%s/name", fallback_path);
     bebox_cfg_init(&cfg);
-    CHECK(bebox_cfg_parse_file(&cfg, dr6_config) == 0 && cfg.s3 &&
+    CHECK(bebox_cfg_parse_file(&cfg, fallback_config) == 0 && !cfg.s3 && !cfg.bbvideo &&
           strcmp(cfg.rom, firmware_path) == 0 && strcmp(cfg.scsi[0], "beos.img") == 0 &&
-          cfg.scsi[3][0] == '/' && strstr(cfg.scsi[3], "/dr6.iso"));
-    CHECK(stat(dr6_disk, &after) == 0 && after.st_size == 512 * 1024 * 1024 &&
-          after.st_blocks < 2048);
-    char dr6_name[PATH_MAX + 16];
-    snprintf(dr6_name, sizeof dr6_name, "%s/name", dr6_path);
-    CHECK(unlink(dr6_config) == 0 && unlink(dr6_disk) == 0 && unlink(dr6_name) == 0 &&
-          rmdir(dr6_path) == 0 && unlink("dr6.iso") == 0);
+          cfg.scsi[3][0] == '/' && strstr(cfg.scsi[3], "/firmware-only.iso"));
+    CHECK(unlink(fallback_config) == 0 && unlink(fallback_disk) == 0 && unlink(fallback_name) == 0 &&
+          rmdir(fallback_path) == 0 && unlink("firmware-only.iso") == 0);
+
+    FILE *empty = fopen("empty.iso", "wb");
+    CHECK(empty && fclose(empty) == 0);
+    strcpy(setup.image, "empty.iso");
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) != 0 && !media.requires_firmware);
+    CHECK(unlink("empty.iso") == 0);
 
     strcpy(setup.image, "installer.iso");
     setup.hobbit = 1;

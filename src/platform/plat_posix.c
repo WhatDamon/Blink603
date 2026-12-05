@@ -1076,7 +1076,7 @@ static int setup_create_worker(void *context)
 /* Return 1 for completion, 0 to return to setup, or -2 to close setup. */
 static int setup_create_instance(struct ui_dialog *dialog, const char *root, const char *name,
                                  const bebox_machine_setup *setup, char *id, char *error,
-                                 size_t error_size, int (*interrupted)(void), int *dr6_requires_s3)
+                                 size_t error_size, int (*interrupted)(void))
 {
     setup_create_job job = {.root = root, .name = name, .setup = setup, .id = id,
                             .error = error, .error_size = error_size};
@@ -1123,7 +1123,6 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
     SDL_WaitThread(worker, NULL);
     if (close_result == -3) return job.result == 0 ? 1 : -3;
     if (close_result) return close_result;
-    *dr6_requires_s3 = job.result == BEBOX_SETUP_DR6_NEEDS_S3;
     return job.result == 0;
 }
 
@@ -1179,7 +1178,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     const int managed = instance_root != NULL;
     struct ui_dialog dialog;
     bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
-    const unsigned height = recovery ? HOST_RECOVERY_HEIGHT : host_setup_height(&setup, managed, 0);
+    host_setup_preview preview = {0};
+    const host_setup_preview *form = managed ? &preview : NULL;
+    const unsigned height = recovery ? HOST_RECOVERY_HEIGHT : host_setup_height(&setup, form, 0);
     if (!ui_modal_open(&dialog, owner, recovery ? "Blink603 Installation CD" : "New Blink603",
                        HOST_SETUP_WIDTH, height)) return -1;
     const Uint32 id = SDL_GetWindowID(dialog.window);
@@ -1214,11 +1215,14 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     SDL_Thread *check_thread = NULL;
     bebox_machine_setup previous_setup = {0};
     uint64_t check_due = 0;
-    int checked = 0;
+    int checked = 0, requires_firmware = 0;
     unsigned check_revision = 0, worker_revision = 0;
     for (;;) {
         if (interrupted && interrupted()) break;
         if (managed && memcmp(&previous_setup, &setup, sizeof setup)) {
+            if (strcmp(previous_setup.image, setup.image) || previous_setup.hobbit != setup.hobbit ||
+                previous_setup.source != setup.source)
+                requires_firmware = 0;
             memcpy(&previous_setup, &setup, sizeof setup);
             check_due = plat_ticks_ns() + UINT64_C(180000000);
             checked = 0;
@@ -1228,8 +1232,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             SDL_WaitThread(check_thread, NULL);
             check_thread = NULL;
             checked = worker_revision == check_revision;
-            if (checked && check.result == BEBOX_SETUP_DR6_NEEDS_S3) {
-                advanced = 1;
+            if (checked) {
+                requires_firmware = check.media.requires_firmware;
+                if (check.result == BEBOX_SETUP_NEEDS_FIRMWARE) advanced = 1;
             }
         }
         if (managed && *setup.image && !checked && !check_thread && plat_ticks_ns() >= check_due) {
@@ -1246,15 +1251,20 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         }
         if (managed && !custom_name)
             setup_suggest_name(name, &name_edit, setup.image, checked ? check.media.volume : NULL);
-        const host_setup_preview preview = {
+        const char *media_status = !*setup.image ? "" : !checked ? "Checking the selected media..." :
+            check.result != 0 ? check.error : requires_firmware ?
+            "BeBox firmware will check this media at boot." : "Boot media checked";
+        preview = (host_setup_preview){
             .name = name, .name_edit = name_edit,
-            .media_status = !*setup.image ? "" : !checked ? "Checking the selected media..." :
-                check.result == 0 ? "Boot media checked" : check.error,
+            .media_status = media_status,
             .image_size = checked ? check.media.size_bytes : 0,
             .media_error = checked && check.result != 0,
             .ready = checked && check.result == 0 && bebox_instance_valid_name(name),
+            .requires_firmware = requires_firmware,
         };
-        const unsigned page_height = recovery ? height : host_setup_height(&setup, managed, advanced);
+        if (!recovery && !host_setup_row_enabled(selected, &setup, form, advanced))
+            selected = HOST_SETUP_IMAGE;
+        const unsigned page_height = recovery ? height : host_setup_height(&setup, form, advanced);
         if (dialog.height != page_height) {
             SDL_SetWindowSize(dialog.window, HOST_SETUP_WIDTH, (int)page_height);
             if (SDL_RenderSetLogicalSize(dialog.renderer, HOST_SETUP_WIDTH, (int)page_height) != 0) {
@@ -1266,7 +1276,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) { result = -1; break; }
         if (recovery) host_recovery_draw(canvas, setup.image, selected, edit, error);
-        else host_setup_draw(canvas, &setup, selected, edit, managed ? &preview : NULL, error, advanced);
+        else host_setup_draw(canvas, &setup, selected, edit, form, error, advanced);
         if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
         SDL_Event event;
         const int next = ui_modal_wait(&dialog, &event, interrupted);
@@ -1297,7 +1307,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                    event.button.button == SDL_BUTTON_LEFT) {
             int direction = 0;
             const int hit = recovery ? host_recovery_hit(event.button.x, event.button.y)
-                                     : host_setup_hit(event.button.x, event.button.y, &direction, &setup, managed, advanced);
+                                     : host_setup_hit(event.button.x, event.button.y, &direction, &setup, form, advanced);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed = hit;
                 pressed_direction = direction;
@@ -1305,7 +1315,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             }
             const int clicked = hit >= 0 && hit == pressed && direction == pressed_direction;
             pressed = -1;
-            if (!clicked || (!recovery && !host_setup_row_enabled((unsigned)hit, &setup, managed, advanced))) continue;
+            if (!clicked || (!recovery && !host_setup_row_enabled((unsigned)hit, &setup, form, advanced))) continue;
             selected = (unsigned)hit;
             if (selected == cancel) break;
             if (selected == primary || selected == browse || (!recovery &&
@@ -1341,7 +1351,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 const int previous = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
                 do {
                     selected = (selected + (previous ? rows - 1 : 1)) % rows;
-                } while (!recovery && !host_setup_row_enabled(selected, &setup, managed, advanced));
+                } while (!recovery && !host_setup_row_enabled(selected, &setup, form, advanced));
             } else if (!recovery && selected >= HOST_SETUP_DISK && selected <= HOST_SETUP_SOUND &&
                        selected != HOST_SETUP_ADVANCED &&
                        (key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_SPACE)) {
@@ -1421,15 +1431,11 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             }
             if (!preview.ready) continue;
             error[0] = 0;
-            int dr6_requires_s3 = 0;
             const int created = setup_create_instance(&dialog, instance_root, name, &setup,
-                                                       instance_id, error, sizeof error, interrupted,
-                                                       &dr6_requires_s3);
+                                                       instance_id, error, sizeof error, interrupted);
             if (!created) {
-                if (dr6_requires_s3) {
-                    advanced = 1;
-                    selected = HOST_SETUP_GRAPHICS;
-                }
+                checked = 0;
+                ++check_revision;
                 continue;
             }
             if (created < 0) { result = created == -3 ? 0 : created; break; }
