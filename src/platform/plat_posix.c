@@ -1154,6 +1154,8 @@ static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_ed
     }
 }
 
+enum { SETUP_CREATED = 1, SETUP_CREATED_AND_START };
+
 static int run_setup(SDL_Window *owner, const char *config_path, char *replacement, size_t replacement_size,
                      const char *instance_root, char *instance_id,
                      int (*interrupted)(void))
@@ -1293,7 +1295,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             selected = (unsigned)hit;
             if (selected == cancel) break;
             if (selected == primary || selected == browse || (!recovery &&
-                (selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
+                (selected == HOST_SETUP_START_NOW || selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
                  selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT ||
                  selected == HOST_SETUP_POWERPC || selected == HOST_SETUP_HOBBIT))) activate = 1;
             else if (direction) {
@@ -1336,7 +1338,8 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             else if (!event.key.repeat &&
                      (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
                       (key == SDLK_SPACE && (selected == cancel || selected == primary || selected == browse ||
-                       (!recovery && (selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
+                       (!recovery && (selected == HOST_SETUP_START_NOW ||
+                                     selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
                                      selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT ||
                                      selected == HOST_SETUP_POWERPC || selected == HOST_SETUP_HOBBIT)))))) {
                 if (selected == cancel) break;
@@ -1417,7 +1420,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             }
             if (created < 0) { result = created == -3 ? 0 : created; break; }
         } else if (bebox_setup_apply(config_path, &setup, error, sizeof error) != 0) continue;
-        result = 1;
+        result = managed && selected == HOST_SETUP_START_NOW ? SETUP_CREATED_AND_START : SETUP_CREATED;
         break;
     }
     if (check_thread) SDL_WaitThread(check_thread, NULL);

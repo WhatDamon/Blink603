@@ -181,7 +181,7 @@ static int manager_rename_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAM
         if (redraw) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
             if (!canvas.pixels) break;
-            host_manager_draw_name(canvas, name, directory != NULL, edit, message);
+            host_manager_draw_name(canvas, name, edit, message);
             if (ui_dialog_present(&dialog) != 0) break;
             redraw = 0;
         }
@@ -554,6 +554,7 @@ int plat_run_instance_manager(const char *executable)
     const Uint32 id = SDL_GetWindowID(window);
     char message[192] = "", running[BEBOX_INSTANCE_ID_SIZE] = "";
     char running_name[BEBOX_INSTANCE_NAME_SIZE] = "";
+    char failed_start[BEBOX_INSTANCE_ID_SIZE] = "", launch_issue[BEBOX_MANAGER_REPORT_CAPACITY] = "";
     if (root_status == BEBOX_LIBRARY_SAVED_UNAVAILABLE)
         snprintf(message, sizeof message, "Saved library unavailable. Showing the default library.");
     char query[BEBOX_INSTANCE_NAME_SIZE] = "", wanted[BEBOX_INSTANCE_ID_SIZE] = "";
@@ -630,7 +631,14 @@ int plat_run_instance_manager(const char *executable)
                 } else {
                     message[0] = 0;
                 }
-                if (!child) running[0] = running_name[0] = 0;
+                if (!child) {
+                    if (!reason && !success && !child_ready) {
+                        strcpy(failed_start, running);
+                        snprintf(launch_issue, sizeof launch_issue, "%s", *startup_error
+                                 ? startup_error : "Open the run log for details.");
+                    }
+                    running[0] = running_name[0] = 0;
+                }
                 if (bebox_instances_list(root, &items, &total) != 0)
                     snprintf(message, sizeof message, "Could not refresh the instance library.");
                 refilter = redraw = details_stale = 1;
@@ -672,6 +680,7 @@ int plat_run_instance_manager(const char *executable)
             details_stale = 0;
         }
         const int can_add_cd = have_details && !shown[selected]->suspended && manager_cd_drive_slot(&hardware) >= 0;
+        const int has_startup_issue = count && *failed_start && !strcmp(failed_start, shown[selected]->id);
         refilter = 0;
         if (redraw) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
@@ -681,6 +690,7 @@ int plat_run_instance_manager(const char *executable)
                 .running = running, .running_name = running_name, .message = message,
                 .running_status = child_ready ? "Running" : child_resuming ? "Resuming" : "Starting",
                 .library = root, .instance_path = instance_path, .query = query,
+                .startup_issue = has_startup_issue ? launch_issue : NULL,
                 .search_edit = search_edit, .searching = searching,
                 .menu = menu, .menu_focus = menu_focus, .can_add_cd = can_add_cd,
                 .hardware = have_details ? &hardware : NULL, .runtime = &runtime,
@@ -697,6 +707,8 @@ int plat_run_instance_manager(const char *executable)
         SDL_Event event;
         if (!SDL_WaitEventTimeout(&event, 100)) continue;
         int command = 0, close = event.type == SDL_QUIT;
+        const char *launch_id = NULL;
+        int resume = 0;
         if (event.type == SDL_RENDER_DEVICE_RESET || event.type == SDL_RENDER_TARGETS_RESET) {
             if (event.type == SDL_RENDER_DEVICE_RESET) ui_raster_free(&dialog.raster);
             redraw = 1;
@@ -797,7 +809,7 @@ int plat_run_instance_manager(const char *executable)
             unsigned row = 0;
             const int hit = menu
                 ? host_manager_menu_hit(menu, width, height, event.button.x, event.button.y)
-                : host_manager_hit(width, height, event.button.x, event.button.y, &row);
+                : host_manager_hit(width, height, event.button.x, event.button.y, &row, has_startup_issue);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed = hit;
                 pressed_row = row;
@@ -886,6 +898,7 @@ int plat_run_instance_manager(const char *executable)
                 if (created == -2) { result = 0; break; }
                 if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
                 else if (created > 0) {
+                    if (created == SETUP_CREATED_AND_START) launch_id = wanted;
                     snprintf(message, sizeof message, "Instance created.");
                     query[0] = 0;
                     search_edit = (host_path_edit){0};
@@ -980,23 +993,34 @@ int plat_run_instance_manager(const char *executable)
             }
             if (was_searching) SDL_StartTextInput();
         } else if (command == HOST_MANAGER_START && !child && count) {
-            const int recovered = manager_recover_guest_tools(window, instance_path, message, sizeof message);
-            if (recovered == -2) { result = 0; break; }
-            if (recovered > 0) continue;
+            launch_id = shown[selected]->id;
+            resume = shown[selected]->suspended;
+        }
+        if (launch_id) {
             char directory[PATH_MAX];
+            int error = 0;
+            if (bebox_instance_path(directory, sizeof directory, root, launch_id) != 0 ||
+                bebox_instance_read_name(directory, running_name) != 0)
+                error = errno ? errno : ENOENT;
+            if (!error && resume) {
+                const int recovered = manager_recover_guest_tools(window, directory, message, sizeof message);
+                if (recovered == -2) { result = 0; break; }
+                if (recovered > 0) { running_name[0] = 0; continue; }
+            }
             child_ready = 0;
-            child_resuming = shown[selected]->suspended;
+            child_resuming = resume;
             startup_error[0] = 0;
-            const int error = bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0
-                ? errno : manager_spawn(&child, &startup_fd, executable, directory,
-                    child_resuming ? BEBOX_INSTANCE_RESUME_ARG : "-instance");
+            if (!error)
+                error = manager_spawn(&child, &startup_fd, executable, directory,
+                                      resume ? BEBOX_INSTANCE_RESUME_ARG : "-instance");
             if (error) {
                 child = 0;
+                running_name[0] = 0;
                 snprintf(message, sizeof message, "%s", error == EWOULDBLOCK
                          ? "This instance is already running." : "Could not launch the instance.");
             } else {
-                memcpy(running, shown[selected]->id, sizeof running);
-                memcpy(running_name, shown[selected]->name, sizeof running_name);
+                strcpy(running, launch_id);
+                if (!strcmp(failed_start, launch_id)) failed_start[0] = 0;
                 message[0] = 0;
             }
         }

@@ -103,7 +103,7 @@ def exercise(binary, image, work, env, *, offline):
             finally:
                 stop_child(proc)
 
-    def create(win, name, *, accelerated=False):
+    def create(win, name, *, accelerated=False, start_now=False):
         key(win, "ctrl+n")
         setup = window("New Blink603")
         assert window("Blink603 Instances") == win, "Setup hid the manager"
@@ -122,7 +122,10 @@ def exercise(binary, image, work, env, *, offline):
             click(setup, 588, 381)  # bbvideo
             click(setup, 588, 413)  # 1 TMU
         xdo("sleep", "0.5")
-        key(setup, "Return")
+        if start_now:
+            click(setup, 540, 401)
+        else:
+            key(setup, "Return")
         instance = wait_for(lambda: next((d for d in root.glob("instance-*")
                                           if (d / "name").exists() and
                                           (d / "name").read_text().strip() == name), None), name)
@@ -218,12 +221,31 @@ def exercise(binary, image, work, env, *, offline):
         assert not list(root.glob("instance-*")), "Hobbit accepted a PowerPC installation disc"
         click(setup, 423, 210)  # PowerPC BeBox
         xdo("sleep", "0.5")
-        click(setup, 535, 402)
+        click(setup, 370, 402)
         item = wait_for(lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
                         "switching back lost the selected disc")
         assert f'scsi3 = "{optical}"' in item.read_text()
         assert "cpu = 603" in item.read_text()
         return item.parent
+
+    def verify_create_and_start_failure(win):
+        key(win, "ctrl+n")
+        setup = window("New Blink603")
+        type_text(image)
+        xdo("sleep", "0.5")
+        click(setup, 540, 401)
+        config = wait_for(lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+                          "create and start did not publish the instance")
+        log = config.parent / "run.log"
+        wait_for(lambda: log.is_file() and "not a PEF container" in log.read_text(errors="replace"),
+                 "create and start did not attempt to boot the synthetic disk")
+        assert config.is_file() and (config.parent / "beos.img").is_file()
+        opened = Path(env["BLINK603_TEST_OPENED"])
+        def open_details_log():
+            click(win, 305, 217)
+            return opened.is_file() and unquote(urlsplit(opened.read_text().strip()).path) == str(log)
+        wait_for(open_details_log, "startup failure did not offer its run log in the instance details")
+        return config.parent
 
     if offline:
         verify_failed_suspend_shutdown()
@@ -240,6 +262,12 @@ def exercise(binary, image, work, env, *, offline):
             key(win, "Escape")
             assert proc.wait(timeout=5) == 0
             shutil.rmtree(model_checked)
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            failed_start = verify_create_and_start_failure(win)
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
+            shutil.rmtree(failed_start)
         with manager() as proc:
             win = window("Blink603 Instances")
             first = create(win, "BeOS A")
@@ -317,6 +345,16 @@ def exercise(binary, image, work, env, *, offline):
         click(preferences, 537, 146)
         wait_for(rom_preference.is_file, "firmware preference was not saved")
         assert rom_preference.read_text() == f"{firmware.resolve()}\n"
+
+    with manager() as proc:
+        win = window("Blink603 Instances")
+        started = create(win, "Start QA", start_now=True)
+        guest = window("Start QA - Blink603")
+        guest_pid = int(xdo("getwindowpid", guest))
+        proc.terminate()
+        assert proc.wait(timeout=8) == 0
+        assert not Path(f"/proc/{guest_pid}").exists()
+        shutil.rmtree(started)
 
     with manager() as proc:
         win = window("Blink603 Instances")

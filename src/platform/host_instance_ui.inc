@@ -20,6 +20,9 @@ static const struct settings_box manager_settings = {
 static const struct settings_box manager_more = {
     MANAGER_DETAIL_X + 216, MANAGER_DETAIL_ACTION_Y, 36, MANAGER_BUTTON_HEIGHT
 };
+static const struct settings_box manager_startup_log = {
+    MANAGER_DETAIL_X, 203, 114, MANAGER_BUTTON_HEIGHT
+};
 static const struct settings_box manager_search = {12, MANAGER_SEARCH_Y, 206, 28};
 
 struct manager_menu_item {
@@ -148,12 +151,13 @@ int host_manager_name_hit(int x, int y)
     return 0;
 }
 
-int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row)
+int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row, int has_startup_issue)
 {
     if (settings_contains(manager_new, x, y)) return HOST_MANAGER_NEW;
     if (settings_contains(manager_start, x, y)) return HOST_MANAGER_START;
     if (settings_contains(manager_settings, x, y)) return HOST_MANAGER_SETTINGS;
     if (settings_contains(manager_more, x, y)) return HOST_MANAGER_INSTANCE_MENU;
+    if (has_startup_issue && settings_contains(manager_startup_log, x, y)) return HOST_MANAGER_OPEN_LOG;
     if (settings_contains(manager_app_button(width), x, y)) return HOST_MANAGER_APP_MENU;
     if (settings_contains(manager_search, x, y)) return HOST_MANAGER_SEARCH;
     if (settings_contains(manager_library_button(height), x, y)) return HOST_MANAGER_LIBRARY_MENU;
@@ -367,6 +371,13 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
         }
     }
 
+    if (view->startup_issue) {
+        p.width = preview_left - 16;
+        heading(p, left, 106 + MANAGER_DETAIL_SHIFT, "Could not start", dialog_error);
+        dialog_message(p, left, 130 + MANAGER_DETAIL_SHIFT, 2, view->startup_issue);
+        manager_button(p, manager_startup_log, "Open run log", MANAGER_ICON_NONE, 0, 1);
+        return;
+    }
     const bebox_hardware_settings *hardware = view->hardware;
     if (!hardware) {
         text(p, left, 106 + MANAGER_DETAIL_SHIFT, "Could not read settings", dialog_error);
@@ -485,7 +496,7 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
     manager_draw_menu(p, view);
 }
 
-void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,
+void host_manager_draw_name(host_ui_canvas canvas, const char *name,
                             host_path_edit edit, const char *message)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_MANAGER_NAME_WIDTH,
@@ -496,7 +507,7 @@ void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,
     if (*message) text(p, MANAGER_MARGIN, 78, message, dialog_error);
     dialog_footer(p, MANAGER_NAME_BUTTON_Y);
     manager_button(p, manager_name_cancel, "Cancel", MANAGER_ICON_NONE, 0, 1);
-    manager_button(p, manager_name_save, rename ? "Save" : "Next...", MANAGER_ICON_NONE, 1, 1);
+    manager_button(p, manager_name_save, "Save", MANAGER_ICON_NONE, 1, 1);
 }
 
 static const struct settings_box preference_buttons[] = {

@@ -603,7 +603,8 @@ enum {
     MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 102, MANAGED_NAME_Y = 150,
     MANAGED_MODEL_Y = 196, MANAGED_HOBBIT_X = 486, MANAGED_MODEL_WIDTH = 128,
     MANAGED_ROWS_Y = 228, MANAGED_ADVANCED_Y = 329, MANAGED_GRAPHICS_Y = 367,
-    MANAGED_FIRMWARE_Y = 471
+    MANAGED_FIRMWARE_Y = 471, MANAGED_CANCEL_X = 217, MANAGED_CREATE_X = 319,
+    MANAGED_BOOT_X = 440, MANAGED_BOOT_WIDTH = 176
 };
 
 static unsigned setup_height(int managed, int advanced)
@@ -620,6 +621,7 @@ int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int m
 {
     if (row == HOST_SETUP_INSTALL) return managed && !setup->hobbit;
     if (row == HOST_SETUP_ADVANCED) return managed && !setup->hobbit;
+    if (row == HOST_SETUP_START_NOW) return managed;
     if (row == HOST_SETUP_IMPORT || row == HOST_SETUP_NAME ||
         row == HOST_SETUP_POWERPC || row == HOST_SETUP_HOBBIT) return managed;
     if (row == HOST_SETUP_PROCESSOR && setup->hobbit) return 0;
@@ -640,10 +642,13 @@ int host_setup_hit(int x, int y, int *direction, int managed, int advanced)
     const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, managed ? MANAGED_PATH_Y : SETUP_PATH_Y,
                                      HOST_SETUP_IMAGE, HOST_SETUP_BROWSE);
     if (path >= 0) return path;
-    if (dialog_hit(x, y, SETUP_CANCEL_X, action_y, 94, DIALOG_BUTTON_HEIGHT))
+    if (dialog_hit(x, y, managed ? MANAGED_CANCEL_X : SETUP_CANCEL_X, action_y, 94, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_CANCEL;
-    if (dialog_hit(x, y, SETUP_START_X, action_y, 152, DIALOG_BUTTON_HEIGHT))
+    if (dialog_hit(x, y, managed ? MANAGED_CREATE_X : SETUP_START_X, action_y,
+                   managed ? 113 : 152, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_START;
+    if (managed && dialog_hit(x, y, MANAGED_BOOT_X, action_y, MANAGED_BOOT_WIDTH, DIALOG_BUTTON_HEIGHT))
+        return HOST_SETUP_START_NOW;
     if (managed) {
         if (dialog_hit(x, y, SETUP_LEFT, MANAGED_NAME_Y,
                        width - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP, DIALOG_PATH_HEIGHT))
@@ -805,9 +810,18 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
     if (error && *error) dialog_line(p, SETUP_LEFT, action_y - (SETUP_ACTION_Y - SETUP_ERROR_Y), error, dialog_error);
 
     dialog_footer(p, action_y);
-    dialog_button(p, SETUP_CANCEL_X, action_y, 94, "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
-    dialog_button(p, SETUP_START_X, action_y, 152, managed ? "Create instance" : "Start Blink603",
-                  !preview || preview->ready, selected == HOST_SETUP_START, !preview || preview->ready);
+    dialog_button(p, managed ? MANAGED_CANCEL_X : SETUP_CANCEL_X, action_y, 94,
+                  "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
+    if (managed) {
+        dialog_button(p, MANAGED_CREATE_X, action_y, 113, "Create only", 0,
+                      selected == HOST_SETUP_START, preview->ready);
+        dialog_button(p, MANAGED_BOOT_X, action_y, MANAGED_BOOT_WIDTH,
+                      source == BEBOX_SETUP_SOURCE_CD ? "Create & Boot Installer" : "Import & Start",
+                      preview->ready, selected == HOST_SETUP_START_NOW, preview->ready);
+    } else {
+        dialog_button(p, SETUP_START_X, action_y, 152, "Start Blink603", 1,
+                      selected == HOST_SETUP_START, 1);
+    }
 }
 
 int host_setup_progress_cancel_hit(int x, int y, unsigned height)
@@ -853,6 +867,31 @@ void host_recovery_draw(host_ui_canvas canvas, const char *image,
 }
 
 #include "host_settings_ui.inc"
+static void dialog_message(struct panel p, unsigned x, unsigned y, unsigned lines, const char *message)
+{
+    const unsigned room = p.width - x - SETUP_LEFT;
+    for (; *message && lines; --lines, y += 18) {
+        char line[192];
+        size_t length = 0, word_end = 0;
+        while (message[length] && message[length] != '\n') {
+            const size_t next = dialog_next_char(message, length);
+            if (next >= sizeof line) break;
+            memcpy(line + length, message + length, next - length);
+            line[next] = 0;
+            if (text_width(line) > room) break;
+            if (message[length] == ' ') word_end = length;
+            length = next;
+        }
+        if (message[length] && message[length] != '\n' && message[length] != ' ' && word_end)
+            length = word_end;
+        line[length] = 0;
+        text(p, x, y, line, dialog_muted);
+        message += length;
+        while (*message == ' ') ++message;
+        if (*message == '\n') ++message;
+    }
+}
+
 #include "host_instance_ui.inc"
 
 enum {
@@ -939,37 +978,12 @@ int host_offer_hit(int x, int y, unsigned count)
     return offset % OFFER_STEP < OFFER_BUTTON_WIDTH ? offset / OFFER_STEP : -1;
 }
 
-static void offer_message(struct panel p, const char *message)
-{
-    const unsigned room = p.width - 2 * SETUP_LEFT;
-    for (unsigned y = 18; *message && y <= 90; y += 18) {
-        char line[192];
-        size_t length = 0, word_end = 0;
-        while (message[length] && message[length] != '\n') {
-            const size_t next = dialog_next_char(message, length);
-            if (next >= sizeof line) break;
-            memcpy(line + length, message + length, next - length);
-            line[next] = 0;
-            if (text_width(line) > room) break;
-            if (message[length] == ' ') word_end = length;
-            length = next;
-        }
-        if (message[length] && message[length] != '\n' && message[length] != ' ' && word_end)
-            length = word_end;
-        line[length] = 0;
-        text(p, SETUP_LEFT, y, line, dialog_muted);
-        message += length;
-        while (*message == ' ') ++message;
-        if (*message == '\n') ++message;
-    }
-}
-
 void host_offer_draw(host_ui_canvas canvas, const char *message,
                      const char *const *choices, unsigned count, unsigned selected, unsigned primary)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_OFFER_WIDTH, HOST_OFFER_HEIGHT, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
-    offer_message(p, message);
+    dialog_message(p, SETUP_LEFT, 18, 5, message);
     dialog_footer(p, OFFER_Y);
     const unsigned left = offer_left(count);
     for (unsigned i = 0; i < count; ++i)

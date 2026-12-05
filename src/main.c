@@ -2487,6 +2487,7 @@ cold_boot:
         if (!kbuf ||
             bfs_read_file(&vol, &ki, kbuf, ki.size, &kgot) != BFS_OK) {
             printf("hle: kernel_joe: cannot read (%u bytes)\n", ki.size);
+            bebox_report_startup("Could not read the BeOS kernel from the boot image.");
             free(kbuf);
             machine_free(&m);
             goto cold_boot_failed;
@@ -2547,6 +2548,7 @@ cold_boot:
 
         if (!resident_ok) {
             if (lrc == 0) fprintf(stderr, "hle: cannot place resident kernel metadata\n");
+            bebox_report_startup("Could not load the PowerPC BeOS kernel. Check the boot image.");
             machine_free(&m);
             goto cold_boot_failed;
         }

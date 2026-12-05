@@ -45,10 +45,10 @@ cmake --build --preset release
    virtual hard disk and mounts the disc from its current location. Choose
    **Import system disk** to copy an existing system disk into the instance folder.
    You can cancel the copy before the instance is added to the library.
-3. Edit the suggested instance name if needed. Choose **Create instance**,
-   select the new instance, and click **Start**.
-   If you started from an installation disc, install BeOS onto the virtual
-   hard disk from inside the guest.
+3. Edit the suggested name if needed. Choose **Create & Boot Installer** for a
+   disc or **Import & Start** for a system disk. **Create only** adds the
+   instance to the library for later. With an installation disc, install BeOS
+   onto the virtual hard disk from inside the guest.
 
 For **BeOS DR6**, open **Advanced settings…**, choose **S3 Vision864**, and
 select the BeBox 1.1d7 firmware folder containing `bootnub.rom` and

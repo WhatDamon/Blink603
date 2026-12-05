@@ -87,7 +87,7 @@ enum {
     HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_INSTALL, HOST_SETUP_IMPORT, HOST_SETUP_NAME,
     HOST_SETUP_POWERPC, HOST_SETUP_HOBBIT, HOST_SETUP_DISK,
     HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR, HOST_SETUP_ADVANCED, HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND, HOST_SETUP_FIRMWARE,
-    HOST_SETUP_CANCEL, HOST_SETUP_START, HOST_SETUP_ROWS
+    HOST_SETUP_CANCEL, HOST_SETUP_START, HOST_SETUP_START_NOW, HOST_SETUP_ROWS
 };
 enum { HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE, HOST_RECOVERY_CANCEL, HOST_RECOVERY_RETRY, HOST_RECOVERY_ROWS };
 typedef struct {
@@ -128,6 +128,7 @@ typedef struct {
     const bebox_instance *const *items;
     size_t total, count, offset, selected;
     const char *running, *running_name, *running_status, *message, *library, *instance_path, *query;
+    const char *startup_issue;
     host_path_edit search_edit;
     int searching, menu, menu_focus, can_add_cd;
     const bebox_hardware_settings *hardware;
@@ -135,14 +136,14 @@ typedef struct {
     host_manager_preview preview;
 } host_manager_view;
 unsigned host_manager_visible(unsigned height);
-int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row);
+int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *row, int has_startup_issue);
 int host_manager_name_hit(int x, int y);
 int host_manager_menu_hit(int menu, unsigned width, unsigned height, int x, int y);
 int host_manager_menu_action(int menu, unsigned row);
 int host_manager_menu_enabled(int action, int running, int has_instance, int can_add_cd);
 void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
                        const host_manager_view *view);
-void host_manager_draw_name(host_ui_canvas canvas, const char *name, int rename,
+void host_manager_draw_name(host_ui_canvas canvas, const char *name,
                             host_path_edit edit, const char *message);
 enum { HOST_PREFERENCES_WIDTH = 600, HOST_PREFERENCES_HEIGHT = 188 };
 enum {

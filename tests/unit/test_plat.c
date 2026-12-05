@@ -337,11 +337,13 @@ static void test_manager_layout(void)
 {
     enum { WIDTH = HOST_MANAGER_MIN_WIDTH, HEIGHT = HOST_MANAGER_MIN_HEIGHT };
     unsigned row = 0;
-    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 146, 24, &row), 0);
-    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 295, 107, &row), HOST_MANAGER_START);
-    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 405, 107, &row), HOST_MANAGER_SETTINGS);
-    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 482, 107, &row), HOST_MANAGER_INSTANCE_MENU);
-    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, WIDTH - 40, 23, &row), HOST_MANAGER_APP_MENU);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 146, 24, &row, 0), 0);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 295, 107, &row, 0), HOST_MANAGER_START);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 405, 107, &row, 0), HOST_MANAGER_SETTINGS);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 482, 107, &row, 0), HOST_MANAGER_INSTANCE_MENU);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 305, 217, &row, 0), 0);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, 305, 217, &row, 1), HOST_MANAGER_OPEN_LOG);
+    CHECK_EQ(host_manager_hit(WIDTH, HEIGHT, WIDTH - 40, 23, &row, 0), HOST_MANAGER_APP_MENU);
     CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_INSTANCE_MENU, WIDTH, HEIGHT, 441, 142),
              HOST_MANAGER_RENAME);
     CHECK_EQ(host_manager_menu_hit(HOST_MANAGER_INSTANCE_MENU, WIDTH, HEIGHT, 441, 168),
