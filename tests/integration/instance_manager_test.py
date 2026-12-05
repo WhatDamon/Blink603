@@ -123,16 +123,16 @@ def exercise(binary, image, work, env, *, offline):
         if name is None:
             name = "Setup test"
         else:
-            click(setup, 110, 156)
+            click(setup, 300, 168)
             key(setup, "ctrl+a")
             type_text(name)
         if accelerated:
-            click(setup, 95, 342)
-            click(setup, 588, 276)  # 64 MiB
-            click(setup, 588, 308)  # 603e
-            click(setup, 588, 381)  # bbvideo
-            click(setup, 588, 413)  # 1 TMU
-        x, y = (540 if start_now else 370), (556 if accelerated else 401)
+            click(setup, 95, 388)
+            click(setup, 600, 304)  # 64 MiB
+            click(setup, 600, 344)  # 603e
+            click(setup, 600, 432)  # bbvideo
+            click(setup, 600, 472)  # 1 TMU
+        x, y = (540 if start_now else 370), (582 if accelerated else 458)
         instance = submit_setup(setup, x, y, lambda: next((d for d in root.glob("instance-*")
                                                           if (d / "name").exists() and
                                                           (d / "name").read_text().strip() == name), None), name)
@@ -222,12 +222,12 @@ def exercise(binary, image, work, env, *, offline):
         key(win, "ctrl+n")
         setup = window("New Blink603")
         type_text(optical)
-        click(setup, 548, 210)  # Hobbit
+        click(setup, 520, 224)  # Hobbit
         xdo("sleep", "0.5")
-        click(setup, 535, 402)
+        click(setup, 535, 374)
         assert not list(root.glob("instance-*")), "Hobbit accepted a PowerPC installation disc"
-        click(setup, 423, 210)  # PowerPC BeBox
-        item = submit_setup(setup, 370, 402, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+        click(setup, 320, 224)  # PowerPC BeBox
+        item = submit_setup(setup, 370, 458, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
                             "switching back lost the selected disc")
         assert f'scsi3 = "{optical}"' in item.read_text()
         assert "cpu = 603" in item.read_text()
@@ -237,7 +237,7 @@ def exercise(binary, image, work, env, *, offline):
         key(win, "ctrl+n")
         setup = window("New Blink603")
         type_text(image)
-        config = submit_setup(setup, 540, 401, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+        config = submit_setup(setup, 540, 458, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
                               "create and start did not publish the instance")
         log = config.parent / "run.log"
         wait_for(lambda: log.is_file() and "not a PEF container" in log.read_text(errors="replace"),
@@ -671,13 +671,13 @@ def exercise(binary, image, work, env, *, offline):
         xdo("windowfocus", setup)
         click(setup, 100, 35)  # Install from optical media
         type_text(installer)
-        click(setup, 110, 156)
+        click(setup, 300, 168)
         key(setup, "ctrl+a")
         type_text("S3 setup")
-        click(setup, 95, 342)  # Advanced settings
-        click(setup, 367, 381)  # Display adapter
-        click(setup, 367, 413)  # 2 TMUs
-        created = submit_setup(setup, 370, 556, lambda: next((d for d in root.glob("instance-*")
+        click(setup, 95, 388)  # Advanced settings
+        click(setup, 240, 432)  # Display adapter (S3, which adds the firmware row)
+        click(setup, 240, 472)  # 2 TMUs
+        created = submit_setup(setup, 370, 622, lambda: next((d for d in root.glob("instance-*")
                                                             if (d / "name").is_file() and
                                                             (d / "name").read_text().strip() == "S3 setup"), None),
                                "S3 setup did not save the instance")

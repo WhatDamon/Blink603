@@ -1178,8 +1178,8 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     const int recovery = replacement != NULL;
     const int managed = instance_root != NULL;
     struct ui_dialog dialog;
-    const unsigned height = recovery ? HOST_RECOVERY_HEIGHT :
-                            managed ? HOST_SETUP_MANAGED_HEIGHT : HOST_SETUP_HEIGHT;
+    bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
+    const unsigned height = recovery ? HOST_RECOVERY_HEIGHT : host_setup_height(&setup, managed, 0);
     if (!ui_modal_open(&dialog, owner, recovery ? "Blink603 Installation CD" : "New Blink603",
                        HOST_SETUP_WIDTH, height)) return -1;
     const Uint32 id = SDL_GetWindowID(dialog.window);
@@ -1187,7 +1187,6 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     const SDL_bool text_was_active = SDL_IsTextInputActive();
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
     if (!text_was_active) SDL_StartTextInput();
-    bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
     host_path_edit edit = {0}, name_edit = {0};
     char name[BEBOX_INSTANCE_NAME_SIZE] = "";
     int custom_name = 0;
@@ -1255,7 +1254,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             .media_error = checked && check.result != 0,
             .ready = checked && check.result == 0 && bebox_instance_valid_name(name),
         };
-        const unsigned page_height = advanced ? HOST_SETUP_ADVANCED_HEIGHT : height;
+        const unsigned page_height = recovery ? height : host_setup_height(&setup, managed, advanced);
         if (dialog.height != page_height) {
             SDL_SetWindowSize(dialog.window, HOST_SETUP_WIDTH, (int)page_height);
             if (SDL_RenderSetLogicalSize(dialog.renderer, HOST_SETUP_WIDTH, (int)page_height) != 0) {
@@ -1298,7 +1297,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                    event.button.button == SDL_BUTTON_LEFT) {
             int direction = 0;
             const int hit = recovery ? host_recovery_hit(event.button.x, event.button.y)
-                                     : host_setup_hit(event.button.x, event.button.y, &direction, managed, advanced);
+                                     : host_setup_hit(event.button.x, event.button.y, &direction, &setup, managed, advanced);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed = hit;
                 pressed_direction = direction;
@@ -1320,7 +1319,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 edit.caret = host_path_caret_at(setup.image, edit, HOST_SETUP_WIDTH, event.button.x);
                 edit.all_selected = 0;
             } else if (selected == HOST_SETUP_NAME) {
-                name_edit.caret = host_path_caret_at(name, name_edit, HOST_SETUP_WIDTH, event.button.x);
+                name_edit.caret = host_setup_name_caret_at(name, name_edit, event.button.x);
                 name_edit.all_selected = 0;
             }
         } else if (event.type == SDL_KEYDOWN && event.key.windowID == id) {

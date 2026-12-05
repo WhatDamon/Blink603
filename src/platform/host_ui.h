@@ -81,8 +81,7 @@ host_ui_action host_ui_menu_hit(int x, int y);
 void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected);
 void plat_input_set_host_action(void *user, void (*handler)(void *, host_ui_action));
 
-enum { HOST_SETUP_WIDTH = 640, HOST_SETUP_HEIGHT = 392, HOST_RECOVERY_HEIGHT = 164,
-       HOST_SETUP_MANAGED_HEIGHT = 430, HOST_SETUP_ADVANCED_HEIGHT = 585 };
+enum { HOST_SETUP_WIDTH = 640, HOST_RECOVERY_HEIGHT = 164 };
 enum {
     HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_INSTALL, HOST_SETUP_IMPORT, HOST_SETUP_NAME,
     HOST_SETUP_POWERPC, HOST_SETUP_HOBBIT, HOST_SETUP_DISK,
@@ -95,6 +94,7 @@ typedef struct {
     int all_selected;
 } host_path_edit;
 size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
+size_t host_setup_name_caret_at(const char *name, host_path_edit edit, int x);
 typedef struct {
     const char *name, *media_status;
     host_path_edit name_edit;
@@ -155,8 +155,9 @@ enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
        HOST_ABOUT_ICON_Y = 24, HOST_ABOUT_ICON_SIZE = 64 };
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);
 int host_about_close_hit(int x, int y);
+unsigned host_setup_height(const bebox_machine_setup *setup, int managed, int advanced);
 /* direction is -1 or +1 on a hardware stepper, and 0 elsewhere. */
-int host_setup_hit(int x, int y, int *direction, int managed, int advanced);
+int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setup, int managed, int advanced);
 int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced);
 int host_recovery_hit(int x, int y);
 void host_recovery_draw(host_ui_canvas canvas, const char *image,

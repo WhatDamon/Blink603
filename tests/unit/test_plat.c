@@ -390,11 +390,44 @@ static void test_manager_layout(void)
     }
 }
 
+static void test_setup_layout(void)
+{
+    enum { WIDTH = HOST_SETUP_WIDTH, LEFT = 224, RIGHT = WIDTH - 24 };
+    const bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
+    const host_setup_preview preview = {.name = "Test instance", .media_status = ""};
+    const unsigned height = host_setup_height(&setup, 1, 0);
+    uint32_t (*pixels)[WIDTH] = calloc(height, sizeof *pixels);
+    CHECK(pixels != NULL);
+    if (!pixels) return;
+    host_setup_draw((host_ui_canvas){&pixels[0][0], WIDTH, 1}, &setup,
+                    HOST_SETUP_IMAGE, (host_path_edit){0}, &preview, "", 0);
+
+    /* The name, model and hardware rows share a control column and outer edge. */
+    const unsigned rows[] = {152, 208, 248, 288, 328};
+    const uint32_t background = pixels[0][0];
+    for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+        const unsigned y = rows[i];
+        CHECK(pixels[y][LEFT] != background);
+        CHECK(pixels[y + 31][RIGHT - 1] != background);
+        CHECK_EQ(pixels[y][LEFT - 1], background);
+        CHECK_EQ(pixels[y][RIGHT], background);
+        CHECK_EQ(pixels[y + 32][RIGHT - 1], background);
+    }
+
+    int direction = 0;
+    CHECK_EQ(host_setup_hit(RIGHT - 1, 165, &direction, &setup, 1, 0), HOST_SETUP_NAME);
+    CHECK_EQ(host_setup_hit(RIGHT - 1, 304, &direction, &setup, 1, 0), HOST_SETUP_MEMORY);
+    CHECK_EQ(direction, 1);
+    CHECK_EQ(host_setup_hit(RIGHT - 1, 320, &direction, &setup, 1, 0), -1);
+    free(pixels);
+}
+
 int main(void)
 {
     test_toolbar();
     test_hidpi_toolbar();
     test_manager_layout();
+    test_setup_layout();
     test_ticks();
     test_video();
     test_video_reopen();

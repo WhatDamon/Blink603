@@ -404,7 +404,8 @@ enum {
     SETUP_LEFT = DESKTOP_MARGIN, SETUP_PATH_Y = 36, SETUP_TOP = 82, SETUP_STEP = DESKTOP_CONTROL,
     SETUP_VALUE_X = 356, SETUP_VALUE_WIDTH = 254, SETUP_ARROW_WIDTH = 32,
     SETUP_CANCEL_X = 362, SETUP_START_X = 464,
-    SETUP_FIRMWARE_Y = 278, SETUP_ERROR_Y = 318, SETUP_ACTION_Y = 348, RECOVERY_ACTION_Y = 120,
+    SETUP_HEIGHT = 392, SETUP_FIRMWARE_Y = 278, SETUP_ERROR_Y = 318,
+    SETUP_ACTION_Y = 348, RECOVERY_ACTION_Y = 120,
     DIALOG_PATH_HEIGHT = DESKTOP_CONTROL, DIALOG_PATH_PAD = 12, DIALOG_BUTTON_HEIGHT = DESKTOP_CONTROL,
     DIALOG_BROWSE_WIDTH = 96, DIALOG_BROWSE_GAP = DESKTOP_GAP
 };
@@ -521,12 +522,11 @@ static size_t path_view_start(const char *path, size_t caret, unsigned room)
     return start;
 }
 
-size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x)
+static size_t dialog_caret_at(const char *path, host_path_edit edit, unsigned left, unsigned right, int x)
 {
-    const unsigned room = width - 2 * (SETUP_LEFT + DIALOG_PATH_PAD) -
-                          DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP;
+    const unsigned room = right - left - 2 * DIALOG_PATH_PAD;
     size_t start = path_view_start(path, edit.caret, room), offset = start;
-    const int target = x - SETUP_LEFT - DIALOG_PATH_PAD;
+    const int target = x - (int)left - DIALOG_PATH_PAD;
     if (target <= 0) return start;
     unsigned before = 0;
     while (path[offset]) {
@@ -539,12 +539,18 @@ size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width,
     return offset;
 }
 
-static void dialog_text_field(struct panel p, unsigned y, unsigned right, const char *path,
+size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x)
+{
+    return dialog_caret_at(path, edit, SETUP_LEFT,
+                           width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP, x);
+}
+
+static void dialog_text_field(struct panel p, unsigned left, unsigned y, unsigned right, const char *path,
                               const char *placeholder, host_path_edit edit, int focused)
 {
-    const unsigned x = SETUP_LEFT + DIALOG_PATH_PAD;
+    const unsigned x = left + DIALOG_PATH_PAD;
     const unsigned room = right - x - DIALOG_PATH_PAD;
-    dialog_box(p, SETUP_LEFT, y, right - SETUP_LEFT, DIALOG_PATH_HEIGHT,
+    dialog_box(p, left, y, right - left, DIALOG_PATH_HEIGHT,
                focused ? dialog_accent : dialog_border, dialog_bg);
     if (!*path && !focused) {
         text(p, x, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, placeholder, dialog_muted);
@@ -572,7 +578,7 @@ static void dialog_path(struct panel p, unsigned y, const char *path, const char
                         host_path_edit edit, int focused, int browse_focused)
 {
     const unsigned browse_x = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
-    dialog_text_field(p, y, browse_x - DIALOG_BROWSE_GAP, path, placeholder, edit, focused);
+    dialog_text_field(p, SETUP_LEFT, y, browse_x - DIALOG_BROWSE_GAP, path, placeholder, edit, focused);
     dialog_button(p, browse_x, y, DIALOG_BROWSE_WIDTH, "Browse...", 0, browse_focused, 1);
 }
 
@@ -599,22 +605,50 @@ static const char *const display_adapters[BEBOX_DISPLAY_COUNT] = {
 static const char *const voodoo_modes[BEBOX_VOODOO_MODE_COUNT] = {"Off", "1 TMU", "2 TMUs"};
 
 enum {
-    MANAGED_SOURCE_Y = 20, MANAGED_INSTALL_WIDTH = 158, MANAGED_IMPORT_X = 180,
-    MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 102, MANAGED_NAME_Y = 150,
-    MANAGED_MODEL_Y = 196, MANAGED_HOBBIT_X = 486, MANAGED_MODEL_WIDTH = 128,
-    MANAGED_ROWS_Y = 228, MANAGED_ADVANCED_Y = 329, MANAGED_GRAPHICS_Y = 367,
-    MANAGED_FIRMWARE_Y = 471, MANAGED_CANCEL_X = 217, MANAGED_CREATE_X = 319,
-    MANAGED_BOOT_X = 440, MANAGED_BOOT_WIDTH = 176
+    MANAGED_RIGHT = HOST_SETUP_WIDTH - SETUP_LEFT,
+    MANAGED_SOURCE_Y = 24, MANAGED_PATH_Y = MANAGED_SOURCE_Y + DESKTOP_CONTROL + DESKTOP_GAP,
+    MANAGED_SOURCE_WIDTH = (MANAGED_RIGHT - SETUP_LEFT - DESKTOP_GAP) / 2,
+    MANAGED_IMPORT_X = SETUP_LEFT + MANAGED_SOURCE_WIDTH + DESKTOP_GAP,
+    MANAGED_HELP_Y = MANAGED_PATH_Y + DESKTOP_CONTROL + DESKTOP_GAP,
+    MANAGED_STATUS_Y = MANAGED_HELP_Y + DESKTOP_TEXT_HEIGHT + 4,
+    MANAGED_NAME_Y = MANAGED_STATUS_Y + DESKTOP_TEXT_HEIGHT + 12,
+    MANAGED_DIVIDER_Y = MANAGED_NAME_Y + DESKTOP_CONTROL + 12,
+    MANAGED_VALUE_X = 224, MANAGED_VALUE_WIDTH = MANAGED_RIGHT - MANAGED_VALUE_X,
+    MANAGED_MODEL_Y = MANAGED_DIVIDER_Y + 12,
+    MANAGED_MODEL_WIDTH = (MANAGED_VALUE_WIDTH - DESKTOP_GAP) / 2,
+    MANAGED_HOBBIT_X = MANAGED_VALUE_X + MANAGED_MODEL_WIDTH + DESKTOP_GAP,
+    MANAGED_ROW_STEP = DESKTOP_CONTROL + DESKTOP_GAP,
+    MANAGED_ROWS_Y = MANAGED_MODEL_Y + MANAGED_ROW_STEP,
+    MANAGED_ADVANCED_Y = MANAGED_ROWS_Y + 3 * MANAGED_ROW_STEP + 4,
+    MANAGED_ADVANCED_WIDTH = 177, MANAGED_GRAPHICS_Y = MANAGED_ADVANCED_Y + MANAGED_ROW_STEP + 4,
+    MANAGED_FIRMWARE_Y = MANAGED_GRAPHICS_Y + 3 * MANAGED_ROW_STEP,
+    MANAGED_BOOT_WIDTH = 176, MANAGED_CREATE_WIDTH = 112, MANAGED_CANCEL_WIDTH = 94,
+    MANAGED_BOOT_X = MANAGED_RIGHT - MANAGED_BOOT_WIDTH,
+    MANAGED_CREATE_X = MANAGED_BOOT_X - DESKTOP_GAP - MANAGED_CREATE_WIDTH,
+    MANAGED_CANCEL_X = MANAGED_CREATE_X - DESKTOP_GAP - MANAGED_CANCEL_WIDTH
 };
 
-static unsigned setup_height(int managed, int advanced)
+size_t host_setup_name_caret_at(const char *name, host_path_edit edit, int x)
 {
-    return managed ? (advanced ? HOST_SETUP_ADVANCED_HEIGHT : HOST_SETUP_MANAGED_HEIGHT) : HOST_SETUP_HEIGHT;
+    return dialog_caret_at(name, edit, MANAGED_VALUE_X, MANAGED_RIGHT, x);
+}
+
+unsigned host_setup_height(const bebox_machine_setup *setup, int managed, int advanced)
+{
+    if (!managed) return SETUP_HEIGHT;
+    unsigned last_row = MANAGED_ADVANCED_Y;
+    if (setup->hobbit)
+        last_row = MANAGED_ROWS_Y + MANAGED_ROW_STEP;
+    else if (advanced)
+        last_row = host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced) ?
+                   MANAGED_FIRMWARE_Y : MANAGED_FIRMWARE_Y - MANAGED_ROW_STEP;
+    /* Reserve a line for submission errors above the footer. */
+    return last_row + DESKTOP_CONTROL + 38 + (SETUP_HEIGHT - SETUP_ACTION_Y);
 }
 
 static unsigned setup_action_y(unsigned height)
 {
-    return height - (HOST_SETUP_HEIGHT - SETUP_ACTION_Y);
+    return height - (SETUP_HEIGHT - SETUP_ACTION_Y);
 }
 
 int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced)
@@ -634,53 +668,62 @@ int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int m
                               row != HOST_SETUP_VOODOO && row != HOST_SETUP_SOUND);
 }
 
-int host_setup_hit(int x, int y, int *direction, int managed, int advanced)
+int host_setup_hit(int x, int y, int *direction, const bebox_machine_setup *setup, int managed, int advanced)
 {
     const int width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
     if (direction) *direction = 0;
-    const unsigned action_y = setup_action_y(setup_height(managed, advanced));
+    const unsigned action_y = setup_action_y(host_setup_height(setup, managed, advanced));
     const int path = dialog_path_hit(x, y, HOST_SETUP_WIDTH, managed ? MANAGED_PATH_Y : SETUP_PATH_Y,
                                      HOST_SETUP_IMAGE, HOST_SETUP_BROWSE);
     if (path >= 0) return path;
-    if (dialog_hit(x, y, managed ? MANAGED_CANCEL_X : SETUP_CANCEL_X, action_y, 94, DIALOG_BUTTON_HEIGHT))
+    if (dialog_hit(x, y, managed ? MANAGED_CANCEL_X : SETUP_CANCEL_X, action_y,
+                   managed ? MANAGED_CANCEL_WIDTH : 94, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_CANCEL;
     if (dialog_hit(x, y, managed ? MANAGED_CREATE_X : SETUP_START_X, action_y,
-                   managed ? 113 : 152, DIALOG_BUTTON_HEIGHT))
+                   managed ? MANAGED_CREATE_WIDTH : 152, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_START;
     if (managed && dialog_hit(x, y, MANAGED_BOOT_X, action_y, MANAGED_BOOT_WIDTH, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_START_NOW;
     if (managed) {
-        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_NAME_Y,
-                       width - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP, DIALOG_PATH_HEIGHT))
+        if (dialog_hit(x, y, MANAGED_VALUE_X, MANAGED_NAME_Y, MANAGED_VALUE_WIDTH, DIALOG_PATH_HEIGHT))
             return HOST_SETUP_NAME;
-        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_INSTALL_WIDTH, DIALOG_BUTTON_HEIGHT))
+        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_SOURCE_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_INSTALL;
-        if (dialog_hit(x, y, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, DIALOG_BUTTON_HEIGHT))
+        if (dialog_hit(x, y, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, MANAGED_SOURCE_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_IMPORT;
-        if (dialog_hit(x, y, SETUP_VALUE_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, DIALOG_BUTTON_HEIGHT))
+        if (dialog_hit(x, y, MANAGED_VALUE_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_POWERPC;
         if (dialog_hit(x, y, MANAGED_HOBBIT_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_HOBBIT;
-        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_ADVANCED_Y, 177, DIALOG_BUTTON_HEIGHT))
+        if (!setup->hobbit && dialog_hit(x, y, SETUP_LEFT, MANAGED_ADVANCED_Y,
+                                         MANAGED_ADVANCED_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_ADVANCED;
     }
-    if (dialog_hit(x, y, HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH,
-                   managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y, DIALOG_BROWSE_WIDTH,
-                   DIALOG_BUTTON_HEIGHT))
+    if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced) &&
+        dialog_hit(x, y, HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH,
+                   managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y, DIALOG_BROWSE_WIDTH, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_FIRMWARE;
     const int top = managed ? MANAGED_ROWS_Y : SETUP_TOP;
+    const int step = managed ? MANAGED_ROW_STEP : SETUP_STEP;
     const int graphics_top = managed ? MANAGED_GRAPHICS_Y : top + 3 * SETUP_STEP;
+    const int value_left = managed ? MANAGED_VALUE_X : SETUP_VALUE_X;
+    const int value_width = managed ? MANAGED_VALUE_WIDTH : SETUP_VALUE_WIDTH;
+    const int hit_left = managed ? value_left : SETUP_LEFT;
+    const int hit_width = managed ? value_width : width;
     int row = -1;
-    if (dialog_hit(x, y, SETUP_LEFT, top, width, 3 * SETUP_STEP))
-        row = HOST_SETUP_DISK + (y - top) / SETUP_STEP;
-    else if ((!managed || advanced) && dialog_hit(x, y, SETUP_LEFT, graphics_top, width, 3 * SETUP_STEP))
-        row = HOST_SETUP_GRAPHICS + (y - graphics_top) / SETUP_STEP;
+    if (dialog_hit(x, y, hit_left, top, hit_width, (managed && setup->hobbit ? 2 : 3) * step)) {
+        if (!managed || (y - top) % step < DESKTOP_CONTROL)
+            row = HOST_SETUP_DISK + (y - top) / step;
+    } else if ((!managed || (advanced && !setup->hobbit)) &&
+               dialog_hit(x, y, hit_left, graphics_top, hit_width, 3 * step)) {
+        if (!managed || (y - graphics_top) % step < DESKTOP_CONTROL)
+            row = HOST_SETUP_GRAPHICS + (y - graphics_top) / step;
+    }
     if (row < 0) return row;
     if (direction) {
-        if (x >= SETUP_VALUE_X && x < SETUP_VALUE_X + SETUP_ARROW_WIDTH)
+        if (x >= value_left && x < value_left + SETUP_ARROW_WIDTH)
             *direction = -1;
-        if (x >= SETUP_VALUE_X + SETUP_VALUE_WIDTH - SETUP_ARROW_WIDTH &&
-            x < SETUP_VALUE_X + SETUP_VALUE_WIDTH)
+        if (x >= value_left + value_width - SETUP_ARROW_WIDTH && x < value_left + value_width)
             *direction = 1;
     }
     return row;
@@ -703,17 +746,17 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
                      const char *error, int advanced)
 {
     const int managed = preview != NULL;
-    const unsigned height = setup_height(managed, advanced);
+    const unsigned height = host_setup_height(setup, managed, advanced);
     const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     bebox_setup_source source = setup->source;
     if (source == BEBOX_SETUP_SOURCE_AUTO && *setup->image)
         source = bebox_path_is_cd(setup->image) ? BEBOX_SETUP_SOURCE_CD : BEBOX_SETUP_SOURCE_DISK;
     if (managed) {
-        dialog_button(p, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_INSTALL_WIDTH, "Install from CD",
+        dialog_button(p, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_SOURCE_WIDTH, "Install from CD",
                       source == BEBOX_SETUP_SOURCE_CD && !setup->hobbit,
                       selected == HOST_SETUP_INSTALL, !setup->hobbit);
-        dialog_button(p, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, "Import system disk",
+        dialog_button(p, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, MANAGED_SOURCE_WIDTH, "Import system disk",
                       source == BEBOX_SETUP_SOURCE_DISK, selected == HOST_SETUP_IMPORT, 1);
     } else {
         text(p, SETUP_LEFT, 14, "Boot image", dialog_ink);
@@ -729,17 +772,17 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
             ? "Creates a blank disk and mounts the CD from its current location."
             : source == BEBOX_SETUP_SOURCE_DISK
             ? "Copies the system disk into this instance."
-            : "Choose a source or enter the path to an image.";
+            : "Drop an image here or browse for a file.";
         text(p, SETUP_LEFT, MANAGED_HELP_Y, help, dialog_muted);
         if (*preview->media_status)
-            dialog_line(p, SETUP_LEFT, MANAGED_HELP_Y + 15, preview->media_status,
+            dialog_line(p, SETUP_LEFT, MANAGED_STATUS_Y, preview->media_status,
                         preview->media_error ? dialog_error : dialog_muted);
-        text(p, SETUP_LEFT, MANAGED_NAME_Y - 17, "Instance name", dialog_ink);
-        const unsigned right = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP;
-        dialog_text_field(p, MANAGED_NAME_Y, right, preview->name, "From selected image",
+        text(p, SETUP_LEFT, MANAGED_NAME_Y + 8, "Instance name", dialog_ink);
+        dialog_text_field(p, MANAGED_VALUE_X, MANAGED_NAME_Y, MANAGED_RIGHT, preview->name, "From selected image",
                           preview->name_edit, selected == HOST_SETUP_NAME);
+        rectangle(p, SETUP_LEFT, MANAGED_DIVIDER_Y, MANAGED_RIGHT - SETUP_LEFT, 1, dialog_border);
         text(p, SETUP_LEFT, MANAGED_MODEL_Y + 8, "Machine model", dialog_ink);
-        dialog_button(p, SETUP_VALUE_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, "PowerPC BeBox",
+        dialog_button(p, MANAGED_VALUE_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, "PowerPC BeBox",
                       !setup->hobbit, selected == HOST_SETUP_POWERPC, 1);
         dialog_button(p, MANAGED_HOBBIT_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, "Hobbit",
                       setup->hobbit, selected == HOST_SETUP_HOBBIT, 1);
@@ -765,37 +808,45 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
     const unsigned controls[] = {HOST_SETUP_DISK, HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR,
                                  HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND};
     const unsigned count = setup->hobbit ? 2 : managed && !advanced ? 3 : sizeof controls / sizeof controls[0];
+    const unsigned value_x = managed ? MANAGED_VALUE_X : SETUP_VALUE_X;
+    const unsigned value_w = managed ? MANAGED_VALUE_WIDTH : SETUP_VALUE_WIDTH;
+    const unsigned value_h = managed ? DESKTOP_CONTROL : SETUP_STEP - 5;
     for (unsigned i = 0; i < count; ++i) {
-        const unsigned y = !managed ? SETUP_TOP + SETUP_STEP * i :
-            i < 3 ? MANAGED_ROWS_Y + SETUP_STEP * i : MANAGED_GRAPHICS_Y + SETUP_STEP * (i - 3);
+        const unsigned y = !managed ? SETUP_TOP + SETUP_STEP * i + 2 :
+            i < 3 ? MANAGED_ROWS_Y + MANAGED_ROW_STEP * i : MANAGED_GRAPHICS_Y + MANAGED_ROW_STEP * (i - 3);
+        const unsigned text_y = y + (value_h - DESKTOP_TEXT_HEIGHT) / 2;
         const unsigned row = controls[i];
         const int enabled = host_setup_row_enabled(row, setup, managed, advanced);
         const int focused = enabled && selected == row;
-        text(p, SETUP_LEFT, y + 7, names[i], focused ? dialog_accent : enabled ? dialog_ink : dialog_muted);
-        dialog_box(p, SETUP_VALUE_X, y + 2, SETUP_VALUE_WIDTH, SETUP_STEP - 5,
+        text(p, SETUP_LEFT, text_y, names[i], focused ? dialog_accent : enabled ? dialog_ink : dialog_muted);
+        dialog_box(p, value_x, y, value_w, value_h,
                    focused ? dialog_accent : dialog_border, focused ? dialog_selected : dialog_control);
         const unsigned value_width = text_width(values[i]);
-        text(p, SETUP_VALUE_X + (SETUP_VALUE_WIDTH - value_width) / 2, y + 7, values[i],
+        text(p, value_x + (value_w - value_width) / 2, text_y, values[i],
              enabled ? dialog_ink : dialog_muted);
         if (!enabled) continue;
-        rectangle(p, SETUP_VALUE_X + SETUP_ARROW_WIDTH, y + 3, 1, SETUP_STEP - 7, dialog_border);
-        rectangle(p, SETUP_VALUE_X + SETUP_VALUE_WIDTH - SETUP_ARROW_WIDTH - 1,
-                  y + 3, 1, SETUP_STEP - 7, dialog_border);
-        text(p, SETUP_VALUE_X + 12, y + 7, "<", dialog_accent);
-        text(p, SETUP_VALUE_X + 232, y + 7, ">", dialog_accent);
+        rectangle(p, value_x + SETUP_ARROW_WIDTH, y + 1, 1, value_h - 2, dialog_border);
+        rectangle(p, value_x + value_w - SETUP_ARROW_WIDTH - 1, y + 1, 1, value_h - 2, dialog_border);
+        text(p, value_x + (SETUP_ARROW_WIDTH - text_width("<")) / 2, text_y, "<", dialog_accent);
+        text(p, value_x + value_w - (SETUP_ARROW_WIDTH + text_width(">")) / 2, text_y, ">", dialog_accent);
     }
     if (managed && !setup->hobbit)
-        dialog_button(p, SETUP_LEFT, MANAGED_ADVANCED_Y, 177,
-                      advanced ? "Hide advanced" : "Advanced settings...", 0,
+        dialog_button(p, SETUP_LEFT, MANAGED_ADVANCED_Y, MANAGED_ADVANCED_WIDTH,
+                      advanced ? "Hide advanced settings" : "Advanced settings", 0,
                       selected == HOST_SETUP_ADVANCED, 1);
     if (host_setup_row_enabled(HOST_SETUP_FIRMWARE, setup, managed, advanced)) {
         const unsigned firmware_y = managed ? MANAGED_FIRMWARE_Y : SETUP_FIRMWARE_Y;
         const unsigned browse_x = HOST_SETUP_WIDTH - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
         text(p, SETUP_LEFT, firmware_y + 8, "BeBox firmware", dialog_ink);
         struct panel path = p;
-        path.width = browse_x - DESKTOP_GAP;
-        const unsigned x = 145;
-        const char *folder = *setup->firmware ? setup->firmware : "Folder with bootnub.rom and bootmain.rom";
+        const unsigned field_right = browse_x - DESKTOP_GAP;
+        path.width = field_right - (managed ? DIALOG_PATH_PAD : 0);
+        const unsigned x = managed ? MANAGED_VALUE_X + DIALOG_PATH_PAD : 145;
+        const char *folder = *setup->firmware ? setup->firmware :
+            managed ? "Select a BeBox ROM folder" : "Folder with bootnub.rom and bootmain.rom";
+        if (managed)
+            dialog_box(p, MANAGED_VALUE_X, firmware_y, field_right - MANAGED_VALUE_X,
+                       DIALOG_PATH_HEIGHT, dialog_border, dialog_bg);
         const size_t tail = path_view_start(folder, strlen(folder), path.width - x - text_width("..."));
         if (text_width(folder) > path.width - x) {
             text(path, x, firmware_y + 8, "...", dialog_muted);
@@ -810,10 +861,10 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
     if (error && *error) dialog_line(p, SETUP_LEFT, action_y - (SETUP_ACTION_Y - SETUP_ERROR_Y), error, dialog_error);
 
     dialog_footer(p, action_y);
-    dialog_button(p, managed ? MANAGED_CANCEL_X : SETUP_CANCEL_X, action_y, 94,
+    dialog_button(p, managed ? MANAGED_CANCEL_X : SETUP_CANCEL_X, action_y, MANAGED_CANCEL_WIDTH,
                   "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
     if (managed) {
-        dialog_button(p, MANAGED_CREATE_X, action_y, 113, "Create only", 0,
+        dialog_button(p, MANAGED_CREATE_X, action_y, MANAGED_CREATE_WIDTH, "Create only", 0,
                       selected == HOST_SETUP_START, preview->ready);
         dialog_button(p, MANAGED_BOOT_X, action_y, MANAGED_BOOT_WIDTH,
                       source == BEBOX_SETUP_SOURCE_CD ? "Create & Boot Installer" : "Import & Start",
