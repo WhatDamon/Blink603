@@ -246,6 +246,61 @@ static void test_blit(void)
     bbvideo_free(&b);
 }
 
+static void test_blit_overlaps_and_clipping(void)
+{
+    bbvideo_dev b;
+    if (setup(&b) != 0) { CHECK(0); return; }
+
+    /* The recorded Tracker blit plus other directions and clipped rectangles. */
+    static const int32_t blits[][10] = {
+        {97, 62, 106, 71, 340, 240},
+        {106, 71, 97, 62, 340, 240},
+        {97, 62, 106, 62, 340, 240},
+        {106, 62, 97, 62, 340, 240},
+        {20, 210, 12, 213, 50, 30},
+        {-3, -2, 0, 1, 14, 12},
+        {3, 2, -3, -2, 14, 12},
+        {1018, 755, 1010, 760, 24, 24},
+        {1010, 760, 1018, 755, 24, 24},
+        {1024, 10, 10, 20, 10, 5},
+        {10, 20, 10, INT32_MIN, 5, 5},
+    };
+    put_reg(&b, BBV_REG_WIDTH, 1024);
+    put_reg(&b, BBV_REG_HEIGHT, 768);
+    put_reg(&b, BBV_REG_START, 4096);
+    bbvideo_mode m;
+    if (bbvideo_mode_of(&b, &m) != 0) { CHECK(0); bbvideo_free(&b); return; }
+
+    uint32_t *pixels = (uint32_t *)(b.vram + m.start);
+    const size_t count = (size_t)m.width * m.height;
+    uint32_t *expected = malloc(count * sizeof *expected);
+    CHECK(expected != NULL);
+    if (!expected) { bbvideo_free(&b); return; }
+    for (size_t i = 0; i < sizeof blits / sizeof blits[0]; ++i) {
+        for (size_t j = 0; j < count; ++j)
+            pixels[j] = expected[j] = (uint32_t)j + 1;
+
+        const int32_t *args = blits[i];
+        for (int row = 0; row < args[5]; ++row) {
+            const int64_t sy = (int64_t)args[1] + row, dy = (int64_t)args[3] + row;
+            if (sy < 0 || sy >= m.height || dy < 0 || dy >= m.height) continue;
+            for (int col = 0; col < args[4]; ++col) {
+                const int64_t sx = (int64_t)args[0] + col, dx = (int64_t)args[2] + col;
+                if (sx < 0 || sx >= m.width || dx < 0 || dx >= m.width) continue;
+                expected[dy * m.width + dx] = pixels[sy * m.width + sx];
+            }
+        }
+        command(&b, BBV_CMD_BLIT, args);
+        if (memcmp(pixels, expected, count * sizeof *expected) != 0) {
+            fprintf(stderr, "FAIL blit (%d,%d) to (%d,%d), %dx%d\n",
+                    args[0], args[1], args[2], args[3], args[4], args[5]);
+            failures++;
+        }
+    }
+    free(expected);
+    bbvideo_free(&b);
+}
+
 static void test_cursor(void)
 {
     bbvideo_dev b;
@@ -350,6 +405,7 @@ int main(void)
     test_invert();
     test_line();
     test_blit();
+    test_blit_overlaps_and_clipping();
     test_cursor();
     test_ports();
     test_render();

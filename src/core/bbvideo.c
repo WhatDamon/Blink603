@@ -141,39 +141,46 @@ static void bbv_cmd_invert(bbvideo_dev *b, const bbvideo_mode *m,
     }
 }
 
+/* Clip the shared interval, so a pixel retains the same source-to-destination offset. */
+static int bbv_blit_clip_axis(int *src, int *dst, int count, int limit)
+{
+    int64_t first = 0;
+    int64_t end = count;
+    const int64_t src_first = -(int64_t)*src;
+    const int64_t dst_first = -(int64_t)*dst;
+    const int64_t src_end = (int64_t)limit - *src;
+    const int64_t dst_end = (int64_t)limit - *dst;
+
+    if (src_first > first) first = src_first;
+    if (dst_first > first) first = dst_first;
+    if (src_end < end) end = src_end;
+    if (dst_end < end) end = dst_end;
+    if (first >= end) return 0;
+
+    *src = (int)((int64_t)*src + first);
+    *dst = (int)((int64_t)*dst + first);
+    return (int)(end - first);
+}
+
 static void bbv_cmd_blit(bbvideo_dev *b, const bbvideo_mode *m,
                          int sx, int sy, int dx, int dy, int w, int h)
 {
     const int bpp = bbv_bytes_per_pixel(m->depth);
     if (bpp == 0 || w <= 0 || h <= 0) return;
 
-    /* Clip both surfaces while keeping the source and destination aligned. */
-    int x0 = 0, y0 = 0;
-    if (dx < 0) { x0 = -dx; dx = 0; }
-    if (dy < 0) { y0 = -dy; dy = 0; }
+    w = bbv_blit_clip_axis(&sx, &dx, w, (int)m->width);
+    h = bbv_blit_clip_axis(&sy, &dy, h, (int)m->height);
+    if (!w || !h) return;
 
-    int maxw = (int)m->width  - dx;
-    int maxh = (int)m->height - dy;
-    if (maxw <= 0 || maxh <= 0) return;
-
-    if (w - x0 < maxw) maxw = w - x0;
-    if (h - y0 < maxh) maxh = h - y0;
-    if (maxw <= 0 || maxh <= 0) return;
-
-    /* Use memmove for horizontal overlap and choose row order for vertical overlap. */
-    for (int row = 0; row < maxh; row++) {
-        int syy = sy + y0 + row;
-        int dyy = dy + row;
-        if (syy < 0 || (uint32_t)syy >= m->height) continue;
-
-        uint64_t soff = (uint64_t)m->start + (uint64_t)m->pitch * (uint64_t)syy
-                      + (uint64_t)bpp * (uint64_t)(sx + x0);
-        uint64_t doff = (uint64_t)m->start + (uint64_t)m->pitch * (uint64_t)dyy
-                      + (uint64_t)bpp * (uint64_t)dx;
-        size_t   n    = (size_t)bpp * (size_t)maxw;
-
-        if (soff + n > b->vram_size || doff + n > b->vram_size) continue;
-        memmove(b->vram + doff, b->vram + soff, n);
+    /* Copy downward moves bottom-up before their destination overwrites a source row.
+     * memmove handles overlapping pixels within a single row. */
+    const int bottom_up = dy > sy && dy < sy + h;
+    const size_t bytes = (size_t)bpp * w;
+    for (int i = 0; i < h; i++) {
+        const int row = bottom_up ? h - 1 - i : i;
+        const size_t src = m->start + (size_t)m->pitch * (sy + row) + (size_t)bpp * sx;
+        const size_t dst = m->start + (size_t)m->pitch * (dy + row) + (size_t)bpp * dx;
+        memmove(b->vram + dst, b->vram + src, bytes);
     }
 }
 
