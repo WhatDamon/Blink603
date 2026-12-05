@@ -199,7 +199,9 @@ def exercise(binary, image, work, env, *, offline):
             placeholder.mkdir()
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")
-        key(settings, "Right", "ctrl+shift+Tab", "Down", "Down", "Left", "Down", "Return")
+        key(settings, "Right")
+        click(settings, 80, 282)  # Runtime
+        key(settings, "Down", "Down", "Left", "Down", "Return")
         wait_for(lambda: "ram = 48" in (first / "bebox.cfg").read_text(), "offline hardware save")
         assert "volume = 95" in (first / "bebox.cfg").read_text()
         assert [line for line in (first / "bebox.cfg").read_text().splitlines()
@@ -287,11 +289,10 @@ def exercise(binary, image, work, env, *, offline):
             return opened.is_file() and unquote(urlsplit(opened.read_text().strip()).path) == str(log)
         wait_for(open_details_log, "startup failure did not offer its run log in the instance details")
         click(win, 427, 217)
-        boot_settings = window("Boot Settings")
-        key(boot_settings, "Right", "Return")
-        targets = window("Boot Target")
-        key(targets, "Right", "Return")
-        assert "boot_disk_only = yes" in config.read_text()
+        boot_settings = window("Blink603 Instance Settings")
+        click(boot_settings, 650, 148)  # Hard Disks Only
+        click(boot_settings, 660, 420)
+        wait_for(lambda: "boot_disk_only = yes" in config.read_text(), "boot target save")
         return config.parent
 
     def verify_firmware_boot(win):

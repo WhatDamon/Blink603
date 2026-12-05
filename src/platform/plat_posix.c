@@ -1597,6 +1597,7 @@ static int hardware_binary_choice(int current, int direction, int choice)
 static void change_hardware_setting(bebox_hardware_settings *settings, host_settings_mode mode,
                                     host_hardware_page page, unsigned row, int direction, int coarse, int choice)
 {
+    (void)mode;
     if (page == HOST_HARDWARE_NETWORK && row == 0) {
         settings->net = hardware_binary_choice(settings->net, direction, choice);
         if (!settings->net) {
@@ -1637,16 +1638,7 @@ static void change_hardware_setting(bebox_hardware_settings *settings, host_sett
         settings->ram_mb = bebox_hardware_step_ram(settings->hobbit, settings->ram_mb, direction);
         break;
     case HOST_MACHINE_CPU: {
-        if (mode != HOST_SETTINGS_STOPPED) {
-            settings->cpu_603e = hardware_binary_choice(settings->cpu_603e, direction, choice);
-            break;
-        }
-        const int current = settings->hobbit ? HOST_CPU_HOBBIT : settings->cpu_603e ? HOST_CPU_603E : HOST_CPU_603;
-        const int cpu = choice >= 0 ? choice : (current + (direction < 0 ? HOST_CPU_COUNT - 1 : 1)) % HOST_CPU_COUNT;
-        settings->hobbit = cpu == HOST_CPU_HOBBIT;
-        settings->cpu_603e = cpu == HOST_CPU_603E;
-        if (!bebox_hardware_ram_valid(settings->hobbit, settings->ram_mb))
-            settings->ram_mb = settings->hobbit ? 32 : 16;
+        settings->cpu_603e = hardware_binary_choice(settings->cpu_603e, direction, choice);
         break;
     }
     case HOST_MACHINE_DISPLAY: {
@@ -1666,6 +1658,10 @@ static void change_hardware_setting(bebox_hardware_settings *settings, host_sett
 static char *hardware_text_field(bebox_hardware_settings *settings, host_hardware_page page,
                                  unsigned row, size_t *capacity)
 {
+    if (page == HOST_HARDWARE_BOOT && row == HOST_BOOT_ROM_SOURCE && !settings->hobbit) {
+        *capacity = sizeof settings->rom;
+        return settings->rom;
+    }
     if (page == HOST_HARDWARE_NETWORK && row == 1) {
         *capacity = sizeof settings->tap;
         return settings->tap;
@@ -1730,7 +1726,13 @@ static void change_instance_settings(bebox_hardware_settings *hardware, bebox_li
                                      host_settings_mode mode, host_hardware_page page, unsigned row, int direction,
                                      int coarse, int choice)
 {
-    if (page != HOST_HARDWARE_RUNTIME) {
+    if (page == HOST_HARDWARE_BOOT) {
+        if (row == HOST_BOOT_METHOD && !hardware->hobbit)
+            hardware->boot = hardware_binary_choice(hardware->boot == BEBOX_BOOT_ROM, direction, choice)
+                ? BEBOX_BOOT_ROM : BEBOX_BOOT_DIRECT;
+        else if (row == HOST_BOOT_TARGET)
+            hardware->boot_disk_only = hardware_binary_choice(hardware->boot_disk_only, direction, choice);
+    } else if (page != HOST_HARDWARE_RUNTIME) {
         change_hardware_setting(hardware, mode, page, row, direction, coarse, choice);
     } else if (row == HOST_LIVE_SPEED) {
         runtime->fast = hardware_binary_choice(runtime->fast, direction, choice);
@@ -1743,7 +1745,8 @@ static void change_instance_settings(bebox_hardware_settings *hardware, bebox_li
 
 static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *settings,
                                  bebox_live_settings *runtime, host_settings_mode mode,
-                                 const char *directory, const char *config, int (*interrupted)(void))
+                                 host_hardware_page initial_page, const char *directory, const char *config,
+                                 int (*interrupted)(void))
 {
     if (!owner || !settings || (mode == HOST_SETTINGS_RUNNING && settings->hobbit)) return -1;
     if (interrupted && interrupted()) return -2;
@@ -1752,7 +1755,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     bebox_live_settings candidate_runtime = runtime ? *runtime : (bebox_live_settings){0};
 
     const int width = HOST_HARDWARE_WIDTH;
-    host_hardware_page page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_MACHINE;
+    host_hardware_page page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : initial_page;
     const unsigned page_count = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
     const int height = (int)host_hardware_height(page);
     const char *title = mode == HOST_SETTINGS_RUNNING ? "Blink603 Hardware Settings" : "Blink603 Instance Settings";
@@ -1764,6 +1767,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     unsigned selected = 0;
     host_path_edit edit = {0};
     const char *error = "";
+    char boot_error[256];
     int pressed_page = -1, pressed_row = -1, pressed_choice = -1;
     int redraw = 1, present = 0;
     int result = -1;
@@ -1846,7 +1850,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 } while (!host_hardware_row_enabled(page, selected, candidate.hobbit));
                 moved_focus = 1;
             } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-                if (selected >= rows) activate = 1;
+                if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY)) activate = 1;
                 else if (field) { selected++; moved_focus = 1; }
                 else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, 0,
                                                (mods & KMOD_SHIFT) != 0, -1);
@@ -1889,13 +1893,14 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     edit = hardware_path_focus(&candidate, page, (unsigned)hit);
                 selected = (unsigned)hit;
                 error = "";
-                activate = selected >= rows;
+                activate = selected >= rows || (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY);
                 field = hardware_text_field(&candidate, page, selected, &capacity);
                 if (field) {
                     if (choice == 2) {
                         browse = 1;
-                    } else if (choice == 1 && *field) {
+                    } else if (choice == 1 && (*field || (page == HOST_HARDWARE_BOOT && *candidate.romdump))) {
                         field[0] = 0;
+                        if (page == HOST_HARDWARE_BOOT) candidate.romdump[0] = 0;
                         edit = (host_path_edit){0};
                     } else {
                         edit.caret = host_hardware_path_caret_at(page, selected, field, edit, event.button.x);
@@ -1916,18 +1921,28 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         if (browse) {
             const char *current = field;
             char path[PATH_MAX];
-            if (directory && field[0] != '/') {
+            if (page == HOST_HARDWARE_BOOT && !*field) {
+                char preferred[1024];
+                if (bebox_app_load_rom_directory(preferred, sizeof preferred) > 0) {
+                    snprintf(path, sizeof path, "%s", preferred);
+                    current = path;
+                }
+            }
+            if (current == field && directory && field[0] != '/') {
                 if (!file_picker_join(path, sizeof path, directory, field)) {
                     error = "The image path is too long.";
                     continue;
                 }
                 current = path;
             }
-            const enum file_picker_kind kind = page == HOST_HARDWARE_ADVANCED && selected == HOST_ADV_CDIDE ? FILE_PICK_CD : FILE_PICK_IMAGE;
+            const enum file_picker_kind kind = page == HOST_HARDWARE_BOOT ? FILE_PICK_FIRMWARE :
+                page == HOST_HARDWARE_ADVANCED && selected == HOST_ADV_CDIDE ? FILE_PICK_CD :
+                page == HOST_HARDWARE_ADVANCED && selected == HOST_ADV_SHARE ? FILE_PICK_LIBRARY : FILE_PICK_IMAGE;
             const int choice = run_file_picker(window, current, kind,
                                                field, capacity, interrupted);
             if (choice == -2) { result = -2; break; }
             if (choice > 0) {
+                if (page == HOST_HARDWARE_BOOT) candidate.romdump[0] = 0;
                 if (directory) bebox_instance_relativize_path(directory, field);
                 edit = (host_path_edit){.caret = strlen(field)};
                 error = "";
@@ -1937,7 +1952,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             continue;
         }
         if (activate) {
-            if (selected == rows) {
+            const int trial = page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY;
+            if (selected == rows || trial) {
                 if (candidate.nat || candidate.tap[0]) candidate.net = 1;
                 if (candidate.nat && candidate.tap[0]) {
                     error = "Clear the TAP/UDP endpoint when using NAT.";
@@ -1958,6 +1974,15 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     error = "Check the Serial tab for an invalid backend.";
                     continue;
                 }
+                if (mode != HOST_SETTINGS_SUSPENDED &&
+                    bebox_setup_validate_hardware_boot(&candidate, directory, boot_error, sizeof boot_error) != 0) {
+                    if (mode == HOST_SETTINGS_STOPPED) {
+                        page = HOST_HARDWARE_BOOT;
+                        selected = HOST_BOOT_METHOD;
+                    }
+                    error = boot_error;
+                    continue;
+                }
                 if (directory && mode != HOST_SETTINGS_SUSPENDED)
                     bebox_instance_relativize_settings(directory, &candidate);
                 if (config && bebox_setup_save_settings(config,
@@ -1966,7 +1991,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     continue;
                 }
                 if (!config) *settings = candidate;
-                result = 1;
+                result = trial ? 2 : 1;
             }
             else result = 0;
             break;
@@ -1984,7 +2009,7 @@ int plat_run_hardware_settings(bebox_hardware_settings *settings, int (*interrup
 {
 #if defined(BEBOX_HAVE_SDL2)
     return run_instance_settings(g_video.win, settings, NULL, HOST_SETTINGS_RUNNING,
-                                 g_managed_instance ? "." : NULL, NULL, interrupted);
+                                 HOST_HARDWARE_MACHINE, g_managed_instance ? "." : NULL, NULL, interrupted);
 #else
     return -1;
 #endif

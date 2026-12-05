@@ -513,6 +513,37 @@ int bebox_setup_save_boot_target(const char *config, int disk_only)
     return save_config(config, disk_only ? "\nboot_disk_only = yes\n" : "\nboot_disk_only = no\n");
 }
 
+int bebox_setup_validate_hardware_boot(const bebox_hardware_settings *settings, const char *directory,
+                                      char *error, size_t error_size)
+{
+    if (settings->hobbit || settings->boot == BEBOX_BOOT_DEFAULT) return 0;
+    if (settings->boot != BEBOX_BOOT_ROM)
+        return settings->s3 ? failed(error, error_size, "S3 Vision864 needs BeBox ROM. Choose ROM in Boot.") : 0;
+    if (!memchr(settings->rom, 0, sizeof settings->rom) ||
+        !memchr(settings->romdump, 0, sizeof settings->romdump))
+        return failed(error, error_size, "Invalid ROM path.");
+    const char *source = *settings->romdump ? settings->romdump : settings->rom;
+    if (!*source) return failed(error, error_size, "Choose the BeBox ROM folder.");
+    if (strpbrk(source, "\r\n")) return failed(error, error_size, "Invalid ROM path.");
+    char path[PATH_MAX];
+    const int n = directory && source[0] != '/' ?
+        snprintf(path, sizeof path, "%s/%s", directory, source) : snprintf(path, sizeof path, "%s", source);
+    if (n < 0 || (size_t)n >= sizeof path) return failed(error, error_size, "The ROM path is too long.");
+    if (*settings->romdump) {
+        const char *slash = strrchr(path, '/');
+        if (!slash) return firmware_file(".", path, 0) ? 0 :
+            failed(error, error_size, "Could not read the BeBox ROM dump.");
+        char folder[PATH_MAX];
+        const size_t length = slash == path ? 1 : (size_t)(slash - path);
+        memcpy(folder, path, length);
+        folder[length] = 0;
+        return firmware_file(folder, slash + 1, 0) ? 0 :
+            failed(error, error_size, "Could not read the BeBox ROM dump.");
+    }
+    char resolved[PATH_MAX];
+    return bebox_setup_resolve_firmware(path, resolved, sizeof resolved, error, error_size);
+}
+
 int bebox_setup_save_live_settings(const char *config, const bebox_live_settings *settings)
 {
     return bebox_setup_save_settings(config, NULL, settings);
@@ -558,6 +589,19 @@ static int format_hardware_settings(char *options, size_t capacity, const bebox_
         settings->slowide ? "yes" : "no", settings->stoponpanic ? "yes" : "no");
     if (length < 0 || (size_t)length >= capacity) return -1;
     size_t used = (size_t)length;
+    if (settings->boot != BEBOX_BOOT_DEFAULT) {
+        if ((settings->boot != BEBOX_BOOT_DIRECT && settings->boot != BEBOX_BOOT_ROM) ||
+            !memchr(settings->rom, 0, sizeof settings->rom) || strpbrk(settings->rom, "\r\n") ||
+            !memchr(settings->romdump, 0, sizeof settings->romdump) || strpbrk(settings->romdump, "\r\n"))
+            return -1;
+        const int direct = settings->boot == BEBOX_BOOT_DIRECT;
+        const int boot_length = snprintf(options + used, capacity - used,
+            "hle = %s\nrom = \"%s\"\nromdump = \"%s\"\nboot_disk_only = %s\n",
+            direct ? "yes" : "no", direct ? "" : settings->rom, direct ? "" : settings->romdump,
+            settings->boot_disk_only ? "yes" : "no");
+        if (boot_length < 0 || (size_t)boot_length >= capacity - used) return -1;
+        used += (size_t)boot_length;
+    }
     for (unsigned i = 0; i < sizeof settings->hd / sizeof settings->hd[0]; ++i)
         if (append_path_setting(options, capacity, &used, "hd", i,
                                 settings->hd[i], sizeof settings->hd[i]) != 0) return -1;
@@ -614,6 +658,8 @@ int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardw
         .cdoffset = cfg.cdoffset > 0 ? (unsigned)cfg.cdoffset : 0,
         .sharefree = cfg.sharefree > 0 && cfg.sharefree <= 2047 ? (unsigned)cfg.sharefree : 0,
         .slowide = cfg.slowide, .stoponpanic = cfg.stoponpanic,
+        .boot = !cfg.hle && (*cfg.rom || *cfg.romdump) ? BEBOX_BOOT_ROM : BEBOX_BOOT_DIRECT,
+        .boot_disk_only = cfg.boot_disk_only,
     };
     memcpy(hardware->hd, cfg.hd, sizeof hardware->hd);
     memcpy(hardware->scsi, cfg.scsi, sizeof hardware->scsi);
@@ -624,6 +670,8 @@ int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardw
     memcpy(hardware->cdide, cfg.cdide, sizeof hardware->cdide);
     memcpy(hardware->floppy, cfg.floppy, sizeof hardware->floppy);
     memcpy(hardware->share, cfg.share, sizeof hardware->share);
+    memcpy(hardware->rom, cfg.rom, sizeof hardware->rom);
+    memcpy(hardware->romdump, cfg.romdump, sizeof hardware->romdump);
     *runtime = (bebox_live_settings){.fast = cfg.fast, .sound = !cfg.nosound,
                                     .volume = cfg.volume < 0 ? 0 : cfg.volume > 100 ? 100 : cfg.volume};
     return 0;

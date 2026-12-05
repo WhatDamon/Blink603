@@ -172,9 +172,9 @@ void host_settings_draw(host_ui_canvas canvas, const bebox_live_settings *settin
 }
 
 enum {
-    HW_CONTENT_X = 12, HW_RIGHT = HOST_HARDWARE_WIDTH - HW_CONTENT_X,
-    HW_NAV_TOP = 8, HW_NAV_HEIGHT = 26,
-    HW_ROW_TOP = 42, HW_ROW_STEP = 28, HW_ROW_HEIGHT = 26, HW_VALUE_X = 170,
+    HW_SIDEBAR = 170, HW_CONTENT_X = 188, HW_RIGHT = HOST_HARDWARE_WIDTH - 18,
+    HW_NAV_TOP = 18, HW_NAV_HEIGHT = 36,
+    HW_ROW_TOP = 72, HW_ROW_STEP = 32, HW_ROW_HEIGHT = 28, HW_VALUE_X = 355,
     HW_STEPPER_WIDTH = 28, HW_CLEAR_WIDTH = 44, HW_BROWSE_WIDTH = 64,
     HW_FIELD_PAD = 8, HW_ROW_GAP = 4, HW_FOOTER_HEIGHT = 44
 };
@@ -198,6 +198,15 @@ static const char *const runtime_speeds[] = {"Real time", "Unlimited"};
 static const char *const processors[HOST_CPU_COUNT] = {
     [HOST_CPU_603] = "603 / 66 MHz", [HOST_CPU_603E] = "603e / 133 MHz", [HOST_CPU_HOBBIT] = "Hobbit"
 };
+static const char *const boot_methods[] = {"Direct Boot", "BeBox ROM"};
+static const char *const boot_targets[] = {"Configured Drives", "Hard Disks Only"};
+static const char *const boot_trial[] = {"Try Hard Disk"};
+static const struct hardware_row_spec boot_rows[] = {
+    {"Boot method", HW_CHOICE, {.choices = {boot_methods, 2}}},
+    {"ROM source", HW_IMAGE, {.placeholder = "Select the BeBox ROM folder"}},
+    {"Default boot target", HW_CHOICE, {.choices = {boot_targets, 2}}},
+    {"One-time boot", HW_CHOICE, {.choices = {boot_trial, 1}}},
+};
 static const struct hardware_row_spec machine_rows[HOST_MACHINE_ROWS] = {
     [HOST_MACHINE_RAM] = {"Memory", HW_STEPPER, {.placeholder = NULL}},
     [HOST_MACHINE_CPU] = {"CPU", HW_CHOICE, {.choices = {processors, HOST_CPU_COUNT}}},
@@ -207,10 +216,10 @@ static const struct hardware_row_spec machine_rows[HOST_MACHINE_ROWS] = {
 static const struct hardware_row_spec disk_rows[] = {
     {"IDE 0", HW_IMAGE, {.placeholder = "No disk image"}},
     {"IDE 1", HW_IMAGE, {.placeholder = "No disk image"}},
-    {"SCSI 0", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"System disk / SCSI 0", HW_IMAGE, {.placeholder = "No disk image"}},
     {"SCSI 1", HW_IMAGE, {.placeholder = "No disk image"}},
     {"SCSI 2", HW_IMAGE, {.placeholder = "No disk image"}},
-    {"SCSI 3", HW_IMAGE, {.placeholder = "No disk image"}},
+    {"Media / SCSI 3", HW_IMAGE, {.placeholder = "No image mounted"}},
     {"SCSI 4", HW_IMAGE, {.placeholder = "No disk image"}},
     {"SCSI 5", HW_IMAGE, {.placeholder = "No disk image"}},
     {"SCSI 6", HW_IMAGE, {.placeholder = "No disk image"}},
@@ -252,7 +261,7 @@ static const struct {
 } hardware_pages[HOST_HARDWARE_PAGES] = {
     [HOST_HARDWARE_MACHINE] = {"Machine",
                                machine_rows, sizeof machine_rows / sizeof machine_rows[0]},
-    [HOST_HARDWARE_DISKS] = {"Disks",
+    [HOST_HARDWARE_DISKS] = {"Storage & Media",
                              disk_rows, sizeof disk_rows / sizeof disk_rows[0]},
     [HOST_HARDWARE_NETWORK] = {"Network",
                                network_rows, sizeof network_rows / sizeof network_rows[0]},
@@ -260,7 +269,8 @@ static const struct {
     [HOST_HARDWARE_INPUT] = {"Input", input_rows, sizeof input_rows / sizeof input_rows[0]},
     [HOST_HARDWARE_ADVANCED] = {"Advanced",
                                 advanced_rows, HOST_ADV_ROWS},
-    [HOST_HARDWARE_RUNTIME] = {"Emulation", runtime_rows, sizeof runtime_rows / sizeof runtime_rows[0]},
+    [HOST_HARDWARE_RUNTIME] = {"Runtime", runtime_rows, sizeof runtime_rows / sizeof runtime_rows[0]},
+    [HOST_HARDWARE_BOOT] = {"Boot", boot_rows, sizeof boot_rows / sizeof boot_rows[0]},
 };
 
 unsigned host_hardware_rows(host_hardware_page page)
@@ -270,7 +280,8 @@ unsigned host_hardware_rows(host_hardware_page page)
 
 static unsigned hardware_footer_position(host_hardware_page page)
 {
-    return HW_ROW_TOP + HW_ROW_STEP * host_hardware_rows(page) + HW_ROW_GAP;
+    (void)page;
+    return HW_ROW_TOP + HW_ROW_STEP * (sizeof disk_rows / sizeof disk_rows[0]) + 38;
 }
 
 unsigned host_hardware_height(host_hardware_page page)
@@ -281,16 +292,15 @@ unsigned host_hardware_height(host_hardware_page page)
 static struct settings_box hardware_button_box(host_hardware_page page, int apply)
 {
     const unsigned y = hardware_footer_position(page) + 8;
-    return apply ? (struct settings_box){436, y, 152, 28} : (struct settings_box){348, y, 80, 28};
+    return apply ? (struct settings_box){HW_RIGHT - 176, y, 176, 28} :
+                   (struct settings_box){HW_RIGHT - 264, y, 80, 28};
 }
 
 static struct settings_box hardware_nav_box(unsigned page, host_settings_mode mode)
 {
-    const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
-    const unsigned end = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
-    return settings_segment((struct settings_box){HW_CONTENT_X, HW_NAV_TOP,
-                                                  HW_RIGHT - HW_CONTENT_X, HW_NAV_HEIGHT},
-                            page - first, end - first);
+    (void)mode;
+    const unsigned row = page == HOST_HARDWARE_BOOT ? 0 : page + 1;
+    return (struct settings_box){8, HW_NAV_TOP + row * HW_NAV_HEIGHT, HW_SIDEBAR - 16, HW_NAV_HEIGHT - 3};
 }
 
 static struct settings_box hardware_value_box(unsigned row)
@@ -318,21 +328,26 @@ int host_hardware_field_has_browser(host_hardware_page page, unsigned row)
 int host_hardware_tab_hit(int x, int y, host_settings_mode mode)
 {
     const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
-    const unsigned end = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    const unsigned end = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME + 1 : HOST_HARDWARE_PAGES;
     for (unsigned page = first; page < end; ++page)
-        if (settings_contains(hardware_nav_box(page, mode), x, y)) return (int)page;
+        if ((mode != HOST_SETTINGS_RUNNING || page < HOST_HARDWARE_RUNTIME) &&
+            settings_contains(hardware_nav_box(page, mode), x, y)) return (int)page;
     return -1;
 }
 
 int host_hardware_row_enabled(host_hardware_page page, unsigned row, int hobbit)
 {
-    return !hobbit || page != HOST_HARDWARE_MACHINE ||
-           (row != HOST_MACHINE_DISPLAY && row != HOST_MACHINE_VOODOO);
+    if (!hobbit) return 1;
+    if (page == HOST_HARDWARE_MACHINE)
+        return row != HOST_MACHINE_CPU && row != HOST_MACHINE_DISPLAY && row != HOST_MACHINE_VOODOO;
+    if (page == HOST_HARDWARE_BOOT) return row >= HOST_BOOT_TARGET;
+    return 1;
 }
 
 static unsigned hardware_choice_count(host_hardware_page page, unsigned row, host_settings_mode mode)
 {
-    if (page == HOST_HARDWARE_MACHINE && row == HOST_MACHINE_CPU && mode != HOST_SETTINGS_STOPPED)
+    (void)mode;
+    if (page == HOST_HARDWARE_MACHINE && row == HOST_MACHINE_CPU)
         return HOST_CPU_HOBBIT; /* Only the two PowerPC choices. */
     return hardware_pages[page].rows[row].data.choices.count;
 }
@@ -472,15 +487,16 @@ static void hardware_path(struct panel p, struct settings_box box, const char *v
 
 static void hardware_navigation(struct panel p, host_hardware_page page, host_settings_mode mode)
 {
-    rectangle(p, 0, 0, p.width, HW_NAV_TOP + HW_NAV_HEIGHT, dialog_surface);
-    rectangle(p, 0, HW_NAV_TOP + HW_NAV_HEIGHT - 1, p.width, 1, dialog_border);
+    rectangle(p, 0, 0, HW_SIDEBAR, hardware_footer_position(page), dialog_surface);
+    rectangle(p, HW_SIDEBAR - 1, 0, 1, hardware_footer_position(page), dialog_border);
     const unsigned first = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : 0;
-    const unsigned end = mode == HOST_SETTINGS_RUNNING ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_PAGES;
+    const unsigned end = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME + 1 : HOST_HARDWARE_PAGES;
     for (unsigned i = first; i < end; ++i) {
+        if (mode == HOST_SETTINGS_RUNNING && i >= HOST_HARDWARE_RUNTIME) continue;
         const struct settings_box box = hardware_nav_box(i, mode);
         if (i == (unsigned)page) {
             settings_fill(p, box, dialog_selected);
-            rectangle(p, box.x, box.y + box.h - 2, box.w, 2, dialog_accent);
+            rectangle(p, box.x, box.y, 2, box.h, dialog_accent);
         }
         settings_centered(p, box, hardware_pages[i].title,
                           i == (unsigned)page ? dialog_ink : dialog_muted);
@@ -497,6 +513,8 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     if (!rows) return;
     hardware_navigation(p, page, mode);
+    heading(p, HW_CONTENT_X, 20, hardware_pages[page].title, dialog_ink);
+    text(p, HW_CONTENT_X, 43, settings->hobbit ? "AT&T Hobbit" : "PowerPC BeBox", dialog_muted);
 
     char memory[16], offset[40], free_space[32], volume[12];
     snprintf(memory, sizeof memory, "%u MB", settings->ram_mb);
@@ -520,6 +538,11 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         }
 
         switch (page) {
+        case HOST_HARDWARE_BOOT:
+            if (i == HOST_BOOT_METHOD) choice = settings->boot == BEBOX_BOOT_ROM;
+            if (i == HOST_BOOT_ROM_SOURCE) value = *settings->romdump ? settings->romdump : settings->rom;
+            if (i == HOST_BOOT_TARGET) choice = settings->boot_disk_only;
+            break;
         case HOST_HARDWARE_MACHINE: {
             const unsigned choices[HOST_MACHINE_ROWS] = {
                 [HOST_MACHINE_CPU] = settings->hobbit ? HOST_CPU_HOBBIT : settings->cpu_603e ? HOST_CPU_603E : HOST_CPU_603,
@@ -593,11 +616,11 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
                     mode == HOST_SETTINGS_RUNNING ? "Apply and restart" : "Save", 1, selected == rows);
     if (error && *error) {
         struct panel copy = p;
-        copy.width = cancel.x - 10;
-        text(copy, HW_CONTENT_X, settings_text_y(cancel), error, dialog_error);
+        copy.width = HW_RIGHT;
+        text(copy, HW_CONTENT_X, hardware_footer_position(page) - 23, error, dialog_error);
     } else if (mode == HOST_SETTINGS_SUSPENDED) {
         text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware is locked while suspended.", dialog_muted);
     } else if (mode == HOST_SETTINGS_RUNNING && page == HOST_HARDWARE_MACHINE) {
-        text(p, HW_CONTENT_X, settings_text_y(cancel), "Choose Hobbit in the Manager while stopped.", dialog_muted);
+        text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware changes take effect on restart.", dialog_muted);
     }
 }

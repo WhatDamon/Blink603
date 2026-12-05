@@ -343,7 +343,8 @@ static int manager_spawn(pid_t *child, int *startup_fd, const char *executable,
     return error;
 }
 
-static int manager_settings(SDL_Window *owner, const char *directory, char *message, size_t size)
+static int manager_settings(SDL_Window *owner, const char *directory, host_hardware_page page,
+                            char *message, size_t size)
 {
     const int lock = bebox_instance_lock(directory);
     if (lock < 0) {
@@ -362,7 +363,7 @@ static int manager_settings(SDL_Window *owner, const char *directory, char *mess
     } else {
         const host_settings_mode mode = bebox_instance_has_checkpoint(directory)
             ? HOST_SETTINGS_SUSPENDED : HOST_SETTINGS_STOPPED;
-        result = run_instance_settings(owner, &hardware, &runtime, mode, directory, config,
+        result = run_instance_settings(owner, &hardware, &runtime, mode, page, directory, config,
                                        manager_interrupted);
         if (result == 1)
             snprintf(message, size, "Settings saved.");
@@ -370,81 +371,6 @@ static int manager_settings(SDL_Window *owner, const char *directory, char *mess
             snprintf(message, size, "Could not open the instance settings.");
         else
             message[0] = 0;
-    }
-    close(lock);
-    return result;
-}
-
-/* A positive result of 2 starts a one-time hard-disk-only boot. */
-static int manager_boot_settings(SDL_Window *window, const char *directory, char *message, size_t size)
-{
-    const int lock = bebox_instance_lock(directory);
-    if (lock < 0) {
-        snprintf(message, size, "Close the other window using this instance, then try again.");
-        return -1;
-    }
-    int result = 0;
-    char path[PATH_MAX];
-    bebox_cfg config;
-    bebox_cfg_init(&config);
-    if (bebox_instance_has_checkpoint(directory)) {
-        snprintf(message, size, "Resume and shut down this instance before changing its boot settings.");
-    } else if (!file_picker_join(path, sizeof path, directory, "bebox.cfg") ||
-               bebox_cfg_parse_file(&config, path) != 0) {
-        snprintf(message, size, "Could not read the instance settings.");
-    } else {
-        const SDL_MessageBoxButtonData actions[] = {
-            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-            {0, 3, "Boot Target..."},
-            {0, 1, "Boot Method..."}
-        };
-        const char *method = config.hobbit ? "Hobbit" :
-            !config.hle && (*config.rom || *config.romdump) ? "BeBox ROM" : "Direct Boot";
-        char summary[192];
-        snprintf(summary, sizeof summary, "Boot method: %s. Boot target: %s.", method,
-                 config.boot_disk_only ? "Hard disks only" : "Configured drives");
-        const int action = paint_offer(window, "Boot Settings", summary, actions,
-                                       config.hobbit ? 2 : 3, manager_interrupted);
-        if (action == 3) {
-            const SDL_MessageBoxButtonData targets[] = {
-                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-                {0, 3, config.boot_disk_only ? "All Drives" : "Hard Disks Only"},
-                {0, 1, "Try Hard Disk"}
-            };
-            const int target = paint_offer(window, "Boot Target",
-                "Try the hard disk without mounting CDs or floppies, or change the default for future cold starts.",
-                targets, 3, manager_interrupted);
-            if (target == 1) {
-                result = 2;
-            } else if (target == 3) {
-                result = bebox_setup_save_boot_target(path, !config.boot_disk_only) == 0 ? 1 : -1;
-                snprintf(message, size, "%s", result == 1 ? "Boot target saved." : "Could not save the boot target.");
-            } else if (target < 0) result = target;
-        } else if (action == 1) {
-            const SDL_MessageBoxButtonData methods[] = {
-                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
-                {0, 3, "Direct Boot"},
-                {0, 1, "Use BeBox ROM"}
-            };
-            const int choice = paint_offer(window, "Boot Method", "Choose how this instance starts.",
-                                           methods, 3, manager_interrupted);
-            char folder[sizeof config.rom] = "";
-            int ready = choice == 3;
-            if (choice == 1) {
-                snprintf(folder, sizeof folder, "%s", config.rom);
-                if (!*folder) bebox_app_load_rom_directory(folder, sizeof folder);
-                ready = run_file_picker(window, folder, FILE_PICK_FIRMWARE,
-                                        folder, sizeof folder, manager_interrupted);
-            }
-            if (ready == 1) {
-                result = bebox_setup_save_boot(path, choice == 1 ? BEBOX_BOOT_ROM : BEBOX_BOOT_DIRECT,
-                                               folder, message, size) == 0 ? 1 : -1;
-                if (result == 1) snprintf(message, size, "Boot method saved.");
-            } else if (ready < 0 || choice < 0) {
-                result = ready < 0 ? ready : choice;
-                if (result == -1) snprintf(message, size, "Could not open the ROM picker.");
-            }
-        } else if (action < 0) result = action;
     }
     close(lock);
     return result;
@@ -1050,16 +976,13 @@ int plat_run_instance_manager(const char *executable)
         } else if (command == HOST_MANAGER_ADD_CD && !child && can_add_cd) {
             manager_add_cd_drive(instance_path, message, sizeof message);
             details_stale = redraw = 1;
-        } else if (command == HOST_MANAGER_BOOT_SETTINGS && !child && count && *instance_path) {
-            const int changed = manager_boot_settings(window, instance_path, message, sizeof message);
-            if (changed == -2) { result = 0; break; }
-            if (changed == 2) {
-                launch_id = shown[selected]->id;
-                try_hard_disk = 1;
-            } else if (changed == 1) {
-                details_stale = redraw = 1;
+        } else if ((command == HOST_MANAGER_SETTINGS || command == HOST_MANAGER_BOOT_SETTINGS) &&
+                   !child && count) {
+            host_hardware_page page = HOST_HARDWARE_MACHINE;
+            if (command == HOST_MANAGER_BOOT_SETTINGS) {
+                page = has_startup_issue && strstr(launch_issue, "Locate it in instance Settings")
+                    ? HOST_HARDWARE_DISKS : HOST_HARDWARE_BOOT;
             }
-        } else if (command == HOST_MANAGER_SETTINGS && !child && count) {
             char directory[PATH_MAX];
             memcpy(wanted, shown[selected]->id, sizeof wanted);
             const int was_searching = searching;
@@ -1067,9 +990,13 @@ int plat_run_instance_manager(const char *executable)
             if (bebox_instance_path(directory, sizeof directory, root, wanted) != 0) {
                 snprintf(message, sizeof message, "Could not locate the instance directory.");
             } else {
-                const int edited = manager_settings(window, directory, message, sizeof message);
+                const int edited = manager_settings(window, directory, page, message, sizeof message);
                 if (edited == -2) { result = 0; break; }
-                if (edited == 1) {
+                if (edited == 2) {
+                    launch_id = wanted;
+                    try_hard_disk = 1;
+                }
+                if (edited > 0) {
                     if (bebox_instances_list(root, &items, &total) != 0)
                         snprintf(message, sizeof message, "Could not refresh the instance library.");
                     refilter = details_stale = 1;

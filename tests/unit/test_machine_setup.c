@@ -343,6 +343,14 @@ int main(int argc, char **argv)
           cfg.scsi[3][0] == '/' && strstr(cfg.scsi[3], "/installer.iso"));
     char firmware_path[PATH_MAX];
     CHECK(realpath(setup.firmware, firmware_path) && strcmp(cfg.rom, firmware_path) == 0);
+    bebox_hardware_settings boot_draft;
+    bebox_live_settings boot_runtime;
+    CHECK(bebox_setup_load_settings(config, &boot_draft, &boot_runtime) == 0);
+    CHECK(boot_draft.boot == BEBOX_BOOT_ROM && strcmp(boot_draft.rom, firmware_path) == 0);
+    boot_draft.boot_disk_only = 1;
+    CHECK(bebox_setup_save_settings(config, &boot_draft, &boot_runtime) == 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, config) == 0 && cfg.boot_disk_only && !cfg.hle && cfg.s3);
     CHECK(cfg.s3 && !cfg.bbvideo && cfg.voodoo && !cfg.voodoo1tmu);
     CHECK(stat(managed_disk, &after) == 0 && after.st_size == 512 * 1024 * 1024 &&
           after.st_blocks < 2048 && after.st_ino != disk.st_ino);

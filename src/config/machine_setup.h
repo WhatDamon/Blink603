@@ -88,7 +88,13 @@ typedef struct bebox_hardware_settings {
     char cdide[1024], share[1024], floppy[1024];
     unsigned cdoffset, sharefree;
     int slowide, stoponpanic;
+    bebox_boot_method boot;
+    int boot_disk_only;
+    char rom[1024], romdump[1024];
 } bebox_hardware_settings;
+
+int bebox_setup_validate_hardware_boot(const bebox_hardware_settings *settings, const char *directory,
+                                      char *error, size_t error_size);
 
 int bebox_hardware_ram_valid(int hobbit, unsigned ram_mb);
 /* Cycle through the memory sizes for this model, including wraparound. */
