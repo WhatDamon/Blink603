@@ -132,7 +132,7 @@ static int settings_row_available(const bebox_hardware_settings *settings, const
     if (row >= host_hardware_rows(page)) return 1;
     if (!host_hardware_row_enabled(page, row, settings->hobbit) ||
         !host_hardware_row_visible(page, row, mode, pending)) return 0;
-    if (page == HOST_HARDWARE_NETWORK) {
+    if (page == HOST_HARDWARE_CONNECTIONS) {
         if (row == HOST_NET_ENDPOINT) return settings->net && !settings->nat;
         if (row == HOST_NET_FORWARDS) return settings->nat;
     }
@@ -166,7 +166,13 @@ static char *connection_field(connection_settings *edit, host_hardware_page page
     return NULL;
 }
 
-static host_hardware_page connection_parent(host_hardware_page page)
+static int connection_configurable_row(unsigned row)
 {
-    return page == HOST_HARDWARE_FORWARD_FORM ? HOST_HARDWARE_NETWORK : HOST_HARDWARE_SERIAL;
+    return row == HOST_NET_FORWARDS ||
+           (row >= HOST_CONNECTION_SERIAL_1 && row <= HOST_CONNECTION_SERIAL_4);
+}
+
+static unsigned connection_parent_row(host_hardware_page page, unsigned index)
+{
+    return page == HOST_HARDWARE_FORWARD_FORM ? HOST_NET_FORWARDS : HOST_CONNECTION_SERIAL_1 + index;
 }

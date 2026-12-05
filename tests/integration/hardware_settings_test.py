@@ -191,13 +191,14 @@ def verify(binary, image, work):
                 xdotool("key", "Right")
                 click(hardware, 550, 150)  # bbvideo is the middle display option.
                 click(hardware, 550, 182)
-                xdotool("key", "--delay", "100", "ctrl+shift+Tab", "ctrl+shift+Tab", "Down", "Down")
+                click(hardware, 80, 156)  # Media & Sharing
+                click(hardware, 390, 182)  # Shared folder
                 xdotool("type", "--", "shared")
                 xdotool("key", "--delay", "100", "Down", "shift+Right", "Down", "Right")
-                advanced_height = 442
-                wait_for(lambda: window_dimensions(hardware) == (760, advanced_height),
-                         "Advanced tab did not fit its seven rows")
-                click(hardware, 650, advanced_height - 22)
+                settings_height = 442
+                wait_for(lambda: window_dimensions(hardware) == (760, settings_height),
+                         "Media & Sharing did not fit its rows")
+                click(hardware, 650, settings_height - 22)
                 ready(1, 48)
                 assert window("Blink603") == guest
                 configured = config.read_text()

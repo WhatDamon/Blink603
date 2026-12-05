@@ -76,7 +76,8 @@ After an installation, shut down the guest and open **Settings… → Boot**.
 **Try Hard Disk** omits removable media for one launch. Choose
 **Hard Disks Only** and save to make that the default for future cold
 starts. Choose **Configured Drives** to use the saved installer
-association again. Use **Storage & Media** to repair disk and disc paths
+association again. Use **Disks** to repair IDE or SCSI drive paths,
+**Media & Sharing** for floppy images, IDE optical media and shared folders,
 and **Boot** to locate the ROM.
 
 Open **Settings… → General** to change the instance name or icon. The
@@ -88,8 +89,9 @@ Hardware changes are tried at the next cold start. If initialization
 fails, open the instance settings to fix the draft or use **Discard
 Pending Settings** in **Boot** to return to the saved configuration.
 Runtime changes can apply to the current session or be saved for the
-instance. Use **Network** for NAT or a TAP/UDP connection, and **Serial**
-to choose the backend for each port.
+instance. Use **Hardware** for the emulated display adapter and **Display**
+for scaling and filtering. **Connections** contains NAT, TAP/UDP, port
+forwarding, serial backends, and game port mappings.
 
 Click inside the guest display to capture the mouse. Release it with
 **Control + F12** on macOS or **Right Ctrl + F12** on Linux.

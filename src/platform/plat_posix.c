@@ -1792,29 +1792,26 @@ static void change_hardware_setting(bebox_hardware_settings *settings, host_sett
                                     host_hardware_page page, unsigned row, int direction, int coarse, int choice)
 {
     (void)mode;
-    if (page == HOST_HARDWARE_NETWORK && row == HOST_NET_MODE) {
+    if (page == HOST_HARDWARE_CONNECTIONS && row == HOST_NET_MODE) {
         const int current = settings->nat ? HOST_NET_NAT : settings->net ? HOST_NET_BRIDGE : HOST_NET_OFF;
         const int next = choice >= 0 ? choice : (current + (direction < 0 ? 2 : 1)) % 3;
         settings->net = next != HOST_NET_OFF;
         settings->nat = next == HOST_NET_NAT;
         if (next != HOST_NET_BRIDGE) settings->tap[0] = 0;
     }
-    if (page == HOST_HARDWARE_ADVANCED) {
+    if (page == HOST_HARDWARE_MEDIA) {
         switch (row) {
-        case HOST_ADV_CDOFFSET:
+        case HOST_MEDIA_CDOFFSET:
             settings->cdoffset = step_hardware_number(settings->cdoffset, INT_MAX,
                                                      coarse ? 2048 : 1, direction);
             break;
-        case HOST_ADV_SHAREFREE:
+        case HOST_MEDIA_SHAREFREE:
             /* At 2048 MB the free area alone exceeds the FAT16 cluster limit. */
             settings->sharefree = step_hardware_number(settings->sharefree, 2047,
                                                        coarse ? 16 : 1, direction);
             break;
-        case HOST_ADV_SLOWIDE:
+        case HOST_MEDIA_SLOWIDE:
             settings->slowide = hardware_binary_choice(settings->slowide, direction, choice);
-            break;
-        case HOST_ADV_STOPONPANIC:
-            settings->stoponpanic = hardware_binary_choice(settings->stoponpanic, direction, choice);
             break;
         }
         return;
@@ -1835,6 +1832,9 @@ static void change_hardware_setting(bebox_hardware_settings *settings, host_sett
         settings->bbvideo = display == 1;
         break;
     }
+    case HOST_MACHINE_STOPONPANIC:
+        settings->stoponpanic = hardware_binary_choice(settings->stoponpanic, direction, choice);
+        break;
     case HOST_MACHINE_VOODOO:
         settings->voodoo_tmu_count = choice >= 0 ? choice :
             (settings->voodoo_tmu_count + (direction < 0 ? 2 : 1)) % 3;
@@ -1849,11 +1849,11 @@ static char *hardware_text_field(bebox_hardware_settings *settings, host_hardwar
         *capacity = sizeof settings->rom;
         return settings->rom;
     }
-    if (page == HOST_HARDWARE_NETWORK && row == HOST_NET_ENDPOINT && settings->net && !settings->nat) {
+    if (page == HOST_HARDWARE_CONNECTIONS && row == HOST_NET_ENDPOINT && settings->net && !settings->nat) {
         *capacity = sizeof settings->tap;
         return settings->tap;
     }
-    if (page == HOST_HARDWARE_INPUT && row == 0) {
+    if (page == HOST_HARDWARE_CONNECTIONS && row == HOST_CONNECTION_GAMEPORTS) {
         *capacity = sizeof settings->joystick;
         return settings->joystick;
     }
@@ -1861,16 +1861,16 @@ static char *hardware_text_field(bebox_hardware_settings *settings, host_hardwar
         *capacity = sizeof settings->hd[0]; /* IDE and SCSI paths have the same capacity. */
         return row < 2 ? settings->hd[row] : settings->scsi[row - 2];
     }
-    if (page == HOST_HARDWARE_ADVANCED) {
-        if (row == HOST_ADV_FLOPPY) {
+    if (page == HOST_HARDWARE_MEDIA) {
+        if (row == HOST_MEDIA_FLOPPY) {
             *capacity = sizeof settings->floppy;
             return settings->floppy;
         }
-        if (row == HOST_ADV_CDIDE) {
+        if (row == HOST_MEDIA_CDIDE) {
             *capacity = sizeof settings->cdide;
             return settings->cdide;
         }
-        if (row == HOST_ADV_SHARE) {
+        if (row == HOST_MEDIA_SHARE) {
             *capacity = sizeof settings->share;
             return settings->share;
         }
@@ -2041,8 +2041,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             pressed_page = pressed_row = pressed_choice = -1;
             if (key == SDLK_ESCAPE) {
                 if (!form) { result = 0; break; }
-                page = connection_parent(page);
-                selected = 0;
+                selected = connection_parent_row(page, connection.fields.index);
+                page = HOST_HARDWARE_CONNECTIONS;
                 edit = (host_path_edit){0};
                 error = "";
                 redraw = 1;
@@ -2077,7 +2077,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY)) activate = 1;
                 else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                     save_runtime = !save_runtime;
-                else if (page == HOST_HARDWARE_SERIAL || (page == HOST_HARDWARE_NETWORK && selected == HOST_NET_FORWARDS))
+                else if (page == HOST_HARDWARE_CONNECTIONS && connection_configurable_row(selected))
                     connection_action = 0;
                 else if (form && !field)
                     connection_action = page == HOST_HARDWARE_FORWARD_FORM && selected == 0 ? 2 : 1;
@@ -2155,8 +2155,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         appearance.icon = (bebox_instance_icon)choice;
                     else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                         save_runtime = choice != 0;
-                    else if (form || page == HOST_HARDWARE_SERIAL ||
-                             (page == HOST_HARDWARE_NETWORK && selected == HOST_NET_FORWARDS))
+                    else if (form || (page == HOST_HARDWARE_CONNECTIONS && connection_configurable_row(selected)))
                         connection_action = choice;
                     else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, choice ? 1 : -1,
                                              (SDL_GetModState() & SDL_KMOD_SHIFT) != 0, choice);
@@ -2166,8 +2165,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         }
         if (connection_action >= 0) {
             if (!form) {
-                const unsigned index = selected;
-                page = page == HOST_HARDWARE_NETWORK ? HOST_HARDWARE_FORWARD_FORM : HOST_HARDWARE_SERIAL_FORM;
+                const int forwarding = selected == HOST_NET_FORWARDS;
+                const unsigned index = forwarding ? 0 : selected - HOST_CONNECTION_SERIAL_1;
+                page = forwarding ? HOST_HARDWARE_FORWARD_FORM : HOST_HARDWARE_SERIAL_FORM;
                 error = connection_open(&connection, &candidate, page, index);
                 selected = 0;
             } else if (page == HOST_HARDWARE_FORWARD_FORM && selected == 0) {
@@ -2212,8 +2212,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 current = path;
             }
             const enum file_picker_kind kind = page == HOST_HARDWARE_BOOT ? FILE_PICK_FIRMWARE :
-                page == HOST_HARDWARE_ADVANCED && selected == HOST_ADV_CDIDE ? FILE_PICK_CD :
-                page == HOST_HARDWARE_ADVANCED && selected == HOST_ADV_SHARE ? FILE_PICK_LIBRARY : FILE_PICK_IMAGE;
+                page == HOST_HARDWARE_MEDIA && selected == HOST_MEDIA_CDIDE ? FILE_PICK_CD :
+                page == HOST_HARDWARE_MEDIA && selected == HOST_MEDIA_SHARE ? FILE_PICK_LIBRARY : FILE_PICK_IMAGE;
             const int choice = run_file_picker(window, current, kind,
                                                field, capacity, interrupted);
             if (choice == -2) { result = -2; break; }
@@ -2237,9 +2237,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         continue;
                     }
                 }
-                const unsigned index = connection.fields.index;
-                page = connection_parent(page);
-                selected = page == HOST_HARDWARE_SERIAL ? index : HOST_NET_FORWARDS;
+                selected = connection_parent_row(page, connection.fields.index);
+                page = HOST_HARDWARE_CONNECTIONS;
                 edit = (host_path_edit){0};
                 error = "";
                 redraw = 1;
@@ -2326,12 +2325,15 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     continue;
                 }
                 if (plat_net_nat_validate_forwards(candidate.netforward) != 0) {
-                    page = HOST_HARDWARE_NETWORK;
+                    page = HOST_HARDWARE_CONNECTIONS;
                     selected = HOST_NET_FORWARDS;
                     error = "Open Port forwarding to replace invalid rules.";
                     continue;
                 }
                 if (plat_joystick_validate(candidate.joystick) != 0) {
+                    page = HOST_HARDWARE_CONNECTIONS;
+                    selected = HOST_CONNECTION_GAMEPORTS;
+                    edit = (host_path_edit){.caret = strlen(candidate.joystick)};
                     error = "Use comma-separated device indices or -.";
                     continue;
                 }
@@ -2339,8 +2341,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 while (serial_slot < 4 && plat_serial_validate(candidate.serial_port[serial_slot]) == 0)
                     ++serial_slot;
                 if (serial_slot < 4) {
-                    page = HOST_HARDWARE_SERIAL;
-                    selected = serial_slot;
+                    page = HOST_HARDWARE_CONNECTIONS;
+                    selected = HOST_CONNECTION_SERIAL_1 + serial_slot;
                     error = "Choose a valid backend for this serial port.";
                     continue;
                 }

@@ -189,7 +189,7 @@ def exercise(binary, image, work, env, *, offline):
         locked = subprocess.run([binary, "-instance", str(first)], env=env, cwd=work,
                                 capture_output=True, timeout=5)
         assert locked.returncode != 0 and b"being edited" in locked.stderr
-        click(settings, 80, 106)  # Machine
+        click(settings, 80, 156)  # Hardware
         key(settings, "Right", "Escape")
         assert "ram = 48" not in (first / "bebox.cfg").read_text()
 
@@ -200,9 +200,9 @@ def exercise(binary, image, work, env, *, offline):
             placeholder.mkdir()
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")
-        click(settings, 80, 106)  # Machine
+        click(settings, 80, 156)  # Hardware
         key(settings, "Right")
-        click(settings, 80, 318)  # Runtime
+        click(settings, 80, 106)  # Runtime
         key(settings, "Down", "Down", "Left", "Down", "Return")
         wait_for(lambda: "ram = 48" in (first / "bebox.cfg").read_text(), "offline hardware save")
         assert "volume = 95" in (first / "bebox.cfg").read_text()
@@ -249,7 +249,7 @@ def exercise(binary, image, work, env, *, offline):
         assert (second / "name").read_bytes() == other_name
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")
-        click(settings, 81, 358)  # Display
+        click(settings, 81, 70)  # Display
         key(settings, "Right", "Tab", "Right", "Return")
         display = first / "display"
         wait_for(lambda: display.exists() and display.read_text() == "sizing=integer\nfilter=nearest\n",
@@ -275,7 +275,7 @@ def exercise(binary, image, work, env, *, offline):
     def verify_connection_settings(win, instance):
         click(win, 405, 107)
         settings = window("Blink603 Instance Settings")
-        click(settings, 80, 178)  # Network
+        click(settings, 80, 300)  # Connections
         click(settings, 540, 86)  # NAT
         click(settings, 550, 150)  # Port forwarding
         click(settings, 595, 86)  # Add
@@ -284,8 +284,7 @@ def exercise(binary, image, work, env, *, offline):
         click(settings, 390, 214)
         type_text("23")
         click(settings, 650, 420)  # Done
-        click(settings, 80, 214)  # Serial
-        click(settings, 550, 86)  # Port 1
+        click(settings, 550, 182)  # Port 1 on Connections
         click(settings, 663, 86)  # Listen
         click(settings, 390, 182)
         type_text("2324")
@@ -731,7 +730,8 @@ def exercise(binary, image, work, env, *, offline):
                  "the manager did not regain focus after suspend")
         key(win, "ctrl+e")
         settings = window("Blink603 Instance Settings")
-        key(settings, "ctrl+Tab", "Down", "Down", "Left", "Down", "Return")
+        click(settings, 80, 106)  # Runtime
+        key(settings, "Down", "Down", "Left", "Down", "Return")
         wait_for(lambda: "volume = 90" in (first / "bebox.cfg").read_text(), "suspended runtime save")
         assert (first / "bebox.sav").is_file()
         pinned.unlink()
