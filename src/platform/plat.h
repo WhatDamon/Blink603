@@ -36,6 +36,8 @@ int plat_video_toggle_fullscreen(void);
 int plat_video_is_fullscreen(void);
 /* Save only the 32-bit guest image. The caller owns the stream. */
 int plat_video_write_bmp(FILE *file, uint32_t *pixels, int width, int height);
+/* Copy a tightly packed native guest frame to the host clipboard as PNG. */
+int plat_video_copy_screenshot(const uint32_t *pixels, unsigned width, unsigned height);
 
 /* Return 1 to accept, 2 to disable, 0 to dismiss, or -1 on failure. */
 int plat_video_offer(const char *title, const char *message,

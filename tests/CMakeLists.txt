@@ -11,6 +11,9 @@ foreach(name IN LISTS unit_tests)
     add_test(NAME ${name} COMMAND test_${name})
 endforeach()
 set_tests_properties(${unit_tests} PROPERTIES LABELS unit TIMEOUT 30)
+if(SDL3_FOUND)
+    target_link_libraries(test_plat PRIVATE ZLIB::ZLIB)
+endif()
 
 add_test(NAME audio_unavailable COMMAND test_audio --unavailable)
 set_tests_properties(audio_unavailable PROPERTIES LABELS unit TIMEOUT 30

@@ -596,7 +596,7 @@ static void bebox_capture_audio(void *user, uint64_t clocks)
 }
 
 static void bebox_present_frame(void *user);
-static void bebox_capture_bitmap(machine *m);
+static void bebox_capture_screenshot(machine *m, int copy);
 static void bebox_reset_pacing(const machine *m);
 
 static void bebox_set_host_audio(machine *m)
@@ -860,8 +860,9 @@ static void bebox_host_action(void *user, host_ui_action action)
         }
         break;
     case HOST_UI_SCREENSHOT:
-        if (g_live_enabled) {
-            bebox_capture_bitmap(m);
+    case HOST_UI_COPY_SCREENSHOT:
+        if (g_live_enabled || action == HOST_UI_COPY_SCREENSHOT) {
+            bebox_capture_screenshot(m, action == HOST_UI_COPY_SCREENSHOT);
             bebox_present_frame(m);
         }
         break;
@@ -1069,14 +1070,19 @@ static int render_display(const machine *m, const display_mode *mode, uint32_t *
     return -1;
 }
 
-static void bebox_capture_bitmap(machine *m)
+static void bebox_capture_screenshot(machine *m, int copy)
 {
     display_mode mode;
     const char *message = "No guest frame to capture";
     if (current_display(m, &mode) != 0) goto done;
     uint32_t *pixels = malloc((size_t)mode.width * mode.height * sizeof *pixels);
     if (!pixels) { message = "Could not allocate screenshot"; goto done; }
-    if (render_display(m, &mode, pixels) == 0) {
+    if (render_display(m, &mode, pixels) != 0) {
+        message = "Could not capture screenshot";
+    } else if (copy) {
+        message = plat_video_copy_screenshot(pixels, mode.width, mode.height) == 0
+            ? "Screenshot copied" : "Could not copy screenshot";
+    } else {
         message = "Could not save screenshot";
         for (unsigned i = 1; i <= 9999; ++i) {
             char path[24];

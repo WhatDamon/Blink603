@@ -8,6 +8,7 @@
 
 #ifdef BEBOX_HAVE_SDL3
 #include <SDL3/SDL.h>
+#include <zlib.h>
 #endif
 
 static int failures;
@@ -143,14 +144,18 @@ static void test_toolbar(void)
     CHECK_EQ(host_ui_hit(WIDTH, WIDTH - 18, 35), HOST_UI_NONE);
     CHECK_EQ(host_ui_menu_hit(180, 45), HOST_UI_SETTINGS);
     CHECK_EQ(host_ui_menu_hit(180, 67), HOST_UI_HARDWARE);
-    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_INSTALL_GUEST_TOOLS);
-    CHECK_EQ(host_ui_menu_hit(180, 190), HOST_UI_NONE);
-    CHECK_EQ(host_ui_menu_hit(180, 207), HOST_UI_SCALE_FIT);
-    CHECK_EQ(host_ui_menu_hit(180, 229), HOST_UI_SCALE_INTEGER);
-    CHECK_EQ(host_ui_menu_hit(180, 251), HOST_UI_SCALE_ORIGINAL);
-    CHECK_EQ(host_ui_menu_hit(180, 265), HOST_UI_NONE);
+    CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_COPY_SCREENSHOT);
+    CHECK_EQ(host_ui_menu_hit(180, 199), HOST_UI_INSTALL_GUEST_TOOLS);
+    CHECK_EQ(host_ui_menu_hit(180, 212), HOST_UI_NONE);
+    CHECK_EQ(host_ui_menu_hit(180, 229), HOST_UI_SCALE_FIT);
+    CHECK_EQ(host_ui_menu_hit(180, 251), HOST_UI_SCALE_INTEGER);
+    CHECK_EQ(host_ui_menu_hit(180, 273), HOST_UI_SCALE_ORIGINAL);
+    CHECK_EQ(host_ui_menu_hit(180, 287), HOST_UI_NONE);
     CHECK(host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1}));
     CHECK(!host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1, .hobbit = 1}));
+    CHECK(host_ui_action_enabled(HOST_UI_COPY_SCREENSHOT, &status));
+    CHECK(host_ui_action_enabled(HOST_UI_COPY_SCREENSHOT, &(host_ui_status){.display = "Hobbit", .hobbit = 1}));
+    CHECK(!host_ui_action_enabled(HOST_UI_COPY_SCREENSHOT, &(host_ui_status){0}));
     frame[HOST_UI_TOP][0] = 0xff123456u;
     frame[HOST_UI_TOP + HEIGHT - 1][WIDTH - 1] = 0xffabcdefu;
     host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
@@ -248,6 +253,49 @@ static void test_video_reopen(void)
 }
 
 #ifdef BEBOX_HAVE_SDL3
+static void test_screenshot_clipboard(void)
+{
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
+    if (strcmp(SDL_GetCurrentVideoDriver(), "dummy")) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return;
+    }
+
+    uint32_t pixels[] = {0x00112233, 0xff445566, 0x00778899, 0xffaabbcc};
+    CHECK_EQ(plat_video_copy_screenshot(pixels, 2, 2), 0);
+    CHECK_EQ(plat_video_copy_screenshot(NULL, 2, 2), -1);
+    size_t size = 0;
+    uint8_t *png = SDL_GetClipboardData("image/png", &size);
+    CHECK(png != NULL && size > 45);
+    if (png && size > 45) {
+        static const uint8_t header[] = {
+            0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+            0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0
+        };
+        CHECK(memcmp(png, header, sizeof header) == 0);
+        const uint32_t compressed = ((uint32_t)png[33] << 24) | ((uint32_t)png[34] << 16) |
+                                    ((uint32_t)png[35] << 8) | png[36];
+        CHECK(memcmp(png + 37, "IDAT", 4) == 0);
+        CHECK(compressed <= size - 45);
+        if (compressed <= size - 45) {
+            const uint8_t expected[] = {0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+                                        0, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc};
+            uint8_t rgb[sizeof expected] = {0};
+            uLongf length = sizeof rgb;
+            CHECK_EQ(uncompress(rgb, &length, png + 41, compressed), Z_OK);
+            CHECK_EQ(length, sizeof expected);
+            CHECK(memcmp(rgb, expected, sizeof rgb) == 0);
+        }
+    }
+    SDL_free(png);
+    CHECK_EQ(plat_video_copy_screenshot(pixels, 1, 1), 0);
+    png = SDL_GetClipboardData("image/png", &size);
+    CHECK(png && size > 24 && png[19] == 1 && png[23] == 1);
+    SDL_free(png);
+    CHECK(SDL_ClearClipboardData());
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
 static void test_hidden_frame(void)
 {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
@@ -559,6 +607,7 @@ int main(void)
     test_video_reopen();
 #ifdef BEBOX_HAVE_SDL3
     test_hidden_frame();
+    test_screenshot_clipboard();
 #endif
     test_audio();
     test_audio_stream();

@@ -62,6 +62,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(bebox_platform STATIC
     src/platform/plat_posix.c
+    src/platform/screenshot_clipboard.c
     src/platform/host_fault.c
     src/platform/host_ui.c
     src/platform/video_layout.c
@@ -129,7 +130,8 @@ else()
 endif()
 if(SDL3_FOUND)
     message(STATUS "SDL3 ${SDL3_VERSION} found: window, audio, and input enabled")
-    target_link_libraries(bebox_platform PUBLIC PkgConfig::SDL3)
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(bebox_platform PUBLIC PkgConfig::SDL3 PRIVATE ZLIB::ZLIB)
     target_compile_definitions(bebox_platform PUBLIC BEBOX_HAVE_SDL3=1)
     set(_window_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/Blink603.bmp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_window_icon}")

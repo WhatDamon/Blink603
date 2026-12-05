@@ -18,6 +18,8 @@ typedef struct {
     plat_serial *ports[2];
     char floppy[4096];
     int stop, restart, paused, fast, windowed;
+    const char *screenshot_notice;
+    uint64_t screenshot_expiry;
 } hobbit_host;
 
 static int hobbit_key(void *user, uint8_t byte)
@@ -150,6 +152,18 @@ static void hobbit_host_action(void *user, host_ui_action action)
     case HOST_UI_ABOUT:
         if (plat_video_about(host->options->interrupted) == -2) host->stop = 1;
         break;
+    case HOST_UI_COPY_SCREENSHOT: {
+        unsigned width, height;
+        const uint32_t *frame;
+        if (!blink_hobbit_frame(host->guest, &width, &height, &frame))
+            host->screenshot_notice = "No guest frame to capture";
+        else
+            host->screenshot_notice = plat_video_copy_screenshot(frame, width, height) == 0
+                ? "Screenshot copied" : "Could not copy screenshot";
+        host->screenshot_expiry = plat_ticks_ns() + UINT64_C(3000000000);
+        printf("hobbit: %s\n", host->screenshot_notice);
+        break;
+    }
     case HOST_UI_SCREENSHOT: {
         char path[48];
         for (unsigned i = 1; i <= 9999; ++i) {
@@ -211,9 +225,11 @@ static int present_hobbit(hobbit_host *host)
     }
     plat_video_unlock();
     if (chrome) {
-        host_ui_status status = {.hobbit = 1, .display = "Hobbit", .width = w, .height = h,
+        host_ui_status status = {.hobbit = 1, .display = visible ? "Hobbit" : NULL, .width = w, .height = h,
                                  .bpp = 8, .settings_enabled = host->options->config != NULL, .paused = host->paused,
-                                 .fast = host->fast};
+                                 .fast = host->fast,
+                                 .notice = plat_ticks_ns() < host->screenshot_expiry ?
+                                     host->screenshot_notice : NULL};
         status.activity[HOST_ACTIVITY_FLOPPY] = *host->floppy ? HOST_ACTIVITY_IDLE : HOST_ACTIVITY_ABSENT;
         for (unsigned i = 0; i < 7; ++i)
             if (host->options->scsi[i]) status.activity[HOST_ACTIVITY_SCSI] = HOST_ACTIVITY_IDLE;

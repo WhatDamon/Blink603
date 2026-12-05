@@ -48,7 +48,8 @@ per guest pixel. When even 1x will not fit, the window temporarily uses Fit.
 **Automatic** selects nearest sampling at exact multiples and linear sampling
 when shrinking. At fractional enlargement on SDL 3.4 Metal, it uses PixelArt
 within a 1920 × 1080 drawable. Other renderers and larger drawables use linear.
-Screenshots use the guest's native resolution.
+Screenshots use the guest's native resolution. Choose **Copy Screenshot**
+from the running window's machine menu to put a PNG on the host clipboard.
 
 ### Create an instance
 

@@ -159,7 +159,7 @@ static const struct chrome_button chrome_buttons[] = {
 static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
     HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
     HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
-    HOST_UI_INSTALL_GUEST_TOOLS,
+    HOST_UI_COPY_SCREENSHOT, HOST_UI_INSTALL_GUEST_TOOLS,
     HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
 };
 
@@ -191,6 +191,7 @@ host_ui_action host_ui_hit(unsigned width, int x, int y)
 int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
 {
     if (action == HOST_UI_NONE) return 0;
+    if (action == HOST_UI_COPY_SCREENSHOT) return !s->powered_off && s->display != NULL;
     if (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL)
         return !s->powered_off;
     if (s->hobbit) {
@@ -219,6 +220,7 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_CD: return "Change disc...";
     case HOST_UI_FLOPPY: return "Change floppy...";
     case HOST_UI_SCREENSHOT: return "Take screenshot";
+    case HOST_UI_COPY_SCREENSHOT: return "Copy Screenshot";
     case HOST_UI_FULLSCREEN: return s->fullscreen ? "Exit full screen" : "Full screen";
     case HOST_UI_MENU: return "Machine menu";
     case HOST_UI_SETTINGS: return "Runtime settings...";
