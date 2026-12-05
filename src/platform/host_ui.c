@@ -159,7 +159,8 @@ static const struct chrome_button chrome_buttons[] = {
 static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
     HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
     HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
-    HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL, HOST_UI_INSTALL_GUEST_TOOLS,
+    HOST_UI_INSTALL_GUEST_TOOLS,
+    HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
 };
 
 static int chrome_x(const struct chrome_button *button, unsigned width)
@@ -259,11 +260,18 @@ host_ui_action host_ui_menu_action(unsigned row)
     return row < HOST_UI_MENU_COUNT ? menu_actions[row] : HOST_UI_NONE;
 }
 
+enum { MENU_SCALE_FIRST = HOST_UI_MENU_COUNT - 3,
+       MENU_SCALE_TOP = HOST_UI_MENU_PAD + MENU_SCALE_FIRST * HOST_UI_MENU_ROW };
+
 host_ui_action host_ui_menu_hit(int x, int y)
 {
-    const int row_y = y - HOST_UI_MENU_Y - HOST_UI_MENU_PAD;
+    int row_y = y - HOST_UI_MENU_Y - HOST_UI_MENU_PAD;
     if (x < HOST_UI_MENU_X || x >= HOST_UI_MENU_X + HOST_UI_MENU_WIDTH || row_y < 0)
         return HOST_UI_NONE;
+    if (row_y >= MENU_SCALE_FIRST * HOST_UI_MENU_ROW) {
+        row_y -= HOST_UI_MENU_SCALE_GAP;
+        if (row_y < MENU_SCALE_FIRST * HOST_UI_MENU_ROW) return HOST_UI_NONE;
+    }
     return host_ui_menu_action((unsigned)row_y / HOST_UI_MENU_ROW);
 }
 
@@ -272,9 +280,11 @@ void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host
     const struct panel p = {canvas.pixels, canvas.stride, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, 0xff657b91u);
     rectangle(p, 1, 1, p.width - 2, p.height - 2, 0xff212b39u);
+    rectangle(p, 8, MENU_SCALE_TOP + HOST_UI_MENU_SCALE_GAP / 2, p.width - 16, 1, 0xff657b91u);
     for (unsigned row = 0; row < HOST_UI_MENU_COUNT; ++row) {
         const host_ui_action action = host_ui_menu_action(row);
-        const unsigned y = HOST_UI_MENU_PAD + row * HOST_UI_MENU_ROW;
+        const unsigned y = HOST_UI_MENU_PAD + row * HOST_UI_MENU_ROW +
+                           (row >= MENU_SCALE_FIRST ? HOST_UI_MENU_SCALE_GAP : 0);
         const int enabled = host_ui_action_enabled(action, status);
         if (selected == action && enabled)
             rectangle(p, 2, y, p.width - 4, HOST_UI_MENU_ROW, 0xff31568au);

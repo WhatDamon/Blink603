@@ -672,7 +672,7 @@ def exercise(binary, image, work, env, *, offline):
             dialogs = xdo("search", "--onlyvisible", "--name", "^Install Guest Tools$", check=False)
             if dialogs:
                 return dialogs.splitlines()[0]
-            key(guest, "F4", "Up", "Return")
+            key(guest, "F4", "Up", "Up", "Up", "Up", "Return")
             return None
 
         install = wait_for(open_install_dialog, "Install Guest Tools did not offer a local installer")
@@ -690,7 +690,7 @@ def exercise(binary, image, work, env, *, offline):
         assert pinned.read_bytes() == tools_image
         assert (tools_dir / "Blink603-Guest-Tools.iso").read_bytes() == tools_image
         key(connected, "Return")
-        key(guest, "F4", "Up", "Return")
+        key(guest, "F4", "Up", "Up", "Up", "Up", "Return")
         key(window("Guest Tools Disc Inserted"), "Return")
 
         def checkpoint_closed():
