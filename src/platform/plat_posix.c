@@ -1020,7 +1020,10 @@ static void setup_change(bebox_machine_setup *setup, unsigned row, int direction
 {
     switch (row) {
     case HOST_SETUP_DISK:
-        if (direction > 0) setup->disk_mb = setup->disk_mb < 8192 ? setup->disk_mb * 2 : 512;
+        if (setup->source == BEBOX_SETUP_SOURCE_FLOPPIES) {
+            if (direction > 0) setup->disk_mb = setup->disk_mb < 960 ? setup->disk_mb * 2 : 120;
+            else setup->disk_mb = setup->disk_mb > 120 ? setup->disk_mb / 2 : 960;
+        } else if (direction > 0) setup->disk_mb = setup->disk_mb < 8192 ? setup->disk_mb * 2 : 512;
         else setup->disk_mb = setup->disk_mb > 512 ? setup->disk_mb / 2 : 8192;
         break;
     case HOST_SETUP_MEMORY:

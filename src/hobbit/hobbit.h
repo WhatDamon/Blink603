@@ -12,6 +12,8 @@ typedef struct blink_hobbit blink_hobbit;
 
 /* Check a raw hard disk candidate for the setup wizard without writing to it. */
 int blink_hobbit_check_disk(const char *path, char *error, size_t size);
+int blink_hobbit_check_floppy(const char *path, int boot, char *error, size_t size);
+int blink_hobbit_format_target(int fd, uint64_t bytes);
 
 typedef struct {
     unsigned ram_mb;

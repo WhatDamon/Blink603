@@ -2,6 +2,7 @@
 #include "config/machine_setup.h"
 #include "config/instances.h"
 #include "disk/bfs.h"
+#include "hobbit/hobbit.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -166,6 +167,25 @@ static int test_cancellable_import(void)
     return 0;
 }
 
+static int test_hobbit_install_target(void)
+{
+    FILE *target = tmpfile();
+    CHECK(target != NULL);
+    const off_t size = 120 * 1024 * 1024;
+    CHECK(ftruncate(fileno(target), size) == 0);
+    CHECK(blink_hobbit_format_target(fileno(target), size) == 0);
+    unsigned char sectors[1024];
+    CHECK(fread(sectors, 1, sizeof sectors, target) == sizeof sectors);
+    const unsigned char header[] = {0, 1, 0, 0};
+    const unsigned char layout[] = {0,0,0,1, 0,0,0,60, 0,0,0,61, 0,3,191,255, 0,0,2,0};
+    const unsigned char bitmap[] = {255,255,255,255,255,255,255,255,31,0};
+    CHECK(!memcmp(sectors, header, sizeof header));
+    CHECK(!memcmp(sectors + 8, layout, sizeof layout));
+    CHECK(!memcmp(sectors + 512, bitmap, sizeof bitmap));
+    CHECK(fclose(target) == 0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--write-boot-image")) {
@@ -173,6 +193,7 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(argc == 1);
+    CHECK(test_hobbit_install_target() == 0);
     char directory[] = "/tmp/bebox-setup.XXXXXX";
     CHECK(mkdtemp(directory) && chdir(directory) == 0);
     CHECK(test_cancellable_import() == 0);

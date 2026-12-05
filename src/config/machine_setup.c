@@ -24,6 +24,45 @@ static int failed(char *error, size_t size, const char *message)
     return -1;
 }
 
+const char *bebox_hobbit_install_disk(unsigned index)
+{
+    static const char *const names[BEBOX_HOBBIT_INSTALL_DISKS] = {
+        BEBOX_HOBBIT_INSTALLER, "1of7.img", "2of7.img", "3of7.img",
+        "4of7.img", "5of7.img", "6of7.img", "7of7.img"
+    };
+    return names[index];
+}
+
+static int floppy_source(char path[PATH_MAX], const char *directory, unsigned index)
+{
+    const int n = snprintf(path, PATH_MAX, "%s/%s", directory, bebox_hobbit_install_disk(index));
+    return n >= 0 && n < PATH_MAX;
+}
+
+static int inspect_floppies(const bebox_machine_setup *setup, char *error, size_t error_size)
+{
+    if (!setup->hobbit)
+        return failed(error, error_size, "Choose the Hobbit machine for a floppy installation.");
+    if (setup->disk_mb < 120 || setup->disk_mb > 960)
+        return failed(error, error_size, "Choose a Hobbit hard disk size from 120 to 960 MiB.");
+    struct stat info;
+    if (!*setup->image || !memchr(setup->image, 0, sizeof setup->image) ||
+        strpbrk(setup->image, "\r\n") || stat(setup->image, &info) != 0 || !S_ISDIR(info.st_mode))
+        return failed(error, error_size, "Choose the folder containing the Hobbit installation floppies.");
+    for (unsigned i = 0; i < BEBOX_HOBBIT_INSTALL_DISKS; ++i) {
+        char path[PATH_MAX], detail[192];
+        if (!floppy_source(path, setup->image, i) || stat(path, &info) != 0 || !S_ISREG(info.st_mode)) {
+            snprintf(error, error_size, "Missing floppy image: %s.", bebox_hobbit_install_disk(i));
+            return -1;
+        }
+        if (blink_hobbit_check_floppy(path, i == 0, detail, sizeof detail) != 0) {
+            snprintf(error, error_size, "%s: %s", bebox_hobbit_install_disk(i), detail);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static int save_config(const char *path, const char *settings)
 {
     FILE *previous = fopen(path, "rb");
@@ -197,6 +236,8 @@ int bebox_setup_inspect_media(const bebox_machine_setup *setup, bebox_setup_medi
 {
     *media = (bebox_setup_media){0};
     if (error_size) *error = 0;
+    if (setup->source == BEBOX_SETUP_SOURCE_FLOPPIES)
+        return inspect_floppies(setup, error, error_size);
     const char *image = setup->image;
     const int cd = bebox_path_is_cd(image);
     if (setup->hobbit && cd)
@@ -209,6 +250,28 @@ int bebox_setup_inspect_media(const bebox_machine_setup *setup, bebox_setup_medi
     if (valid != 0) return valid;
     if (cd && (setup->disk_mb < 512 || setup->disk_mb > 8192))
         return failed(error, error_size, "Choose a disk size from 512 MB to 8 GB.");
+    return 0;
+}
+
+static int copy_floppies(const char *source, const char *config,
+                         const bebox_setup_progress *progress, char *error, size_t error_size)
+{
+    const char *slash = strrchr(config, '/');
+    const int prefix = slash ? (int)(slash - config + 1) : 0;
+    for (unsigned i = 0; i < BEBOX_HOBBIT_INSTALL_DISKS; ++i) {
+        char from[PATH_MAX], to[PATH_MAX];
+        const int length = snprintf(to, sizeof to, "%.*s%s", prefix, config, bebox_hobbit_install_disk(i));
+        if (!floppy_source(from, source, i) || length < 0 || (size_t)length >= sizeof to)
+            return failed(error, error_size, "The installation floppy path is too long.");
+        const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) return failed(error, error_size, "Could not create the instance floppy image.");
+        const int result = copy_installation_disk(from, fd, progress);
+        const int sync_failed = result == 0 && fsync(fd) != 0;
+        const int closed = close(fd);
+        if (result == BEBOX_SETUP_CANCELLED) return result;
+        if (result != 0 || closed != 0 || sync_failed)
+            return failed(error, error_size, "Could not copy the installation floppy image.");
+    }
     return 0;
 }
 
@@ -285,7 +348,10 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
     else if (*firmware)
         snprintf(firmware_setting, sizeof firmware_setting, "rom = \"%s\"\n", firmware);
     const char *image = setup->image;
-    const int cd = bebox_path_is_cd(image);
+    const int floppies = setup->source == BEBOX_SETUP_SOURCE_FLOPPIES;
+    if (floppies && !managed)
+        return failed(error, error_size, "Create Hobbit floppy installs from the instance library.");
+    const int cd = !floppies && bebox_path_is_cd(image);
     const bebox_display_adapter display = setup->hobbit ? BEBOX_DISPLAY_CIRRUS : setup->display;
     const unsigned voodoo = setup->hobbit ? 0 : setup->voodoo_tmu_count;
     char media_path[sizeof setup->image];
@@ -311,8 +377,10 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
         }
         const int fd = open(disk_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0) return failed(error, error_size, "Could not create the instance disk image.");
-        int result = cd ? ftruncate(fd, (off_t)setup->disk_mb * 1024 * 1024)
+        const off_t bytes = (off_t)setup->disk_mb * 1024 * 1024;
+        int result = cd || floppies ? ftruncate(fd, bytes)
                         : copy_installation_disk(image, fd, progress);
+        if (result == 0 && floppies) result = blink_hobbit_format_target(fd, bytes);
         if (result == 0 && progress && progress->report(progress->context, BEBOX_SETUP_FINISHING, 0, 0))
             result = BEBOX_SETUP_CANCELLED;
         if (result == 0 && fsync(fd) != 0) result = -1;
@@ -327,17 +395,22 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
         }
     }
 
+    if (floppies) {
+        const int copied = copy_floppies(image, config, progress, error, error_size);
+        if (copied != 0) return copied;
+    }
     const char *cd_media = cd ? image : "";
     if (!cd && managed && !setup->hobbit) cd_media = BEBOX_EMPTY_SCSI_CD;
     char settings[sizeof setup->image + sizeof firmware_setting + 192];
     snprintf(settings, sizeof settings, "\nscsi0 = \"%s\"\nscsi3 = \"%s\"\n"
              "ram = %u\ncpu = %s\nbbvideo = %s\ns3 = %s\nvoodoo = %s\nvoodoo1tmu = %s\n"
-             "nosound = %s\n%s",
+             "nosound = %s\n%s%s",
              create_disk ? "beos.img" : image, cd_media,
              setup->ram_mb, setup->hobbit ? "hobbit" : setup->cpu_603e ? "603e" : "603",
              display == BEBOX_DISPLAY_BBVIDEO ? "yes" : "no", display == BEBOX_DISPLAY_S3 ? "yes" : "no",
              voodoo ? "yes" : "no", voodoo == 1 ? "yes" : "no",
-             setup->nosound ? "yes" : "no", firmware_setting);
+             setup->nosound ? "yes" : "no", firmware_setting,
+             floppies ? "floppy = \"" BEBOX_HOBBIT_INSTALLER "\"\n" : "");
     if (save_config(config, settings) != 0) {
         if (create_disk) unlink(disk_path);
         return failed(error, error_size, "Could not save the machine settings.");

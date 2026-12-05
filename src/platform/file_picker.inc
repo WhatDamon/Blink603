@@ -308,6 +308,7 @@ static int run_file_picker(SDL_Window *owner, const char *current, enum file_pic
 {
     const char *title = kind == FILE_PICK_LIBRARY ? "Choose Instance Library"
         : kind == FILE_PICK_FIRMWARE ? "Choose BeBox Firmware Folder"
+        : kind == FILE_PICK_INSTALL_FLOPPIES ? "Choose Hobbit Floppy Folder"
         : kind == FILE_PICK_CD ? "Choose a CD image"
         : kind == FILE_PICK_DISK ? "Choose a hard disk image" : "Choose an image";
 #if defined(__APPLE__) || defined(BLINK603_HAVE_FILE_PORTAL)

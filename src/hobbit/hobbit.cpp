@@ -9,6 +9,7 @@
 #include "vendor/src/core/storage/DiskImage.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -16,6 +17,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 namespace {
 
@@ -93,7 +95,7 @@ std::string path(const char *value)
 
 } // namespace
 
-int blink_hobbit_check_disk(const char *image_path, char *error, size_t size)
+static int check_volume(const char *image_path, bool floppy, bool boot, char *error, size_t size)
 {
     report(error, size, "");
     if (!image_path || !*image_path) {
@@ -109,12 +111,17 @@ int blink_hobbit_check_disk(const char *image_path, char *error, size_t size)
             report(error, size, reason.c_str());
             return -1;
         }
+        if (floppy && !bebox::Fdc82077::SupportsImageSize(image->Size())) {
+            report(error, size, "Unsupported floppy image size.");
+            return -1;
+        }
         bebox::HobbitVolume volume(*image);
         bebox::HobbitVolume::Entry entry;
-        if (!volume.Mount(reason) || !volume.Lookup("system/kernel", entry, reason)) {
+        if (!volume.Mount(reason) || (boot && !volume.Lookup("system/kernel", entry, reason))) {
             report(error, size, reason.c_str());
             return -1;
         }
+        if (!boot) return 0;
         std::vector<bebox::u8> kernel;
         if (entry.size < 52 || entry.size > 32u * 1024u * 1024u ||
             !volume.ReadFile(entry, kernel, reason) || kernel.size() < 52 ||
@@ -128,6 +135,61 @@ int blink_hobbit_check_disk(const char *image_path, char *error, size_t size)
         report(error, size, exception.what());
         return -1;
     }
+}
+
+int blink_hobbit_check_disk(const char *path, char *error, size_t size)
+{
+    return check_volume(path, false, true, error, size);
+}
+
+int blink_hobbit_check_floppy(const char *path, int boot, char *error, size_t size)
+{
+    return check_volume(path, true, boot != 0, error, size);
+}
+
+int blink_hobbit_format_target(int fd, uint64_t bytes)
+{
+    constexpr unsigned sector_size = 512, directory_sectors = 8, sectors_per_bitmap_block = 4096;
+    if (bytes < 1024 * 1024 || bytes / sector_size > UINT32_MAX || bytes % sector_size) return -1;
+    // The Hobbit formatter reserves the trailing sector and marks the header,
+    // allocation bitmap and empty root directory as occupied.
+    const uint32_t sectors = bytes / sector_size - 1;
+    const uint32_t bitmap_sectors = (sectors - 1) / sectors_per_bitmap_block + 1;
+    const uint32_t root = 1 + bitmap_sectors;
+    const uint32_t occupied = root + directory_sectors;
+    unsigned char header[sector_size] = {};
+    bebox::StoreBE32(header, 0x00010000);
+    bebox::StoreBE32(header + 4, 1);
+    bebox::StoreBE32(header + 8, 1);
+    bebox::StoreBE32(header + 12, bitmap_sectors);
+    bebox::StoreBE32(header + 16, root);
+    bebox::StoreBE32(header + 20, sectors);
+    bebox::StoreBE32(header + 24, sector_size);
+    bebox::StoreBE32(header + 28, UINT32_MAX);
+    bebox::StoreBE32(header + 32, UINT32_MAX);
+    std::memcpy(header + 44, "BeOS", sizeof "BeOS");
+    auto write_all = [fd](const unsigned char *data, size_t length, off_t offset) {
+        while (length) {
+            const ssize_t written = pwrite(fd, data, length, offset);
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) return false;
+            data += written;
+            length -= written;
+            offset += written;
+        }
+        return true;
+    };
+    if (!write_all(header, sizeof header, 0)) return -1;
+    uint32_t remaining = occupied;
+    for (uint32_t block = 0; remaining; ++block) {
+        unsigned char bitmap[sector_size] = {};
+        const uint32_t used = std::min(remaining, uint32_t(sectors_per_bitmap_block));
+        std::memset(bitmap, 255, used / 8);
+        if (used % 8) bitmap[used / 8] = (1u << (used % 8)) - 1;
+        if (!write_all(bitmap, sizeof bitmap, (off_t)(block + 1) * sector_size)) return -1;
+        remaining -= used;
+    }
+    return 0;
 }
 
 struct blink_hobbit {

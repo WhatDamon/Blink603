@@ -6,7 +6,8 @@
 typedef struct SDL_Window SDL_Window;
 
 enum file_picker_kind {
-    FILE_PICK_IMAGE, FILE_PICK_CD, FILE_PICK_DISK, FILE_PICK_LIBRARY, FILE_PICK_FIRMWARE
+    FILE_PICK_IMAGE, FILE_PICK_CD, FILE_PICK_DISK, FILE_PICK_LIBRARY, FILE_PICK_FIRMWARE,
+    FILE_PICK_INSTALL_FLOPPIES
 };
 
 enum {
@@ -19,7 +20,7 @@ enum {
 
 static inline int file_picker_chooses_folder(enum file_picker_kind kind)
 {
-    return kind == FILE_PICK_LIBRARY || kind == FILE_PICK_FIRMWARE;
+    return kind == FILE_PICK_LIBRARY || kind == FILE_PICK_FIRMWARE || kind == FILE_PICK_INSTALL_FLOPPIES;
 }
 
 struct native_file_request {

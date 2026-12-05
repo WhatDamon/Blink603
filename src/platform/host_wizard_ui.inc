@@ -40,7 +40,11 @@ static unsigned wizard_controls(const host_wizard_view *view, wizard_control con
             BUTTON(HOST_SETUP_INSTALL, SETUP_LEFT, 190, WIZARD_HALF, "Install from CD",
                    setup->source == BEBOX_SETUP_SOURCE_CD);
         }
-        BUTTON(HOST_SETUP_IMPORT, setup->hobbit ? SETUP_LEFT : WIZARD_SECOND, 190, WIZARD_HALF,
+        if (setup->hobbit) {
+            BUTTON(HOST_WIZARD_FLOPPIES, SETUP_LEFT, 190, WIZARD_HALF, "Install from Floppies",
+                   setup->source == BEBOX_SETUP_SOURCE_FLOPPIES);
+        }
+        BUTTON(HOST_SETUP_IMPORT, WIZARD_SECOND, 190, WIZARD_HALF,
                "Import a system disk", setup->source == BEBOX_SETUP_SOURCE_DISK);
         break;
     case HOST_WIZARD_MEDIA:
@@ -48,7 +52,7 @@ static unsigned wizard_controls(const host_wizard_view *view, wizard_control con
                NULL, 0);
         BUTTON(HOST_SETUP_BROWSE, WIZARD_RIGHT - DIALOG_BROWSE_WIDTH, WIZARD_MEDIA_Y,
                DIALOG_BROWSE_WIDTH, "Browse...", 0);
-        if (setup->source == BEBOX_SETUP_SOURCE_CD) { STEPPER(HOST_SETUP_DISK, 217); }
+        if (setup->source != BEBOX_SETUP_SOURCE_DISK) { STEPPER(HOST_SETUP_DISK, 237); }
         break;
     case HOST_WIZARD_BOOT:
         if (!setup->hobbit) {
@@ -160,6 +164,7 @@ void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view)
     const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_WIZARD_HEIGHT, canvas.scale};
     const bebox_machine_setup *setup = view->setup;
     const int install = setup->source == BEBOX_SETUP_SOURCE_CD;
+    const int floppies = setup->source == BEBOX_SETUP_SOURCE_FLOPPIES;
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     heading(p, SETUP_LEFT, 22, wizard_titles[view->page], dialog_ink);
     char detail[112];
@@ -170,19 +175,23 @@ void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view)
     case HOST_WIZARD_MACHINE:
         text(p, SETUP_LEFT, 81, "Machine model", dialog_ink);
         text(p, SETUP_LEFT, 166, "What would you like to do?", dialog_ink);
-        dialog_message(p, SETUP_LEFT, 237, 2, setup->hobbit ?
+        dialog_message(p, SETUP_LEFT, 237, 2, floppies ?
+                       "Prepare a new disk and start with the Hobbit installer floppy." : setup->hobbit ?
                        "Use an existing Hobbit system disk image." :
                        install ? "Mount a BeOS installation disc and create a blank hard disk." :
                        "Copy an existing BeOS system disk into the new instance.");
         break;
     case HOST_WIZARD_MEDIA:
-        text(p, SETUP_LEFT, 81, install ? "Installation disc" : "System disk image", dialog_ink);
+        text(p, SETUP_LEFT, 81, floppies ? "Installation floppy folder" : install ? "Installation disc" : "System disk image", dialog_ink);
         dialog_line(p, SETUP_LEFT, 151, view->status, view->status_error ? dialog_error : dialog_muted);
-        dialog_message(p, SETUP_LEFT, 183, 2, install ? "The disc stays at its current location." :
+        dialog_message(p, SETUP_LEFT, 183, 2, floppies ?
+                       "Choose the folder with installer.img and disks 1of7.img through 7of7.img. Blink603 copies all eight images." :
+                       install ? "The disc stays at its current location." :
                        "Blink603 makes a copy. The original disk image stays unchanged.");
         break;
     case HOST_WIZARD_BOOT:
-        text(p, SETUP_LEFT, 81, setup->hobbit ? "Boot using the Hobbit system disk." : "Choose how this instance starts.", dialog_ink);
+        text(p, SETUP_LEFT, 81, floppies ? "Start from the Hobbit installer floppy." :
+             setup->hobbit ? "Boot using the Hobbit system disk." : "Choose how this instance starts.", dialog_ink);
         if (!setup->hobbit) {
             if (setup->boot == BEBOX_BOOT_ROM) {
                 if (*setup->firmware) wizard_path_summary(p, 153, setup->firmware);
@@ -190,14 +199,20 @@ void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view)
             }
             dialog_line(p, SETUP_LEFT, 184, view->status, view->status_error ? dialog_error : dialog_muted);
         }
+        if (floppies)
+            dialog_message(p, SETUP_LEFT, 200, 6,
+                           "Let the installer floppy prepare the hard disk. Then eject it and restart. "
+                           "Run /Installer from the Hobbit shell. Mount disks 1 through 7 when prompted.");
         break;
     case HOST_WIZARD_REVIEW:
         text(p, SETUP_LEFT, 97, "Instance name", dialog_ink);
         text(p, SETUP_LEFT, 149, setup->hobbit ? "AT&T Hobbit" : "PowerPC BeBox", dialog_ink);
-        text(p, SETUP_LEFT, 176, install ? "Install BeOS" : "Import a system disk", dialog_muted);
-        text(p, SETUP_LEFT, 215, install ? "Installation disc" : "Source system disk", dialog_ink);
+        text(p, SETUP_LEFT, 176, floppies ? "Install from floppies" : install ? "Install BeOS" : "Import a system disk", dialog_muted);
+        text(p, SETUP_LEFT, 215, floppies ? "Installation floppy folder" : install ? "Installation disc" : "Source system disk", dialog_ink);
         wizard_path_summary(p, 242, setup->image);
-        if (install)
+        if (floppies)
+            snprintf(detail, sizeof detail, "Prepare a %u MiB Be volume and copy the eight floppy images.", setup->disk_mb);
+        else if (install)
             snprintf(detail, sizeof detail, "Create a %u MiB hard disk and mount the disc read-only.", setup->disk_mb);
         else
             snprintf(detail, sizeof detail, "Copy the disk image into the instance.");
@@ -222,7 +237,8 @@ void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view)
             wizard_stepper(p, c, setup, focused);
         } else if (c.id == HOST_SETUP_IMAGE) {
             dialog_text_field(p, c.x, c.y, c.x + c.width, setup->image,
-                              install ? "ISO or CUE image" : "System disk image", view->path_edit, focused);
+                              floppies ? "Folder with all eight floppy images" : install ? "ISO or CUE image" :
+                              "System disk image", view->path_edit, focused);
         } else if (c.id == HOST_SETUP_NAME) {
             dialog_text_field(p, c.x, c.y, c.x + c.width, view->name, "Instance name", view->name_edit, focused);
         } else {

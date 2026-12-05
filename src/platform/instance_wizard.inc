@@ -29,7 +29,7 @@ static void wizard_page(SDL_Window *window, instance_wizard *wizard, host_wizard
 
 static void wizard_step_focus(instance_wizard *wizard, const host_wizard_view *view, int backwards)
 {
-    const int order[] = {HOST_SETUP_POWERPC, HOST_SETUP_HOBBIT, HOST_SETUP_INSTALL, HOST_SETUP_IMPORT,
+    const int order[] = {HOST_SETUP_POWERPC, HOST_SETUP_HOBBIT, HOST_SETUP_INSTALL, HOST_WIZARD_FLOPPIES, HOST_SETUP_IMPORT,
                         HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_DISK,
                         HOST_WIZARD_ROM, HOST_WIZARD_DIRECT, HOST_SETUP_FIRMWARE, HOST_SETUP_MEMORY,
                         HOST_SETUP_PROCESSOR, HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND,
@@ -206,6 +206,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
         case HOST_SETUP_POWERPC: wizard.model = 0; break;
         case HOST_SETUP_HOBBIT: wizard.model = 1; break;
         case HOST_SETUP_INSTALL: setup->source = BEBOX_SETUP_SOURCE_CD; break;
+        case HOST_WIZARD_FLOPPIES: setup->source = BEBOX_SETUP_SOURCE_FLOPPIES; break;
         case HOST_SETUP_IMPORT: setup->source = BEBOX_SETUP_SOURCE_DISK; break;
         case HOST_WIZARD_ROM: setup->boot = BEBOX_BOOT_ROM; break;
         case HOST_WIZARD_DIRECT: setup->boot = BEBOX_BOOT_DIRECT; break;
@@ -244,6 +245,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
         case HOST_SETUP_FIRMWARE: {
             const int firmware = action == HOST_SETUP_FIRMWARE;
             const enum file_picker_kind kind = firmware ? FILE_PICK_FIRMWARE :
+                setup->source == BEBOX_SETUP_SOURCE_FLOPPIES ? FILE_PICK_INSTALL_FLOPPIES :
                 setup->source == BEBOX_SETUP_SOURCE_CD ? FILE_PICK_CD : FILE_PICK_DISK;
             const char *current = firmware && *setup->firmware ? setup->firmware : setup->image;
             char *output = firmware ? setup->firmware : setup->image;

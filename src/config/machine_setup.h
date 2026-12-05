@@ -9,8 +9,14 @@ typedef enum {
 } bebox_display_adapter;
 
 enum { BEBOX_VOODOO_MODE_COUNT = 3 };
-typedef enum { BEBOX_SETUP_SOURCE_AUTO, BEBOX_SETUP_SOURCE_CD, BEBOX_SETUP_SOURCE_DISK } bebox_setup_source;
+typedef enum {
+    BEBOX_SETUP_SOURCE_AUTO, BEBOX_SETUP_SOURCE_CD, BEBOX_SETUP_SOURCE_DISK, BEBOX_SETUP_SOURCE_FLOPPIES
+} bebox_setup_source;
 typedef enum { BEBOX_BOOT_DEFAULT, BEBOX_BOOT_DIRECT, BEBOX_BOOT_ROM } bebox_boot_method;
+#define BEBOX_HOBBIT_INSTALLER "installer.img"
+enum { BEBOX_HOBBIT_INSTALL_DISKS = 8 };
+/* The installer is disk zero, followed by data disks one through seven. */
+const char *bebox_hobbit_install_disk(unsigned index);
 
 typedef struct {
     char image[1024], firmware[1024];

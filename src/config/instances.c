@@ -302,6 +302,13 @@ int bebox_instance_create_progress(const char *root, const char *name, const beb
         unlink(name_file);
         unlink(config);
         unlink(disk);
+        if (setup->source == BEBOX_SETUP_SOURCE_FLOPPIES) {
+            for (unsigned i = 0; i < BEBOX_HOBBIT_INSTALL_DISKS; ++i) {
+                char floppy[PATH_MAX];
+                if (join(floppy, sizeof floppy, temporary, bebox_hobbit_install_disk(i)) == 0)
+                    unlink(floppy);
+            }
+        }
     }
     rmdir(temporary);
     return result;
