@@ -339,7 +339,7 @@ static void test_sdl_toolbar_routing(void)
     kbc_dev k;
     kbc_reset(&k);
     k.aux_enabled = 1;
-    const plat_video_mode mode = {480, 200, 8, HOST_UI_ROWS, HOST_UI_TOP};
+    const plat_video_mode mode = {320, 200, 8, HOST_UI_ROWS, HOST_UI_TOP};
     host_ui_status status = {.display = "Cirrus", .settings_enabled = 1, .cd_enabled = 1};
     CHECK_EQ(plat_video_open(&mode), 0);
     plat_video_present_ui(&status);
@@ -371,11 +371,20 @@ static void test_sdl_toolbar_routing(void)
     CHECK_EQ(kbc_pending(&k), 0);
     CHECK_EQ(SDL_GetRelativeMouseMode(), SDL_FALSE);
 
+    /* A 320-pixel frame is centered in the 480-unit host window. */
+    push_mouse_button(SDL_MOUSEBUTTONDOWN, 79, 100);
+    push_mouse_button(SDL_MOUSEBUTTONUP, 79, 100);
+    push_mouse_button(SDL_MOUSEBUTTONDOWN, 400, 100);
+    push_mouse_button(SDL_MOUSEBUTTONUP, 400, 100);
+    plat_input_poll();
+    CHECK_EQ(kbc_pending(&k), 0);
+    CHECK_EQ(SDL_GetRelativeMouseMode(), SDL_FALSE);
+
     int cd_x = 0;
     const int status_y = HOST_UI_TOP + HOST_UI_BOTTOM / 2;
-    while (cd_x < mode.width && host_ui_hit((unsigned)mode.width, cd_x, status_y) != HOST_UI_CD)
+    while (cd_x < HOST_UI_MIN_WIDTH && host_ui_hit(HOST_UI_MIN_WIDTH, cd_x, status_y) != HOST_UI_CD)
         ++cd_x;
-    CHECK(cd_x < mode.width);
+    CHECK(cd_x < HOST_UI_MIN_WIDTH);
     push_mouse_button(SDL_MOUSEBUTTONDOWN, cd_x, mode.height + status_y);
     push_mouse_button(SDL_MOUSEBUTTONUP, cd_x, mode.height + status_y);
     plat_input_poll();
