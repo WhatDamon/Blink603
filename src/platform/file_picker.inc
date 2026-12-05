@@ -253,7 +253,7 @@ cleanup:
     return ui_modal_close(&dialog, result);
 }
 
-#if defined(__APPLE__) || defined(BLINK603_HAVE_FILE_PORTAL)
+#if defined(__APPLE__) || defined(__linux__)
 int native_file_pick_copy(const struct native_file_request *request, const char *path)
 {
     struct stat info;
@@ -290,12 +290,97 @@ static int wait_for_native_picker(void *opaque)
             wait->close_event = event;
             return 1;
         }
-        if (is_owner && (event.type == SDL_EVENT_WINDOW_EXPOSED ||
-                         event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-                         event.type == SDL_EVENT_WINDOW_RESTORED))
+        if (is_owner && ui_window_needs_repaint(event.type))
             repaint_dialog_owner(window);
     }
     return 0;
+}
+#endif
+
+#if defined(__linux__)
+struct sdl_file_pick {
+    SDL_AtomicInt refs, ready;
+    int result;
+    char path[PATH_MAX];
+};
+
+static SDL_AtomicInt sdl_file_pick_active;
+
+static void sdl_file_pick_release(struct sdl_file_pick *pick)
+{
+    if (SDL_AddAtomicInt(&pick->refs, -1) == 1) free(pick);
+}
+
+static void SDLCALL sdl_file_pick_finished(void *userdata, const char *const *paths, int filter)
+{
+    struct sdl_file_pick *pick = userdata;
+    if (!paths) {
+        pick->result = NATIVE_PICK_UNAVAILABLE;
+    } else if (!paths[0] || !*paths[0]) {
+        /* SDL 3.2's Zenity driver can pass an empty string for cancellation. */
+        pick->result = NATIVE_PICK_CANCELLED;
+    } else if (paths[1] || strlen(paths[0]) >= sizeof pick->path) {
+        pick->result = NATIVE_PICK_INVALID;
+    } else {
+        strcpy(pick->path, paths[0]);
+        pick->result = NATIVE_PICK_SELECTED;
+    }
+    SDL_SetAtomicInt(&pick->ready, 1);
+    SDL_SetAtomicInt(&sdl_file_pick_active, 0);
+    sdl_file_pick_release(pick);
+}
+
+static int run_sdl_native_file_picker(const struct native_file_request *request)
+{
+    /* Keep the portal on the GIO path so closing the owner can close its request.
+     * When using Zenity, SDL owns the helper and may complete after the owner closes. */
+    const char *driver = SDL_GetHint(SDL_HINT_FILE_DIALOG_DRIVER);
+    if ((driver && strcmp(driver, "zenity")) ||
+        (!driver && !SDL_SetHint(SDL_HINT_FILE_DIALOG_DRIVER, "zenity")) ||
+        !SDL_CompareAndSwapAtomicInt(&sdl_file_pick_active, 0, 1))
+        return NATIVE_PICK_UNAVAILABLE;
+
+    struct sdl_file_pick *pick = calloc(1, sizeof *pick);
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    const int folder = file_picker_chooses_folder(request->kind);
+    static const SDL_DialogFileFilter cd_filter = {"CD images", "iso;cue;ISO;CUE"};
+    char location[PATH_MAX + 1];
+    int ok = pick && props &&
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, request->owner) &&
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, request->title);
+    if (ok && request->directory) {
+        const char *suffix = strcmp(request->directory, "/") ? "/" : "";
+        const int length = snprintf(location, sizeof location, "%s%s", request->directory, suffix);
+        ok = length > 0 && (size_t)length < sizeof location &&
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, location);
+    }
+    if (ok && folder)
+        ok = SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_ACCEPT_STRING, "Use Folder");
+    if (ok && request->kind == FILE_PICK_CD)
+        ok = SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void *)&cd_filter) &&
+            SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
+    if (!ok) {
+        SDL_DestroyProperties(props);
+        free(pick);
+        SDL_SetAtomicInt(&sdl_file_pick_active, 0);
+        return NATIVE_PICK_UNAVAILABLE;
+    }
+
+    /* The UI and the callback hold separate references. The callback never
+     * accesses the window or the caller's output buffer after interruption. */
+    SDL_SetAtomicInt(&pick->refs, 2);
+    SDL_ShowFileDialogWithProperties(folder ? SDL_FILEDIALOG_OPENFOLDER : SDL_FILEDIALOG_OPENFILE,
+                                     sdl_file_pick_finished, pick, props);
+    SDL_DestroyProperties(props);
+
+    int interrupted = 0;
+    while (!SDL_GetAtomicInt(&pick->ready) && !interrupted)
+        interrupted = request->wait(request->context);
+
+    int result = interrupted ? NATIVE_PICK_INTERRUPTED : pick->result;
+    if (result == NATIVE_PICK_SELECTED) result = native_file_pick_copy(request, pick->path);
+    sdl_file_pick_release(pick);
+    return result;
 }
 #endif
 
@@ -307,7 +392,7 @@ static int run_file_picker(SDL_Window *owner, const char *current, enum file_pic
         : kind == FILE_PICK_INSTALL_FLOPPIES ? "Choose Hobbit Floppy Folder"
         : kind == FILE_PICK_CD ? "Choose a CD image"
         : kind == FILE_PICK_DISK ? "Choose a hard disk image" : "Choose an image";
-#if defined(__APPLE__) || defined(BLINK603_HAVE_FILE_PORTAL)
+#if defined(__APPLE__) || defined(__linux__)
     char initial[PATH_MAX], directory[PATH_MAX];
     file_picker_initial_dir(current, initial, sizeof initial);
     struct picker_wait wait = {.owner = owner, .interrupted = interrupted};
@@ -316,7 +401,13 @@ static int run_file_picker(SDL_Window *owner, const char *current, enum file_pic
         .directory = realpath(initial, directory), .output = output, .capacity = capacity,
         .wait = wait_for_native_picker, .context = &wait
     };
-    int picked = plat_native_file_pick(&request);
+    int picked = NATIVE_PICK_UNAVAILABLE;
+#if defined(__APPLE__) || defined(BLINK603_HAVE_FILE_PORTAL)
+    picked = plat_native_file_pick(&request);
+#endif
+#if defined(__linux__)
+    if (picked == NATIVE_PICK_UNAVAILABLE) picked = run_sdl_native_file_picker(&request);
+#endif
     if (picked == NATIVE_PICK_INTERRUPTED && wait.close_event.type &&
         active_dialog && active_dialog->window == owner) {
         active_dialog->pending_close = wait.close_event;

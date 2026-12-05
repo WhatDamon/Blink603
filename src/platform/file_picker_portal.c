@@ -1,6 +1,5 @@
 #include <SDL3/SDL_video.h>
 #include <gio/gio.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "platform/native_file_picker.h"
@@ -96,9 +95,11 @@ int plat_native_file_pick(const struct native_file_request *request)
     const SDL_PropertiesID properties = SDL_GetWindowProperties(request->owner);
     if (!properties) return NATIVE_PICK_UNAVAILABLE;
     const Sint64 x11_window = SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
-    char parent[64] = "";
-    if (x11_window > 0)
-        snprintf(parent, sizeof parent, "x11:%lx", (unsigned long)x11_window);
+    const char *wayland_handle = SDL_GetStringProperty(
+        properties, SDL_PROP_WINDOW_WAYLAND_XDG_TOPLEVEL_EXPORT_HANDLE_STRING, NULL);
+    g_autofree char *parent = x11_window > 0 ? g_strdup_printf("x11:%lx", (unsigned long)x11_window)
+        : wayland_handle && *wayland_handle ? g_strdup_printf("wayland:%s", wayland_handle)
+        : g_strdup("");
 
     g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     const char *unique_name = bus ? g_dbus_connection_get_unique_name(bus) : NULL;

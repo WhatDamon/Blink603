@@ -44,10 +44,11 @@ sudo apt update
 sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libsdl3-dev
 ```
 
-For user-mode NAT, add libslirp 4.7 or later. For the native file picker,
-add GIO development files and run Blink603 in a desktop session with an XDG
-Desktop Portal file chooser backend. The Debian development packages are
-`libslirp-dev` and `libglib2.0-dev`, respectively.
+For user-mode NAT, add libslirp 4.7 or later (`libslirp-dev` on Debian).
+Build with GIO development files (`libglib2.0-dev`) to use the XDG Desktop
+Portal file chooser when the desktop provides one. If the portal is
+unavailable, Blink603 tries the SDL3 native picker through Zenity when it is
+installed, then uses the built-in file browser.
 
 ```sh
 cmake --preset release

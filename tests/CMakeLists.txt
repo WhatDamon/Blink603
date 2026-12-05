@@ -62,10 +62,12 @@ set_tests_properties(net_nat PROPERTIES LABELS integration TIMEOUT 60
     ENVIRONMENT "CC=${CMAKE_C_COMPILER}")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
+    blink_integration_test(sdl_file_picker_x11 sdl_file_picker)
+    set_tests_properties(sdl_file_picker_x11 PROPERTIES LABELS "integration;x11")
     blink_integration_test(instance_manager_offline_x11 instance_manager
         --offline $<TARGET_FILE:test_machine_setup>)
     set_tests_properties(instance_manager_offline_x11 PROPERTIES
-        LABELS "integration;x11" TIMEOUT 120 ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+        LABELS "integration;x11" TIMEOUT 120 ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:;SDL_FILE_DIALOG_DRIVER=portal")
 endif()
 
 set(BLINK603_TEST_DISK "" CACHE FILEPATH "User-supplied installed BeOS PowerPC disk image for guest tests")
@@ -93,7 +95,7 @@ if(BLINK603_TEST_DISK)
         foreach(name hardware_settings instance_manager)
             blink_integration_test(${name}_x11 ${name} "${BLINK603_TEST_DISK}")
             set_tests_properties(${name}_x11 PROPERTIES LABELS "integration;media" TIMEOUT 180
-                ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+                ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:;SDL_FILE_DIALOG_DRIVER=portal")
         endforeach()
     endif()
 endif()
