@@ -21,6 +21,8 @@ BBVIDEO_COLOR_FIX = b"BeOS Preview Release display modes enabled"
 
 def add_bbvideo_sources(payload, media, work):
     source = work / "bbvideo"
+    destination = media / "SOURCE" / "BBVIDEO"
+    destination.mkdir(parents=True)
     source.mkdir()
     files = {"bbvideo.c": "BBVIDEO.C", "Makefile": "BBVIDEO.MAK"}
     with tarfile.open(payload, "r:gz") as archive:
@@ -30,16 +32,18 @@ def add_bbvideo_sources(payload, media, work):
     with (HERE / "bbvideo-preview-color.patch").open("rb") as patch:
         subprocess.run(["patch", "-p1"], cwd=source, stdin=patch, check=True, timeout=30)
     for name, disc_name in files.items():
-        shutil.copyfile(source / name, media / disc_name)
+        shutil.copyfile(source / name, destination / disc_name)
 
 
-def add_guest_app(media, source_name, disc_name, binary, signature):
-    shutil.copyfile(HERE / f"{source_name}.cpp", media / f"{disc_name}.CPP")
-    shutil.copyfile(HERE / f"{source_name}.mk", media / f"{disc_name}.MAK")
+def add_guest_app(media, source_name, disc_name, binary, *required_strings):
+    destination = media / "SOURCE" / disc_name
+    destination.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(HERE / f"{source_name}.cpp", destination / f"{disc_name}.CPP")
+    shutil.copyfile(HERE / f"{source_name}.mk", destination / f"{disc_name}.MAK")
     if binary is None:
         return
     program = binary.read_bytes()
-    if not program.startswith(b"Joy!peffpwpc") or signature not in program:
+    if not program.startswith(b"Joy!peffpwpc") or any(value not in program for value in required_strings):
         raise ValueError(f"Expected a BeOS PowerPC {disc_name} application built from {disc_name}.CPP.")
     path = media / disc_name
     path.write_bytes(program)
@@ -62,24 +66,33 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *,
         media.mkdir()
         original = root / "upstream.iso"
         original.write_bytes(source_bytes)
-        payload_path = root / "upstream-tools.tgz" if bbvideo_only else media / "TOOLS.TGZ"
+        drivers = media / "DRIVERS"
+        payload_path = root / "upstream-tools.tgz" if bbvideo_only else drivers / "VOODOO" / "TOOLS.TGZ"
+        payload_path.parent.mkdir(parents=True, exist_ok=True)
         with payload_path.open("wb") as payload:
             subprocess.run(["bsdtar", "-xOf", original, "tools.tgz"], stdout=payload,
                            check=True, timeout=30)
         add_bbvideo_sources(payload_path, media, root)
-        shutil.copyfile(HERE / "install.sh", media / "INSTALL.SH")
+        scripts = media / "SCRIPTS"
+        scripts.mkdir()
+        shutil.copyfile(HERE / "install.sh", scripts / "INSTALL.SH")
         shutil.copyfile(HERE / "README.txt", media / "README.TXT")
-        add_guest_app(media, "setup", "SETUP", setup_binary, b"application/x-vnd.Blink603-Setup")
+        add_guest_app(media, "setup", "SETUP", setup_binary,
+                      b"application/x-vnd.Blink603-Setup", b"SCRIPTS/INSTALL.SH")
         add_guest_app(media, "diagnostics", "DIAGNOSE", diagnostics_binary, b"application/x-vnd.Blink603-Diagnostics")
         if cirrus:
-            shutil.copyfile(cirrus, media / "CIRRUS.SH")
+            destination = drivers / "CIRRUS"
+            destination.mkdir(parents=True)
+            shutil.copyfile(cirrus, destination / "CIRRUS.SH")
         if bbvideo_binary:
             driver = bbvideo_binary.read_bytes()
             if not driver.startswith(b"Joy!peffpwpc"):
                 raise ValueError("The bbvideo add-on must be a BeOS PowerPC PEF file.")
             if BBVIDEO_COLOR_FIX not in driver:
                 raise ValueError("Build the bbvideo add-on from the updated Guest Tools sources first.")
-            (media / "BBVIDEO.BIN").write_bytes(driver)
+            destination = drivers / "BBVIDEO"
+            destination.mkdir(parents=True)
+            (destination / "BBVIDEO.BIN").write_bytes(driver)
 
         image = root / "tools.iso"
         if sys.platform == "darwin":

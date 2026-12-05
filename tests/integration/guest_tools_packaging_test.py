@@ -72,13 +72,15 @@ def test_guest_app_payload(cli, work):
     binary = work / "Diagnostics"
     signature = b"application/x-vnd.Blink603-Diagnostics"
     builder.add_guest_app(media, "diagnostics", "DIAGNOSE", None, signature)
-    assert (media / "DIAGNOSE.CPP").is_file()
-    assert (media / "DIAGNOSE.MAK").is_file()
+    assert (media / "SOURCE" / "DIAGNOSE" / "DIAGNOSE.CPP").is_file()
+    assert (media / "SOURCE" / "DIAGNOSE" / "DIAGNOSE.MAK").is_file()
+    assert {entry.name for entry in media.iterdir()} == {"SOURCE"}
     assert not (media / "DIAGNOSE").exists()
 
     binary.write_bytes(b"Joy!peffpwpc" + signature)
     builder.add_guest_app(media, "diagnostics", "DIAGNOSE", binary, signature)
     installed = media / "DIAGNOSE"
+    assert {entry.name for entry in media.iterdir()} == {"SOURCE", "DIAGNOSE"}
     assert installed.read_bytes() == binary.read_bytes()
     assert installed.stat().st_mode & 0o111 == 0o111
 
@@ -95,13 +97,16 @@ def test_guest_app_payload(cli, work):
 
 def test_bbvideo_install(root, work):
     config = work / "guest config"
-    script = work / "INSTALL.SH"
+    disc = work / "Guest Tools"
+    script = disc / "SCRIPTS" / "INSTALL.SH"
+    script.parent.mkdir(parents=True)
     installed = config / "add-ons" / "app_server" / "bbvideo"
     installer = (root / "tools" / "guest" / "install.sh").read_text()
     # Redirect the guest path and exercise the prebuilt add-on route on the host.
     script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"')
                       .replace("[ -f /boot/develop/etc/makefile-engine ]", "false"))
-    binary = work / "BBVIDEO.BIN"
+    binary = disc / "DRIVERS" / "BBVIDEO" / "BBVIDEO.BIN;1"
+    binary.parent.mkdir(parents=True)
     binary.write_bytes(b"initial add-on")
 
     def run(*arguments):

@@ -14,15 +14,15 @@ full local build also includes Voodoo Graphics drivers.
    or use a disc built without Setup, open BeOS Terminal.
 
    ```sh
-   sh /BLINK603_TOOLS/INSTALL.SH bbvideo
-   sh /BLINK603_TOOLS/INSTALL.SH voodoo  # Full tools CD only
+   sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo
+   sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH voodoo  # Full tools CD only
    ```
 
 3. Shut down BeOS. Select **bbvideo** as the display adapter or enable the
    **Voodoo accelerator** in the instance settings, then boot again.
 
-To update bbvideo, run `sh /BLINK603_TOOLS/INSTALL.SH bbvideo --upgrade`
-and restart BeOS. Use `sh /BLINK603_TOOLS/INSTALL.SH bbvideo --rollback`
+To update bbvideo, run `sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo --upgrade`
+and restart BeOS. Use `sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo --rollback`
 to restore the previous add-on from Terminal. The installer saves the backup
 under `/boot/home/config/blink603-tools/`.
 
@@ -35,6 +35,14 @@ Start the instance again to install Guest Tools.
 Blink603 keeps the exact disc in the instance's `guest-tools/` directory
 when you insert it through **Install Guest Tools**. If that copy is missing when
 you resume, the instance manager can locate and restore the original ISO.
+
+## Disc layout
+
+`SETUP`, `DIAGNOSE`, and `README.TXT` are at the root of the disc. The
+two applications are included when built for the disc. `SCRIPTS/` contains
+the Terminal installer, `DRIVERS/` contains the included driver payloads
+grouped by adapter, and `SOURCE/` contains source and build files grouped
+by component.
 
 ## Display modes and compatibility
 
@@ -77,20 +85,22 @@ without development tools. Pass an ISO and its notices to the release
 packaging options in the [build guide](BUILD.md#include-a-guest-tools-iso-in-a-release-package)
 when the included components are approved for distribution.
 
-To include the graphical installer, copy `SETUP.CPP` and `SETUP.MAK` to a
-writable directory in BeOS R4.5.2. Rename them to `setup.cpp` and `Makefile`,
-then run `make` with the PowerPC development tools. Pass the resulting
-`obj.ppc/Setup` to the builder with `--setup-binary`.
+To include the graphical installer, copy `SOURCE/SETUP/SETUP.CPP` and
+`SOURCE/SETUP/SETUP.MAK` to a writable directory in BeOS R4.5.2. Rename
+them to `setup.cpp` and `Makefile`, then run `make` with the PowerPC
+development tools. Pass `obj.ppc/Setup` to the builder with `--setup-binary`.
+Use the current Setup source, which locates the installer in `SCRIPTS/`.
 
-To build Diagnostics the same way, copy `DIAGNOSE.CPP` and `DIAGNOSE.MAK`
-to a writable directory as `diagnostics.cpp` and `Makefile`. Pass
-`obj.ppc/Diagnostics` to the builder with `--diagnostics-binary`.
+To build Diagnostics the same way, copy `SOURCE/DIAGNOSE/DIAGNOSE.CPP` and
+`SOURCE/DIAGNOSE/DIAGNOSE.MAK` to a writable directory as `diagnostics.cpp`
+and `Makefile`. Pass `obj.ppc/Diagnostics` to the builder with
+`--diagnostics-binary`.
 
 Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
-Cirrus patch for manual use. The builder preserves the upstream archive and
-its original notices.
+Cirrus patch in `DRIVERS/CIRRUS/` for manual use. The builder preserves the
+upstream archive and its original notices.
 
-The upstream `TOOLS.TGZ` contains the 3dfx Glide license and Mesa copyright
-notice. Its README identifies the 2D add-on as part of the upstream BeBox
+The upstream archive `DRIVERS/VOODOO/TOOLS.TGZ` contains the 3dfx Glide
+license and Mesa copyright notice. Its README identifies the 2D add-on as part of the upstream BeBox
 emulator. Check the applicable terms for each included component before
 redistributing a generated ISO.

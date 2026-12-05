@@ -27,9 +27,9 @@ static bool ScriptCommand(char* command, size_t capacity)
         BEntry(&info.ref).GetPath(&path) != B_OK || path.GetParent(&directory) != B_OK)
         return false;
 
-    BPath script(directory.Path(), "INSTALL.SH");
+    BPath script(directory.Path(), "SCRIPTS/INSTALL.SH");
     if (BEntry(script.Path()).InitCheck() != B_OK || !BEntry(script.Path()).Exists()) {
-        if (script.SetTo(directory.Path(), "INSTALL.SH;1") != B_OK || !BEntry(script.Path()).Exists())
+        if (script.SetTo(directory.Path(), "SCRIPTS/INSTALL.SH;1") != B_OK || !BEntry(script.Path()).Exists())
             return false;
     }
 

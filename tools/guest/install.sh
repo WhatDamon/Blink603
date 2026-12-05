@@ -13,11 +13,23 @@ case "$#:${1:-}:${2:-}" in
     *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo" >&2; exit 1 ;;
 esac
 
-media=$(cd "$(dirname "$0")" && pwd)
+media=$(cd "$(dirname "$0")/.." && pwd)
+
+find_cd_file()
+{
+    for path in "$media/$1" "$media/$1;1"; do
+        if [ -f "$path" ]; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done
+    return 1
+}
+
 archive=
-for name in TOOLS.TGZ "TOOLS.TGZ;1" tools.tgz "tools.tgz;1"; do
-    if [ -f "$media/$name" ]; then archive=$media/$name; break; fi
-done
+if [ "$component" = voodoo ]; then
+    archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ) || archive=
+fi
 if [ "$component" = voodoo ] && [ -z "$archive" ]; then
     echo "This Guest Tools CD does not contain the Voodoo tools." >&2
     exit 1
@@ -118,12 +130,10 @@ install_file()
 
 copy_cd_source()
 {
-    for name in "$1" "$1;1"; do
-        if [ -f "$media/$name" ]; then
-            cp "$media/$name" "$2"
-            return $?
-        fi
-    done
+    if source=$(find_cd_file "$1"); then
+        cp "$source" "$2"
+        return $?
+    fi
     echo "$1 is missing from the guest tools CD." >&2
     return 1
 }
@@ -138,16 +148,12 @@ case "$component" in
         else
             check_destination "$target"
         fi
-        binary=
-        for name in BBVIDEO.BIN "BBVIDEO.BIN;1" bbvideo.bin "bbvideo.bin;1"; do
-            if [ -f "$media/$name" ]; then binary=$media/$name; break; fi
-        done
-        if [ -n "$binary" ]; then
+        if binary=$(find_cd_file DRIVERS/BBVIDEO/BBVIDEO.BIN); then
             cp "$binary" "$driver/bbvideo"
             binary=$driver/bbvideo
         elif [ -f /boot/develop/etc/makefile-engine ] && command -v make >/dev/null 2>&1; then
-            copy_cd_source BBVIDEO.C "$driver/bbvideo.c" || exit 1
-            copy_cd_source BBVIDEO.MAK "$driver/Makefile" || exit 1
+            copy_cd_source SOURCE/BBVIDEO/BBVIDEO.C "$driver/bbvideo.c" || exit 1
+            copy_cd_source SOURCE/BBVIDEO/BBVIDEO.MAK "$driver/Makefile" || exit 1
             binary=$driver/obj.ppc/bbvideo
             if ! (cd "$driver" && make) || [ ! -f "$binary" ]; then
                 echo "Could not build bbvideo with the BeOS PowerPC development tools." >&2
