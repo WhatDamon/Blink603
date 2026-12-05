@@ -39,6 +39,11 @@ int plat_video_write_bmp(FILE *file, uint32_t *pixels, int width, int height);
 /* Copy a tightly packed native guest frame to the host clipboard as PNG. */
 int plat_video_copy_screenshot(const uint32_t *pixels, unsigned width, unsigned height);
 
+int plat_guest_text_dialog(char *draft, size_t size, int (*interrupted)(void));
+int plat_guest_clipboard_focused(void);
+size_t plat_guest_clipboard_read(char *text, size_t capacity);
+int plat_guest_clipboard_write(const char *text);
+
 /* Return 1 to accept, 2 to disable, 0 to dismiss, or -1 on failure. */
 int plat_video_offer(const char *title, const char *message,
                        const char *accept, const char *dismiss, const char *disable);

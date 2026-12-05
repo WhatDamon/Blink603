@@ -205,6 +205,7 @@ static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
     HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
     HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
     HOST_UI_COPY_SCREENSHOT, HOST_UI_INSTALL_GUEST_TOOLS,
+    HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT,
     HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
 };
 
@@ -247,6 +248,10 @@ int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
                (s->settings_enabled && (action == HOST_UI_SETTINGS ||
                  action == HOST_UI_HARDWARE || action == HOST_UI_SPEED));
     }
+    if (action == HOST_UI_GUEST_CLIPBOARD)
+        return s->guest_clipboard_available && !s->powered_off;
+    if (action == HOST_UI_SEND_GUEST_TEXT)
+        return s->guest_clipboard_online && !s->guest_clipboard_busy && !s->powered_off && !s->paused;
     if (s->powered_off) return action == HOST_UI_POWER || action == HOST_UI_FULLSCREEN;
     if (action == HOST_UI_PAUSE || action == HOST_UI_SUSPEND || action == HOST_UI_FULLSCREEN) return 1;
     if (action == HOST_UI_MUTE) return s->audio_enabled;
@@ -278,6 +283,11 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_SCALE_INTEGER: return "Integer Scale";
     case HOST_UI_SCALE_ORIGINAL: return "Original Pixels (1x)";
     case HOST_UI_INSTALL_GUEST_TOOLS: return "Install Guest Tools...";
+    case HOST_UI_GUEST_CLIPBOARD:
+        if (!s->guest_clipboard_available) return "Guest Clipboard Unavailable";
+        if (!s->guest_clipboard_online) return "Guest Clipboard Offline";
+        return s->guest_clipboard_sync ? "Disable Clipboard Sync" : "Enable Clipboard Sync";
+    case HOST_UI_SEND_GUEST_TEXT: return s->guest_clipboard_busy ? "Sending Text..." : "Send Text to BeOS...";
     default: return "";
     }
 }
@@ -1091,6 +1101,41 @@ void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setu
     const unsigned action_y = setup_action_y(height);
     dialog_footer(p, action_y);
     dialog_button(p, SETUP_START_X, action_y, 152, "Cancel", 0, cancel_focused && !cancelling, !cancelling);
+}
+
+enum { GUEST_TEXT_LEFT = 16, GUEST_TEXT_RIGHT = HOST_GUEST_TEXT_WIDTH - 16,
+       GUEST_TEXT_Y = 38, GUEST_TEXT_BUTTON_Y = 111, GUEST_TEXT_CANCEL_X = 312, GUEST_TEXT_SEND_X = 410 };
+
+void host_guest_text_draw(host_ui_canvas canvas, const char *value, host_path_edit edit,
+                          unsigned selected, const char *error)
+{
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_GUEST_TEXT_WIDTH, HOST_GUEST_TEXT_HEIGHT,
+                            canvas.scale, canvas.text_area, canvas.ime};
+    rectangle(p, 0, 0, p.width, p.height, dialog_bg);
+    text(p, GUEST_TEXT_LEFT, 12, "Paste the text in BeOS after it is sent.", dialog_ink);
+    dialog_text_field(p, GUEST_TEXT_LEFT, GUEST_TEXT_Y, GUEST_TEXT_RIGHT, value, "Text to send",
+                      edit, selected == HOST_GUEST_TEXT_FIELD);
+    text(p, GUEST_TEXT_LEFT, 76, error, dialog_ink);
+    dialog_button(p, GUEST_TEXT_CANCEL_X, GUEST_TEXT_BUTTON_Y, 90, "Cancel", 0,
+                  selected == HOST_GUEST_TEXT_CANCEL, 1);
+    dialog_button(p, GUEST_TEXT_SEND_X, GUEST_TEXT_BUTTON_Y, 122, "Send", 1,
+                  selected == HOST_GUEST_TEXT_SEND, *value != 0);
+}
+
+int host_guest_text_hit(int x, int y)
+{
+    if (dialog_hit(x, y, GUEST_TEXT_LEFT, GUEST_TEXT_Y, GUEST_TEXT_RIGHT - GUEST_TEXT_LEFT, DIALOG_PATH_HEIGHT))
+        return HOST_GUEST_TEXT_FIELD;
+    if (dialog_hit(x, y, GUEST_TEXT_CANCEL_X, GUEST_TEXT_BUTTON_Y, 90, DIALOG_BUTTON_HEIGHT))
+        return HOST_GUEST_TEXT_CANCEL;
+    if (dialog_hit(x, y, GUEST_TEXT_SEND_X, GUEST_TEXT_BUTTON_Y, 122, DIALOG_BUTTON_HEIGHT))
+        return HOST_GUEST_TEXT_SEND;
+    return -1;
+}
+
+size_t host_guest_text_caret_at(const char *value, host_path_edit edit, int x)
+{
+    return dialog_caret_at(value, edit, GUEST_TEXT_LEFT, GUEST_TEXT_RIGHT, x);
 }
 
 void host_recovery_draw(host_ui_canvas canvas, const char *image,

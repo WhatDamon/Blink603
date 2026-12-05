@@ -1,6 +1,7 @@
 #include "platform/plat.h"
 #include "platform/hobbit_run.h"
 #include "platform/host_ui.h"
+#include "platform/guest_bridge.h"
 #include "platform/net_nat.h"
 #include "platform/serial_backend.h"
 #include "platform/input_joystick.h"
@@ -530,6 +531,14 @@ static int g_hardware_restart;
 static const char *g_live_config;
 static int g_live_enabled;
 static int g_managed_instance;
+enum { GUEST_BRIDGE_UART = 1 };
+static guest_bridge g_bridge;
+static int g_bridge_available, g_bridge_sync;
+static int g_clipboard_baseline;
+static uint64_t g_clipboard_poll;
+static char g_clipboard_seen[GUEST_LINK_TEXT_LIMIT + 1];
+static char g_guest_text[GUEST_LINK_TEXT_LIMIT + 1];
+
 static int g_can_suspend;
 static int g_power_off_requested, g_power_action;
 static share_vol *g_share;
@@ -596,8 +605,48 @@ static void bebox_capture_audio(void *user, uint64_t clocks)
 }
 
 static void bebox_present_frame(void *user);
-static void bebox_capture_screenshot(machine *m, int copy);
+static int bebox_interrupted(void);
 static void bebox_reset_pacing(const machine *m);
+static void bebox_bridge_service(void);
+
+static void bebox_guest_notice(const char *message)
+{
+    snprintf(g_screenshot_notice, sizeof g_screenshot_notice, "%s", message);
+    g_screenshot_expiry = plat_ticks_ns() + UINT64_C(3000000000);
+}
+
+static void bebox_guest_clipboard_toggle(void)
+{
+    if (!g_bridge_available) return;
+    if (bebox_instance_save_clipboard_sync(!g_bridge_sync) != 0) {
+        bebox_guest_notice("Could not save clipboard setting");
+        return;
+    }
+    g_bridge_sync = !g_bridge_sync;
+    bebox_guest_notice(g_bridge_sync ? "Clipboard sync enabled" : "Clipboard sync disabled");
+    bebox_bridge_service();
+}
+
+static void bebox_guest_send_text(machine *m)
+{
+    if (!g_bridge.online || g_bridge.pending || g_paused) return;
+    plat_audio_pause(1);
+    const int answer = plat_guest_text_dialog(g_guest_text, sizeof g_guest_text, bebox_interrupted);
+    plat_audio_pause(g_paused);
+    if (answer == 1) {
+        if (guest_bridge_send(&g_bridge, g_guest_text, strlen(g_guest_text), 1))
+            bebox_guest_notice("Sending text to BeOS...");
+        else
+            bebox_guest_notice("Could not send text. Draft kept.");
+    } else if (answer == 0) {
+        g_guest_text[0] = 0;
+    } else if (answer == -2) {
+        m->stop = 1;
+    }
+    bebox_reset_pacing(m);
+}
+
+static void bebox_capture_screenshot(machine *m, int copy);
 
 static void bebox_set_host_audio(machine *m)
 {
@@ -859,6 +908,14 @@ static void bebox_host_action(void *user, host_ui_action action)
             bebox_present_frame(m);
         }
         break;
+    case HOST_UI_GUEST_CLIPBOARD:
+        bebox_guest_clipboard_toggle();
+        bebox_present_frame(m);
+        break;
+    case HOST_UI_SEND_GUEST_TEXT:
+        bebox_guest_send_text(m);
+        if (!m->stop) bebox_present_frame(m);
+        break;
     case HOST_UI_SCREENSHOT:
     case HOST_UI_COPY_SCREENSHOT:
         if (g_live_enabled || action == HOST_UI_COPY_SCREENSHOT) {
@@ -990,6 +1047,42 @@ static void bebox_joystick_sample(void *user, unsigned slot, int16_t x, int16_t 
     gameport_set_stick(&((machine *)user)->gameport, slot, x, y, buttons);
 }
 
+static void bebox_bridge_service(void)
+{
+    if (!g_bridge_available) return;
+    const uint64_t now = plat_ticks_ns() / UINT64_C(1000000);
+    const int focused = g_bridge_sync && !g_paused && plat_guest_clipboard_focused();
+    guest_bridge_step(&g_bridge, now, focused);
+    if (g_bridge.result && g_bridge.manual) {
+        if (g_bridge.result > 0) g_guest_text[0] = 0;
+        bebox_guest_notice(g_bridge.result > 0 ? "Text copied to BeOS clipboard" : "Text not delivered. Draft kept.");
+    }
+    g_bridge.result = 0;
+    if (!g_bridge.online || !focused) {
+        g_clipboard_baseline = 0;
+        return;
+    }
+    if (!g_clipboard_baseline) {
+        plat_guest_clipboard_read(g_clipboard_seen, sizeof g_clipboard_seen);
+        g_clipboard_baseline = 1;
+        g_clipboard_poll = now + 250;
+    }
+    if (g_bridge.incoming_length) {
+        if (plat_guest_clipboard_write(g_bridge.incoming))
+            memcpy(g_clipboard_seen, g_bridge.incoming, g_bridge.incoming_length + 1);
+        g_bridge.incoming_length = 0;
+    }
+    if (now < g_clipboard_poll) return;
+    g_clipboard_poll = now + 250;
+    char text[GUEST_LINK_TEXT_LIMIT + 1];
+    const size_t length = plat_guest_clipboard_read(text, sizeof text);
+    if (!guest_link_valid_text((const unsigned char *)text, length)) {
+        g_clipboard_seen[0] = 0;
+    } else if (strcmp(text, g_clipboard_seen) && guest_bridge_send(&g_bridge, text, length, 0)) {
+        memcpy(g_clipboard_seen, text, length + 1);
+    }
+}
+
 static void bebox_poll_input(void *user)
 {
     machine *m = user;
@@ -998,6 +1091,7 @@ static void bebox_poll_input(void *user)
     const uint64_t input_clocks = g_input_prior_clocks + m->run_clocks - g_input_epoch_clocks;
     plat_input_script_advance((double)input_clocks / m->clock_hz);
     if (g_stop_requested || plat_input_poll() < 0) m->stop = 1;
+    if (!m->stop) bebox_bridge_service();
     if (!g_paused || m->stop) {
         bebox_pace(m);
         return;
@@ -1011,7 +1105,10 @@ static void bebox_poll_input(void *user)
     while (g_paused && !m->stop) {
         plat_delay(16);
         if (g_stop_requested || plat_input_poll() < 0) m->stop = 1;
-        if (!m->stop) bebox_present_frame(m);
+        if (!m->stop) {
+            bebox_bridge_service();
+            bebox_present_frame(m);
+        }
     }
     bebox_reset_pacing(m);
 }
@@ -1268,6 +1365,10 @@ static void bebox_present_frame(void *user)
             .audio_enabled = g_host_audio_enabled,
             .settings_enabled = g_live_enabled,
             .cd_enabled = g_live_enabled,
+            .guest_clipboard_available = g_bridge_available,
+            .guest_clipboard_online = g_bridge.online,
+            .guest_clipboard_busy = g_bridge.pending != 0,
+            .guest_clipboard_sync = g_bridge_sync,
             .fast = g_live.fast,
             .fullscreen = plat_video_is_fullscreen(),
             .panel_leds = machine_sample_panel_leds(m),
@@ -1298,6 +1399,8 @@ static int bebox_host_serial_rx(void *user, uint8_t *byte)
 
 static void bebox_close_backends(void)
 {
+    g_bridge_available = 0;
+    memset(&g_bridge, 0, sizeof g_bridge);
     plat_joystick_close(g_joystick);
     g_joystick = NULL;
     plat_net_close(g_net);
@@ -1340,6 +1443,21 @@ static int bebox_open_backends(const bebox_options *opt, machine *m, int restart
         m->uart[i].host_rx = bebox_host_serial_rx;
         printf("bebox: serial%u %s\n", i + 1, label);
         fflush(stdout);
+    }
+    if (g_managed_instance && g_live_enabled && !(m->dev_disable & MACH_DEV_UART) &&
+        (!opt->serial_port[GUEST_BRIDGE_UART] || !*opt->serial_port[GUEST_BRIDGE_UART]) &&
+        (!opt->serial || !*opt->serial) && !getenv("BEBOX_SERIAL_IN")) {
+        const unsigned session = (unsigned)(plat_ticks_ns() ^ (uint64_t)getpid());
+        guest_bridge_init(&g_bridge, session);
+        g_bridge_available = 1;
+        g_bridge_sync = bebox_instance_clipboard_sync();
+        g_guest_text[0] = 0;
+        g_clipboard_seen[0] = 0;
+        g_clipboard_baseline = 0;
+        uart_dev *uart = &m->uart[GUEST_BRIDGE_UART];
+        uart->host_user = &g_bridge;
+        uart->host_tx = guest_bridge_rx;
+        uart->host_rx = guest_bridge_tx;
     }
     if (opt->joystick && *opt->joystick) {
         g_joystick = plat_joystick_open(opt->joystick);
@@ -2841,6 +2959,7 @@ cold_boot:
     if (opt.stoponpanic) {
         g_panic.interactive = !opt.headless && !opt.noui && opt.seconds < 0;
         for (unsigned i = 0; i < 4; i++) {
+            if (g_bridge_available && i == GUEST_BRIDGE_UART) continue;
             m.uart[i].tx_observer = bebox_serial_panic;
             m.uart[i].tx_user = &m;
         }

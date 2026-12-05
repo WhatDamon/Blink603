@@ -209,6 +209,23 @@ int bebox_instance_save_display(const char *directory, video_preferences prefere
     return save_preference(path, content);
 }
 
+int bebox_instance_clipboard_sync(void)
+{
+    const int fd = open("clipboard", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat info;
+    char value[4];
+    const int enabled = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 3 &&
+        read(fd, value, sizeof value) == 3 && !memcmp(value, "on\n", 3);
+    close(fd);
+    return enabled;
+}
+
+int bebox_instance_save_clipboard_sync(int enabled)
+{
+    return save_preference("clipboard", enabled ? "on\n" : "off\n");
+}
+
 int bebox_instances_save_root(const char *path)
 {
     /* An environment override applies to this launch. Keep the saved preference intact. */

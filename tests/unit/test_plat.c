@@ -146,11 +146,11 @@ static void test_toolbar(void)
     CHECK_EQ(host_ui_menu_hit(180, 67), HOST_UI_HARDWARE);
     CHECK_EQ(host_ui_menu_hit(180, 177), HOST_UI_COPY_SCREENSHOT);
     CHECK_EQ(host_ui_menu_hit(180, 199), HOST_UI_INSTALL_GUEST_TOOLS);
-    CHECK_EQ(host_ui_menu_hit(180, 212), HOST_UI_NONE);
-    CHECK_EQ(host_ui_menu_hit(180, 229), HOST_UI_SCALE_FIT);
-    CHECK_EQ(host_ui_menu_hit(180, 251), HOST_UI_SCALE_INTEGER);
-    CHECK_EQ(host_ui_menu_hit(180, 273), HOST_UI_SCALE_ORIGINAL);
-    CHECK_EQ(host_ui_menu_hit(180, 287), HOST_UI_NONE);
+    CHECK_EQ(host_ui_menu_hit(180, 221), HOST_UI_GUEST_CLIPBOARD);
+    CHECK_EQ(host_ui_menu_hit(180, 243), HOST_UI_SEND_GUEST_TEXT);
+    CHECK_EQ(host_ui_menu_hit(180, 273), HOST_UI_SCALE_FIT);
+    CHECK_EQ(host_ui_menu_hit(180, 295), HOST_UI_SCALE_INTEGER);
+    CHECK_EQ(host_ui_menu_hit(180, 317), HOST_UI_SCALE_ORIGINAL);
     CHECK(host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1}));
     CHECK(!host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1, .hobbit = 1}));
     CHECK(host_ui_action_enabled(HOST_UI_COPY_SCREENSHOT, &status));

@@ -1,0 +1,103 @@
+#include "platform/guest_bridge.h"
+
+#include <string.h>
+
+static void queue(guest_bridge *bridge, int type, unsigned sequence, const unsigned char *text, size_t length)
+{
+    bridge->wire_pos = 0;
+    bridge->wire_size = guest_link_encode(bridge->wire, type, bridge->session, sequence, text, length);
+}
+
+static unsigned next_sequence(guest_bridge *bridge)
+{
+    if (++bridge->sequence == 0) ++bridge->sequence;
+    return bridge->sequence;
+}
+
+void guest_bridge_init(guest_bridge *bridge, unsigned session)
+{
+    memset(bridge, 0, sizeof *bridge);
+    bridge->session = session ? session : 1;
+}
+
+void guest_bridge_rx(void *user, uint8_t byte)
+{
+    guest_bridge *bridge = user;
+    guest_link_frame *frame = &bridge->frame;
+    if (!guest_link_receive(frame, byte)) return;
+    if (frame->type == GUEST_LINK_DISCOVER && frame->session && !frame->length) {
+        if (bridge->peer != frame->session) bridge->reset = 1;
+        bridge->peer = frame->session;
+        bridge->discover_at = bridge->now + 1;
+        return;
+    }
+    if (bridge->reset || frame->session != bridge->session) return;
+    if (frame->type == GUEST_LINK_READY && bridge->hello && frame->sequence == bridge->hello &&
+        !frame->length) {
+        bridge->ready_at = bridge->now + 1;
+        bridge->online = 1;
+    } else if (bridge->pending && frame->sequence == bridge->pending && !frame->length &&
+               (frame->type == GUEST_LINK_ACK || frame->type == GUEST_LINK_REJECT)) {
+        bridge->pending = 0;
+        bridge->result = frame->type == GUEST_LINK_ACK ? 1 : -1;
+    } else if (frame->type == GUEST_LINK_TEXT && bridge->online && bridge->sync &&
+               frame->sequence && frame->sequence != bridge->last_incoming &&
+               guest_link_valid_text(guest_link_payload(frame), frame->length)) {
+        bridge->last_incoming = frame->sequence;
+        memcpy(bridge->incoming, guest_link_payload(frame), frame->length);
+        bridge->incoming_length = frame->length;
+        bridge->incoming[frame->length] = 0;
+    }
+}
+
+int guest_bridge_tx(void *user, uint8_t *byte)
+{
+    guest_bridge *bridge = user;
+    if (bridge->wire_pos == bridge->wire_size) return 0;
+    *byte = bridge->wire[bridge->wire_pos++];
+    return 1;
+}
+
+static void disconnect(guest_bridge *bridge)
+{
+    bridge->online = 0;
+    bridge->ready_at = bridge->hello = 0;
+    bridge->wire_size = bridge->wire_pos = 0;
+    bridge->incoming_length = bridge->last_incoming = 0;
+    if (bridge->pending) bridge->result = -1;
+    bridge->pending = 0;
+    if (++bridge->session == 0) ++bridge->session;
+}
+
+void guest_bridge_step(guest_bridge *bridge, uint64_t now, int sync)
+{
+    bridge->now = now;
+    if (bridge->reset || (bridge->ready_at && now >= bridge->ready_at + 5000)) {
+        disconnect(bridge);
+        bridge->reset = 0;
+    }
+    if (bridge->pending && now - bridge->send_at >= 5000) disconnect(bridge);
+    bridge->sync = sync != 0;
+    if (!bridge->sync) bridge->incoming_length = 0;
+    if (!bridge->peer || now >= bridge->discover_at + 5000) return;
+    if (bridge->wire_size != bridge->wire_pos || bridge->pending) return;
+    if (!bridge->hello || bridge->hello_sync != bridge->sync || now - bridge->hello_at >= 1000) {
+        const unsigned char enabled = (unsigned char)bridge->sync;
+        bridge->hello = next_sequence(bridge);
+        bridge->hello_sync = bridge->sync;
+        bridge->hello_at = now;
+        queue(bridge, GUEST_LINK_HELLO, bridge->hello, &enabled, 1);
+    }
+}
+
+int guest_bridge_send(guest_bridge *bridge, const char *text, size_t length, int manual)
+{
+    if (!bridge->online || bridge->pending || bridge->wire_pos != bridge->wire_size ||
+        !guest_link_valid_text((const unsigned char *)text, length)) return 0;
+    bridge->pending = next_sequence(bridge);
+    bridge->send_at = bridge->now;
+    bridge->result = 0;
+    bridge->manual = manual;
+    queue(bridge, GUEST_LINK_TEXT, bridge->pending, (const unsigned char *)text, length);
+    return 1;
+}

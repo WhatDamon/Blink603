@@ -13,7 +13,7 @@ public:
     GuestBridge()
         : BApplication("application/x-vnd.Blink603-Bridge"),
           opened(false), enabled(false), session(0), lastSequence(0),
-          outgoing(0), clipboardCount(0), lastHello(0), txSize(0), txOffset(0)
+          outgoing(0), clipboardCount(0), lastHello(0), nextDiscovery(0), txSize(0), txOffset(0), replyType(0)
     {
         memset(&frame, 0, sizeof frame);
     }
@@ -30,6 +30,8 @@ public:
         port.SetStopBits(B_STOP_BITS_1);
         port.SetParityMode(B_NO_PARITY);
         port.SetFlowControl(B_NOFLOW_CONTROL);
+        nonce = (unsigned)system_time();
+        if (!nonce) nonce = 1;
         opened = true;
         SetPulseRate(20000);
     }
@@ -42,15 +44,26 @@ public:
             enabled = false;
             session = 0;
             txSize = txOffset = 0;
+            replyType = 0;
         }
         unsigned char buffer[512];
         const ssize_t count = port.Read(buffer, sizeof buffer);
         for (ssize_t i = 0; i < count; ++i) {
             if (guest_link_receive(&frame, buffer[i])) Receive();
         }
+        if (!txSize && replyType) {
+            Queue(replyType, replySequence);
+            replyType = 0;
+        }
+        if (!txSize && system_time() >= nextDiscovery) {
+            txSize = guest_link_encode(tx, GUEST_LINK_DISCOVER, nonce, 0, 0, 0);
+            nextDiscovery = system_time() + 1000000;
+        }
         if (!txSize && enabled) PollClipboard();
         if (txSize) {
-            const ssize_t written = port.Write(tx + txOffset, txSize - txOffset);
+            // Keep each write small enough for the BeOS serial driver to buffer.
+            const size_t room = txSize - txOffset;
+            const ssize_t written = port.Write(tx + txOffset, room < 128 ? room : 128);
             if (written > 0) txOffset += written;
             if (txOffset == txSize) txSize = txOffset = 0;
         }
@@ -62,6 +75,15 @@ private:
         if (!txSize) txSize = guest_link_encode(tx, type, session, sequence, data, length);
     }
 
+    void Reply(int type, unsigned sequence)
+    {
+        if (!txSize) Queue(type, sequence);
+        else {
+            replyType = type;
+            replySequence = sequence;
+        }
+    }
+
     void Receive()
     {
         if (frame.type == GUEST_LINK_HELLO && frame.session && frame.length == 1) {
@@ -70,21 +92,25 @@ private:
                 lastSequence = outgoing = 0;
                 enabled = false;
                 txSize = txOffset = 0;
+                replyType = 0;
             }
             const bool watching = guest_link_payload(&frame)[0] == 1;
-            if (watching && !enabled) clipboardCount = be_clipboard->SystemCount();
+            if (watching && !enabled && be_clipboard->Lock()) {
+                clipboardCount = be_clipboard->LocalCount();
+                be_clipboard->Unlock();
+            }
             enabled = watching;
             lastHello = system_time();
-            Queue(GUEST_LINK_READY, frame.sequence);
+            Reply(GUEST_LINK_READY, frame.sequence);
             return;
         }
         if (frame.type != GUEST_LINK_TEXT || !session || frame.session != session || !frame.sequence) return;
         if (frame.sequence == lastSequence) {
-            Queue(GUEST_LINK_ACK, frame.sequence);
+            Reply(GUEST_LINK_ACK, frame.sequence);
             return;
         }
         if (!guest_link_valid_text(guest_link_payload(&frame), frame.length) || !be_clipboard->Lock()) {
-            Queue(GUEST_LINK_REJECT, frame.sequence);
+            Reply(GUEST_LINK_REJECT, frame.sequence);
             return;
         }
         bool committed = false;
@@ -97,7 +123,7 @@ private:
             clipboardCount = be_clipboard->LocalCount();
         }
         be_clipboard->Unlock();
-        Queue(committed ? GUEST_LINK_ACK : GUEST_LINK_REJECT, frame.sequence);
+        Reply(committed ? GUEST_LINK_ACK : GUEST_LINK_REJECT, frame.sequence);
     }
 
     void PollClipboard()
@@ -116,12 +142,14 @@ private:
 
     BSerialPort port;
     bool opened, enabled;
-    unsigned session, lastSequence, outgoing;
+    unsigned session, lastSequence, outgoing, nonce;
     uint32 clipboardCount;
-    bigtime_t lastHello;
+    bigtime_t lastHello, nextDiscovery;
     guest_link_frame frame;
     unsigned char tx[GUEST_LINK_WIRE_LIMIT];
     size_t txSize, txOffset;
+    int replyType;
+    unsigned replySequence;
 };
 
 int main()

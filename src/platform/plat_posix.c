@@ -1353,6 +1353,107 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
     return 1;
 }
 
+static int guest_text_dialog(char *draft, size_t size, int (*interrupted)(void))
+{
+    struct ui_dialog dialog;
+    if (!g_video.win || !ui_modal_open(&dialog, g_video.win, "Send Text to BeOS",
+                                        HOST_GUEST_TEXT_WIDTH, HOST_GUEST_TEXT_HEIGHT)) return -1;
+    const Uint32 id = SDL_GetWindowID(dialog.window);
+    host_path_edit edit = {strlen(draft), strlen(draft)};
+    unsigned focus = HOST_GUEST_TEXT_FIELD;
+    int pressed = -1, result = 0;
+    char error[96] = "";
+    while (!interrupted || !interrupted()) {
+        ui_dialog_text_focus(&dialog, focus == HOST_GUEST_TEXT_FIELD ? 1 : 0);
+        host_ui_canvas canvas = ui_dialog_begin(&dialog);
+        if (!canvas.pixels) break;
+        host_guest_text_draw(canvas, draft, edit, focus, error);
+        if (ui_dialog_present(&dialog) != 0) break;
+        SDL_Event event;
+        const int next = ui_modal_wait(&dialog, &event, interrupted);
+        if (next == UI_DIALOG_IDLE) continue;
+        if (next != UI_DIALOG_EVENT) {
+            result = next == UI_DIALOG_ABORTED ? -2 : 0;
+            break;
+        }
+        int activate = -1;
+        if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == id &&
+            focus == HOST_GUEST_TEXT_FIELD) {
+            media_path_insert(draft, size, &edit, event.text.text, 0, error, sizeof error);
+        } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
+            const SDL_Keycode key = event.key.key;
+            if (key == SDLK_ESCAPE) break;
+            if (key == SDLK_TAB) {
+                const unsigned step = event.key.mod & SDL_KMOD_SHIFT ? HOST_GUEST_TEXT_CONTROLS - 1 : 1;
+                focus = (focus + step) % HOST_GUEST_TEXT_CONTROLS;
+            } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
+                       (key == SDLK_SPACE && focus != HOST_GUEST_TEXT_FIELD))) {
+                activate = focus == HOST_GUEST_TEXT_FIELD ? HOST_GUEST_TEXT_SEND : (int)focus;
+            } else if (focus == HOST_GUEST_TEXT_FIELD) {
+                media_path_key(draft, size, &edit, key, event.key.mod, error, sizeof error);
+            }
+        } else if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+                   event.button.windowID == id && event.button.button == SDL_BUTTON_LEFT) {
+            const int hit = host_guest_text_hit(event.button.x, event.button.y);
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) pressed = hit;
+            else if (hit >= 0 && hit == pressed) {
+                focus = (unsigned)hit;
+                activate = hit;
+                if (hit == HOST_GUEST_TEXT_FIELD) {
+                    const size_t caret = host_guest_text_caret_at(draft, edit, event.button.x);
+                    edit = (host_path_edit){caret, caret};
+                }
+            }
+        }
+        if (activate == HOST_GUEST_TEXT_CANCEL) break;
+        if (activate == HOST_GUEST_TEXT_SEND && *draft) { result = 1; break; }
+    }
+    return ui_modal_close(&dialog, result);
+}
+#endif
+
+int plat_guest_text_dialog(char *draft, size_t size, int (*interrupted)(void))
+{
+#if defined(BEBOX_HAVE_SDL3)
+    return guest_text_dialog(draft, size, interrupted);
+#else
+    return -1;
+#endif
+}
+
+int plat_guest_clipboard_focused(void)
+{
+#if defined(BEBOX_HAVE_SDL3)
+    return g_video.win && SDL_GetKeyboardFocus() == g_video.win;
+#else
+    return 0;
+#endif
+}
+
+size_t plat_guest_clipboard_read(char *text, size_t capacity)
+{
+    text[0] = 0;
+#if defined(BEBOX_HAVE_SDL3)
+    char *value = SDL_GetClipboardText();
+    if (value) {
+        const size_t size = strnlen(value, capacity);
+        if (size < capacity) memcpy(text, value, size + 1);
+        SDL_free(value);
+    }
+#endif
+    return strlen(text);
+}
+
+int plat_guest_clipboard_write(const char *text)
+{
+#if defined(BEBOX_HAVE_SDL3)
+    return SDL_SetClipboardText(text) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+#if defined(BEBOX_HAVE_SDL3)
 static void setup_change(bebox_machine_setup *setup, unsigned row, int direction)
 {
     switch (row) {

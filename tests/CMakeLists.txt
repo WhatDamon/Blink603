@@ -1,6 +1,6 @@
 set(unit_tests
     audio audio_chain bbvideo bfs bfs_modslot bfs_module bootparams bus cfg
-    cliwiring cpu cs4231 devwin disasm disk dma_audio ear fdc frame gameport guest_link guest_tools
+    cliwiring cpu cs4231 devwin disasm disk dma_audio ear fdc frame gameport guest_bridge guest_link guest_tools
     host_joystick ide iolog irq irqlog kbc keys machine machine_setup mailbox
     ne2000 ne2000_net nodev pci pcilog pef pef_load pef_unpack pic pit plat
     s3 scsi segment_addr serial_backend share spin tlb uart vga voodoo wav

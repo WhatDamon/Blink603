@@ -12,7 +12,7 @@ enum { HOST_UI_TOP = 30, HOST_UI_BOTTOM = 24, HOST_UI_ROWS = HOST_UI_TOP + HOST_
 enum { HOST_UI_IDLE_RGB = 0x10151d };
 enum {
     HOST_UI_MENU_X = 166, HOST_UI_MENU_Y = HOST_UI_TOP, HOST_UI_MENU_WIDTH = 196,
-    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 11, HOST_UI_MENU_PAD = 4,
+    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 13, HOST_UI_MENU_PAD = 4,
     HOST_UI_MENU_SCALE_GAP = 8,
     HOST_UI_MENU_HEIGHT = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * HOST_UI_MENU_COUNT + HOST_UI_MENU_SCALE_GAP
 };
@@ -37,6 +37,7 @@ typedef enum {
     HOST_UI_INSTALL_GUEST_TOOLS,
     HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
     HOST_UI_COPY_SCREENSHOT,
+    HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT,
     HOST_UI_ACTION_COUNT
 } host_ui_action;
 
@@ -56,6 +57,7 @@ typedef struct {
     int settings_enabled;
     int cd_enabled;
     int powered_off;
+    int guest_clipboard_available, guest_clipboard_online, guest_clipboard_sync, guest_clipboard_busy;
     int fast, mouse_captured, fullscreen;
     host_ui_action hover;
     const char *notice;
@@ -103,6 +105,15 @@ enum { HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE, HOST_RECOVERY_CANCEL, HOST_REC
 typedef struct {
     size_t caret, anchor;  /* byte offsets into the committed value */
 } host_path_edit;
+
+enum { HOST_GUEST_TEXT_WIDTH = 548, HOST_GUEST_TEXT_HEIGHT = 156 };
+enum { HOST_GUEST_TEXT_FIELD, HOST_GUEST_TEXT_CANCEL, HOST_GUEST_TEXT_SEND, HOST_GUEST_TEXT_CONTROLS };
+void host_guest_text_draw(host_ui_canvas canvas, const char *value, host_path_edit edit,
+                          unsigned selected, const char *error);
+int host_guest_text_hit(int x, int y);
+size_t host_guest_text_caret_at(const char *value, host_path_edit edit, int x);
+
+
 void host_path_range(host_path_edit edit, size_t length, size_t *from, size_t *to);
 int host_path_replace(char *value, size_t capacity, host_path_edit *edit, const char *text, int replace);
 host_ime_view host_ime_editing(const char *text, int start, int length);
