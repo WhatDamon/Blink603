@@ -1001,7 +1001,7 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
     return 1;
 }
 
-static void setup_change(bebox_machine_setup *setup, unsigned row, int direction, int managed)
+static void setup_change(bebox_machine_setup *setup, unsigned row, int direction)
 {
     switch (row) {
     case HOST_SETUP_DISK:
@@ -1013,24 +1013,9 @@ static void setup_change(bebox_machine_setup *setup, unsigned row, int direction
         else if (direction > 0) setup->ram_mb = setup->ram_mb < 256 ? setup->ram_mb * 2 : 16;
         else setup->ram_mb = setup->ram_mb > 16 ? setup->ram_mb / 2 : 256;
         break;
-    case HOST_SETUP_PROCESSOR: {
-        if (!managed) {
-            setup->cpu_603e ^= 1;
-            break;
-        }
-        int current = HOST_CPU_603;
-        if (setup->hobbit) current = HOST_CPU_HOBBIT;
-        else if (setup->cpu_603e) current = HOST_CPU_603E;
-        const int step = direction > 0 ? 1 : HOST_CPU_COUNT - 1;
-        const int cpu = (current + step) % HOST_CPU_COUNT;
-        setup->hobbit = cpu == HOST_CPU_HOBBIT;
-        if (setup->hobbit && setup->source == BEBOX_SETUP_SOURCE_CD)
-            setup->source = BEBOX_SETUP_SOURCE_DISK;
-        setup->cpu_603e = cpu == HOST_CPU_603E;
-        if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
-            setup->ram_mb = setup->hobbit ? 32 : 16;
+    case HOST_SETUP_PROCESSOR:
+        setup->cpu_603e ^= 1;
         break;
-    }
     case HOST_SETUP_GRAPHICS: {
         const unsigned step = direction > 0 ? 1 : BEBOX_DISPLAY_COUNT - 1;
         setup->display = (setup->display + step) % BEBOX_DISPLAY_COUNT;
@@ -1189,6 +1174,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     host_path_edit edit = {0}, name_edit = {0};
     char name[BEBOX_INSTANCE_NAME_SIZE] = "";
     int custom_name = 0;
+    unsigned model_ram[2] = {setup.ram_mb, 16};
     char error[128] = "";
     if (recovery) {
         media_path_insert(setup.image, sizeof setup.image, &edit, replacement, 1, error, sizeof error);
@@ -1308,9 +1294,10 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             if (selected == cancel) break;
             if (selected == primary || selected == browse || (!recovery &&
                 (selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
-                 selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT))) activate = 1;
+                 selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT ||
+                 selected == HOST_SETUP_POWERPC || selected == HOST_SETUP_HOBBIT))) activate = 1;
             else if (direction) {
-                setup_change(&setup, selected, direction, managed);
+                setup_change(&setup, selected, direction);
                 error[0] = 0;
             } else if (selected == 0) {
                 edit.caret = host_path_caret_at(setup.image, edit, HOST_SETUP_WIDTH, event.button.x);
@@ -1342,7 +1329,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             } else if (!recovery && selected >= HOST_SETUP_DISK && selected <= HOST_SETUP_SOUND &&
                        selected != HOST_SETUP_ADVANCED &&
                        (key == SDLK_LEFT || key == SDLK_RIGHT || key == SDLK_SPACE)) {
-                setup_change(&setup, selected, key == SDLK_LEFT ? -1 : 1, managed);
+                setup_change(&setup, selected, key == SDLK_LEFT ? -1 : 1);
                 error[0] = 0;
             } else if (key == SDLK_LEFT && selected == primary) selected = cancel;
             else if (key == SDLK_RIGHT && selected == cancel) selected = primary;
@@ -1350,7 +1337,8 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                      (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
                       (key == SDLK_SPACE && (selected == cancel || selected == primary || selected == browse ||
                        (!recovery && (selected == HOST_SETUP_FIRMWARE || selected == HOST_SETUP_ADVANCED ||
-                                     selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT)))))) {
+                                     selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT ||
+                                     selected == HOST_SETUP_POWERPC || selected == HOST_SETUP_HOBBIT)))))) {
                 if (selected == cancel) break;
                 activate = 1;
             }
@@ -1359,6 +1347,12 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             if (!recovery && (selected == HOST_SETUP_INSTALL || selected == HOST_SETUP_IMPORT)) {
                 setup.source = selected == HOST_SETUP_INSTALL ? BEBOX_SETUP_SOURCE_CD : BEBOX_SETUP_SOURCE_DISK;
                 selected = HOST_SETUP_IMAGE;
+                error[0] = 0;
+            } else if (managed && (selected == HOST_SETUP_POWERPC || selected == HOST_SETUP_HOBBIT)) {
+                model_ram[setup.hobbit] = setup.ram_mb;
+                setup.hobbit = selected == HOST_SETUP_HOBBIT;
+                setup.ram_mb = model_ram[setup.hobbit];
+                if (setup.hobbit) advanced = 0;
                 error[0] = 0;
             } else if (!recovery && selected == HOST_SETUP_ADVANCED) {
                 advanced = !advanced;
@@ -1370,8 +1364,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         if (choose_file) {
             const int firmware = !recovery && selected == HOST_SETUP_FIRMWARE;
             const enum file_picker_kind kind = firmware ? FILE_PICK_FIRMWARE :
+                setup.hobbit ? FILE_PICK_DISK :
                 recovery || setup.source == BEBOX_SETUP_SOURCE_CD ? FILE_PICK_CD :
-                setup.hobbit || setup.source == BEBOX_SETUP_SOURCE_DISK ? FILE_PICK_DISK : FILE_PICK_IMAGE;
+                setup.source == BEBOX_SETUP_SOURCE_DISK ? FILE_PICK_DISK : FILE_PICK_IMAGE;
             const char *current = firmware && *setup.firmware ? setup.firmware : setup.image;
             char *output = firmware ? setup.firmware : setup.image;
             const size_t capacity = firmware ? sizeof setup.firmware : sizeof setup.image;
@@ -1382,6 +1377,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 checked = 0;
                 ++check_revision;
                 if (!firmware) {
+                    if (setup.hobbit) setup.source = BEBOX_SETUP_SOURCE_DISK;
                     edit = (host_path_edit){.caret = strlen(setup.image)};
                     selected = HOST_SETUP_IMAGE;
                 }

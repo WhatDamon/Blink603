@@ -116,10 +116,11 @@ def exercise(binary, image, work, env, *, offline):
             key(setup, "ctrl+a")
             type_text(name)
         if accelerated:
-            click(setup, 95, 310)
-            click(setup, 588, 243)  # 603e
-            click(setup, 588, 349)  # bbvideo
-            click(setup, 588, 381)  # 1 TMU
+            click(setup, 95, 342)
+            click(setup, 588, 276)  # 64 MiB
+            click(setup, 588, 308)  # 603e
+            click(setup, 588, 381)  # bbvideo
+            click(setup, 588, 413)  # 1 TMU
         xdo("sleep", "0.5")
         key(setup, "Return")
         instance = wait_for(lambda: next((d for d in root.glob("instance-*")
@@ -205,6 +206,25 @@ def exercise(binary, image, work, env, *, offline):
             finally:
                 stop_child(guest_proc)
 
+    def verify_model_switch(win):
+        optical = work / "switch.iso"
+        shutil.copyfile(image, optical)
+        key(win, "ctrl+n")
+        setup = window("New Blink603")
+        type_text(optical)
+        click(setup, 548, 210)  # Hobbit
+        xdo("sleep", "0.5")
+        click(setup, 535, 402)
+        assert not list(root.glob("instance-*")), "Hobbit accepted a PowerPC installation disc"
+        click(setup, 423, 210)  # PowerPC BeBox
+        xdo("sleep", "0.5")
+        click(setup, 535, 402)
+        item = wait_for(lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+                        "switching back lost the selected disc")
+        assert f'scsi3 = "{optical}"' in item.read_text()
+        assert "cpu = 603" in item.read_text()
+        return item.parent
+
     if offline:
         verify_failed_suspend_shutdown()
         with manager() as proc:
@@ -214,6 +234,12 @@ def exercise(binary, image, work, env, *, offline):
             shutil.rmtree(default_named)
             key(win, "Escape")
             assert proc.wait(timeout=5) == 0
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            model_checked = verify_model_switch(win)
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
+            shutil.rmtree(model_checked)
         with manager() as proc:
             win = window("Blink603 Instances")
             first = create(win, "BeOS A")
@@ -607,9 +633,9 @@ def exercise(binary, image, work, env, *, offline):
         click(setup, 110, 156)
         key(setup, "ctrl+a")
         type_text("S3 setup")
-        click(setup, 95, 310)  # Advanced settings
-        click(setup, 367, 349)  # Display adapter
-        click(setup, 367, 381)  # 2 TMUs
+        click(setup, 95, 342)  # Advanced settings
+        click(setup, 367, 381)  # Display adapter
+        click(setup, 367, 413)  # 2 TMUs
         xdo("sleep", "0.5")
         key(setup, "Return")
         created = wait_for(lambda: next((d for d in root.glob("instance-*")

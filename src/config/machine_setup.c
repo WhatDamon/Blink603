@@ -223,6 +223,8 @@ static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *medi
     *firmware = 0;
     const char *image = setup->image;
     const int cd = bebox_path_is_cd(image);
+    if (setup->hobbit && cd)
+        return failed(error, error_size, "Choose a raw Hobbit disk image or switch to PowerPC BeBox for this disc.");
     if (setup->source == BEBOX_SETUP_SOURCE_CD && !cd)
         return failed(error, error_size, "Choose an ISO or CUE installation CD image.");
     if (setup->source == BEBOX_SETUP_SOURCE_DISK && cd)

@@ -51,8 +51,9 @@ cmake --build --preset release
    hard disk from inside the guest.
 
 For **BeOS DR6**, open **Advanced settings…**, choose **S3 Vision864**, and
-select the BeBox 1.1d7 firmware folder containing `bootnub.rom` and `bootmain.rom`. For a **Hobbit** instance, select
-**Hobbit** under **Processor** and supply a raw Hobbit system disk.
+select the BeBox 1.1d7 firmware folder containing `bootnub.rom` and
+`bootmain.rom`. For a **Hobbit** instance, choose **Hobbit** under **Machine model**
+and supply a raw Hobbit system disk.
 
 Click inside the guest display to capture the mouse. Release it with
 **Control + F12** on macOS or **Right Ctrl + F12** on Linux.

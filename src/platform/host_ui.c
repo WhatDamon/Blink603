@@ -601,8 +601,9 @@ static const char *const voodoo_modes[BEBOX_VOODOO_MODE_COUNT] = {"Off", "1 TMU"
 enum {
     MANAGED_SOURCE_Y = 20, MANAGED_INSTALL_WIDTH = 158, MANAGED_IMPORT_X = 180,
     MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 102, MANAGED_NAME_Y = 150,
-    MANAGED_ROWS_Y = 196, MANAGED_ADVANCED_Y = 297, MANAGED_GRAPHICS_Y = 335,
-    MANAGED_FIRMWARE_Y = 439
+    MANAGED_MODEL_Y = 196, MANAGED_HOBBIT_X = 486, MANAGED_MODEL_WIDTH = 128,
+    MANAGED_ROWS_Y = 228, MANAGED_ADVANCED_Y = 329, MANAGED_GRAPHICS_Y = 367,
+    MANAGED_FIRMWARE_Y = 471
 };
 
 static unsigned setup_height(int managed, int advanced)
@@ -618,8 +619,10 @@ static unsigned setup_action_y(unsigned height)
 int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced)
 {
     if (row == HOST_SETUP_INSTALL) return managed && !setup->hobbit;
-    if (row == HOST_SETUP_IMPORT || row == HOST_SETUP_ADVANCED || row == HOST_SETUP_NAME)
-        return managed;
+    if (row == HOST_SETUP_ADVANCED) return managed && !setup->hobbit;
+    if (row == HOST_SETUP_IMPORT || row == HOST_SETUP_NAME ||
+        row == HOST_SETUP_POWERPC || row == HOST_SETUP_HOBBIT) return managed;
+    if (row == HOST_SETUP_PROCESSOR && setup->hobbit) return 0;
     if (managed && !advanced && row >= HOST_SETUP_GRAPHICS && row <= HOST_SETUP_FIRMWARE) return 0;
     if (managed && row == HOST_SETUP_DISK)
         return !setup->hobbit && (setup->source == BEBOX_SETUP_SOURCE_CD ||
@@ -649,6 +652,10 @@ int host_setup_hit(int x, int y, int *direction, int managed, int advanced)
             return HOST_SETUP_INSTALL;
         if (dialog_hit(x, y, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_IMPORT;
+        if (dialog_hit(x, y, SETUP_VALUE_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, DIALOG_BUTTON_HEIGHT))
+            return HOST_SETUP_POWERPC;
+        if (dialog_hit(x, y, MANAGED_HOBBIT_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, DIALOG_BUTTON_HEIGHT))
+            return HOST_SETUP_HOBBIT;
         if (dialog_hit(x, y, SETUP_LEFT, MANAGED_ADVANCED_Y, 177, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_ADVANCED;
     }
@@ -699,7 +706,8 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
         source = bebox_path_is_cd(setup->image) ? BEBOX_SETUP_SOURCE_CD : BEBOX_SETUP_SOURCE_DISK;
     if (managed) {
         dialog_button(p, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_INSTALL_WIDTH, "Install from CD",
-                      source == BEBOX_SETUP_SOURCE_CD, selected == HOST_SETUP_INSTALL, !setup->hobbit);
+                      source == BEBOX_SETUP_SOURCE_CD && !setup->hobbit,
+                      selected == HOST_SETUP_INSTALL, !setup->hobbit);
         dialog_button(p, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, "Import system disk",
                       source == BEBOX_SETUP_SOURCE_DISK, selected == HOST_SETUP_IMPORT, 1);
     } else {
@@ -725,6 +733,11 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
         const unsigned right = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP;
         dialog_text_field(p, MANAGED_NAME_Y, right, preview->name, "From selected image",
                           preview->name_edit, selected == HOST_SETUP_NAME);
+        text(p, SETUP_LEFT, MANAGED_MODEL_Y + 8, "Machine model", dialog_ink);
+        dialog_button(p, SETUP_VALUE_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, "PowerPC BeBox",
+                      !setup->hobbit, selected == HOST_SETUP_POWERPC, 1);
+        dialog_button(p, MANAGED_HOBBIT_X, MANAGED_MODEL_Y, MANAGED_MODEL_WIDTH, "Hobbit",
+                      setup->hobbit, selected == HOST_SETUP_HOBBIT, 1);
     }
 
     char disk[32], memory[32];
@@ -746,7 +759,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
         setup->hobbit ? "Unavailable" : setup->nosound ? "Off" : "On"};
     const unsigned controls[] = {HOST_SETUP_DISK, HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR,
                                  HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND};
-    const unsigned count = managed && !advanced ? 3 : sizeof controls / sizeof controls[0];
+    const unsigned count = setup->hobbit ? 2 : managed && !advanced ? 3 : sizeof controls / sizeof controls[0];
     for (unsigned i = 0; i < count; ++i) {
         const unsigned y = !managed ? SETUP_TOP + SETUP_STEP * i :
             i < 3 ? MANAGED_ROWS_Y + SETUP_STEP * i : MANAGED_GRAPHICS_Y + SETUP_STEP * (i - 3);
@@ -766,7 +779,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
         text(p, SETUP_VALUE_X + 12, y + 7, "<", dialog_accent);
         text(p, SETUP_VALUE_X + 232, y + 7, ">", dialog_accent);
     }
-    if (managed)
+    if (managed && !setup->hobbit)
         dialog_button(p, SETUP_LEFT, MANAGED_ADVANCED_Y, 177,
                       advanced ? "Hide advanced" : "Advanced settings...", 0,
                       selected == HOST_SETUP_ADVANCED, 1);
