@@ -705,7 +705,7 @@ int plat_run_instance_manager(const char *executable)
         }
 
         SDL_Event event;
-        if (!SDL_WaitEventTimeout(&event, 100)) continue;
+        if (!ui_wait_event(&event)) continue;
         int command = 0, close = event.type == SDL_QUIT;
         const char *launch_id = NULL;
         int resume = 0;

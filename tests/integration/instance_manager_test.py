@@ -80,6 +80,17 @@ def exercise(binary, image, work, env, *, offline):
         xdo("windowfocus", win, "mousemove", "--window", win, str(x), str(y),
             "sleep", "0.12", "click", "1")
 
+    def submit_setup(setup, x, y, created, message):
+        # Preflight runs in the background. The action becomes available
+        # after the check, which can take longer on a busy test host.
+        def submit_when_ready():
+            if item := created():
+                return item
+            xdo("windowfocus", setup, "mousemove", "--window", setup, str(x), str(y),
+                "sleep", "0.12", "click", "1", check=False)
+            return created()
+        return wait_for(submit_when_ready, message)
+
     def library_action(win, height, offset):
         click(win, 34, height - 12)
         click(win, 100, height - offset)
@@ -121,14 +132,10 @@ def exercise(binary, image, work, env, *, offline):
             click(setup, 588, 308)  # 603e
             click(setup, 588, 381)  # bbvideo
             click(setup, 588, 413)  # 1 TMU
-        xdo("sleep", "0.5")
-        if start_now:
-            click(setup, 540, 401)
-        else:
-            key(setup, "Return")
-        instance = wait_for(lambda: next((d for d in root.glob("instance-*")
-                                          if (d / "name").exists() and
-                                          (d / "name").read_text().strip() == name), None), name)
+        x, y = (540 if start_now else 370), (556 if accelerated else 401)
+        instance = submit_setup(setup, x, y, lambda: next((d for d in root.glob("instance-*")
+                                                          if (d / "name").exists() and
+                                                          (d / "name").read_text().strip() == name), None), name)
         assert window("Blink603 Instances") == win
         return instance
 
@@ -220,10 +227,8 @@ def exercise(binary, image, work, env, *, offline):
         click(setup, 535, 402)
         assert not list(root.glob("instance-*")), "Hobbit accepted a PowerPC installation disc"
         click(setup, 423, 210)  # PowerPC BeBox
-        xdo("sleep", "0.5")
-        click(setup, 370, 402)
-        item = wait_for(lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
-                        "switching back lost the selected disc")
+        item = submit_setup(setup, 370, 402, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+                            "switching back lost the selected disc")
         assert f'scsi3 = "{optical}"' in item.read_text()
         assert "cpu = 603" in item.read_text()
         return item.parent
@@ -232,10 +237,8 @@ def exercise(binary, image, work, env, *, offline):
         key(win, "ctrl+n")
         setup = window("New Blink603")
         type_text(image)
-        xdo("sleep", "0.5")
-        click(setup, 540, 401)
-        config = wait_for(lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
-                          "create and start did not publish the instance")
+        config = submit_setup(setup, 540, 401, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
+                              "create and start did not publish the instance")
         log = config.parent / "run.log"
         wait_for(lambda: log.is_file() and "not a PEF container" in log.read_text(errors="replace"),
                  "create and start did not attempt to boot the synthetic disk")
@@ -674,12 +677,10 @@ def exercise(binary, image, work, env, *, offline):
         click(setup, 95, 342)  # Advanced settings
         click(setup, 367, 381)  # Display adapter
         click(setup, 367, 413)  # 2 TMUs
-        xdo("sleep", "0.5")
-        key(setup, "Return")
-        created = wait_for(lambda: next((d for d in root.glob("instance-*")
-                                         if (d / "name").is_file() and
-                                         (d / "name").read_text().strip() == "S3 setup"), None),
-                           "S3 setup did not save the instance")
+        created = submit_setup(setup, 370, 556, lambda: next((d for d in root.glob("instance-*")
+                                                            if (d / "name").is_file() and
+                                                            (d / "name").read_text().strip() == "S3 setup"), None),
+                               "S3 setup did not save the instance")
         settings = (created / "bebox.cfg").read_text()
         assert "s3 = yes\n" in settings and "bbvideo = no\n" in settings
         assert "voodoo = yes\n" in settings and "voodoo1tmu = no\n" in settings

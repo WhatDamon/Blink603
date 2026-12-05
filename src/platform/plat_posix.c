@@ -259,13 +259,28 @@ static int ui_modal_open(struct ui_dialog *dialog, SDL_Window *owner, const char
     return 1;
 }
 
+static int ui_wait_event(SDL_Event *event)
+{
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!driver || strcmp(driver, "x11") != 0) return SDL_WaitEventTimeout(event, 100);
+
+    /* SDL's X11 wait can send a wakeup event to a window as a modal closes.
+     * Polling avoids the stale window that can make Xlib exit with BadWindow. */
+    const Uint32 deadline = SDL_GetTicks() + 100;
+    do {
+        if (SDL_PollEvent(event)) return 1;
+        SDL_Delay(8);
+    } while (!SDL_TICKS_PASSED(SDL_GetTicks(), deadline));
+    return 0;
+}
+
 static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*interrupted)(void))
 {
     const Uint32 id = SDL_GetWindowID(dialog->window);
     if (dialog->pending_close.type)
         return dialog->pending_close.type == SDL_WINDOWEVENT &&
                dialog->pending_close.window.windowID == id ? UI_DIALOG_DISMISSED : UI_DIALOG_ABORTED;
-    if (!SDL_WaitEventTimeout(event, 100)) return UI_DIALOG_IDLE;
+    if (!ui_wait_event(event)) return UI_DIALOG_IDLE;
     const int action = ui_app_menu_action(event);
     if (action) {
         if (action == UI_MENU_ABOUT) ui_run_about(dialog->window, interrupted);
