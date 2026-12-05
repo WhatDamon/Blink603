@@ -31,7 +31,7 @@ Open DIAGNOSE on a disc built with the Diagnostics application to see the
 BeOS release, current display mode, driver file status and mounted share
 status. Run DIAGNOSE --print to show the same report in Terminal.
 
-On discs with SERVICES/BRIDGE, choose Clipboard in SETUP.
+On discs with SERVICES/BRIDGE, choose Guest Daemon in SETUP.
 Open Guest Tools in the Blink603 machine menu to send text to BeOS
 or turn on Clipboard Sync for the current instance.
 

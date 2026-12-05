@@ -13,7 +13,8 @@ static const char* kTitle = "Blink603 Guest Tools";
 static int Alert(const char* text, const char* first, const char* second = 0,
                  const char* third = 0, alert_type type = B_INFO_ALERT)
 {
-    BAlert* alert = new BAlert(kTitle, text, first, second, third, B_WIDTH_AS_USUAL, type);
+    BAlert* alert = new BAlert(kTitle, text, first, second, third, B_WIDTH_FROM_WIDEST, type);
+    alert->SetDefaultButton(alert->ButtonAt(0));
     alert->SetShortcut(0, 27);
     if (strcmp(second ? second : "", "Restore") == 0) alert->SetShortcut(1, 'r');
     return alert->Go();
@@ -86,17 +87,17 @@ int main()
     char message[1024];
     if (RunInstaller(command, " bridge --status", message, sizeof message) &&
         strcmp(message, "unavailable\n") != 0) {
-        const int component = Alert("Choose a component.", "Cancel", "bbvideo", "Clipboard");
+        const int component = Alert("Choose a component.", "Cancel", "bbvideo", "Guest Daemon");
         if (component <= 0) return 0;
         if (component == 2) {
             const char* description = strcmp(message, "autostart\n") == 0
-                ? "Clipboard already starts with BeOS."
-                : "Choose when to start Clipboard.";
+                ? "The daemon already starts with BeOS."
+                : "Choose when to start the guest daemon.";
             const int startup = Alert(description, "Cancel", "Start Now", "At Startup");
             if (startup <= 0) return 0;
             const bool ok = RunInstaller(command, startup == 1 ? " bridge --manual" : " bridge --autostart",
                                          message, sizeof message);
-            Alert(*message ? message : "Could not install Clipboard Service.", "Close", 0, 0,
+            Alert(*message ? message : "Could not install the guest daemon.", "Close", 0, 0,
                   ok ? B_INFO_ALERT : B_STOP_ALERT);
             return ok ? 0 : 1;
         }

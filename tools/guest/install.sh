@@ -103,7 +103,7 @@ trap 'exit 1' HUP INT TERM
 
 if [ "$component" = bridge ]; then
     if ! binary=$(find_cd_file SERVICES/BRIDGE); then
-        echo "This Guest Tools CD does not contain the clipboard service." >&2
+        echo "This Guest Tools CD does not contain the guest daemon." >&2
         exit 1
     fi
     for path in "$bridge_target" "$bridge_startup"; do
@@ -140,9 +140,9 @@ if [ "$component" = bridge ]; then
     succeeded=yes
     "$bridge_target" </dev/null >/dev/null 2>&1 &
     if [ "$action" = autostart ]; then
-        echo "Clipboard service installed. It also starts when BeOS boots."
+        echo "Guest daemon installed. It also starts when BeOS boots."
     else
-        echo "Clipboard service installed. Open Bridge in /boot/home/config/blink603-tools to start it again."
+        echo "Guest daemon installed. Open Bridge in /boot/home/config/blink603-tools to start it again."
     fi
     exit 0
 fi

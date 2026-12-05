@@ -118,7 +118,7 @@ def main():
     parser.add_argument("--bbvideo-binary", type=Path, help="optional bbvideo add-on built on BeOS R4.5.2")
     parser.add_argument("--setup-binary", type=Path, help="optional Setup application built on BeOS PowerPC")
     parser.add_argument("--diagnostics-binary", type=Path, help="optional Diagnostics application built on BeOS PowerPC")
-    parser.add_argument("--bridge-binary", type=Path, help="optional clipboard service built on BeOS PowerPC")
+    parser.add_argument("--bridge-binary", type=Path, help="optional Guest Daemon built on BeOS PowerPC")
     parser.add_argument("--bbvideo-only", action="store_true", help="build a CD containing only bbvideo tools")
     args = parser.parse_args()
     if args.bbvideo_only and args.cirrus:

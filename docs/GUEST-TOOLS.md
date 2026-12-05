@@ -36,11 +36,11 @@ Blink603 keeps the exact disc in the instance's `guest-tools/` directory
 when you insert it through **Install Guest Tools**. If that copy is missing when
 you resume, the instance manager can locate and restore the original ISO.
 
-## Clipboard Service
+## Guest Daemon
 
-On an installed BeOS R4.5.2 PowerPC instance, open **SETUP → Clipboard**
+On an installed BeOS R4.5.2 PowerPC instance, open **SETUP → Guest Daemon**
 and choose **Start Now** or **At Startup**. Both start the
-service immediately. **Start Now** also removes its startup entry if you
+daemon immediately. **Start Now** also removes its startup entry if you
 previously enabled automatic startup. You can start it later by opening
 `/boot/home/config/blink603-tools/Bridge`.
 
@@ -49,20 +49,20 @@ to type or paste a line of text. Wait for the confirmation, then paste in BeOS. 
 automatic exchange, choose **Clipboard Sync** in the same menu. It
 starts disabled and is saved per instance. Automatic exchange applies to
 new clipboard text while that instance's guest window has keyboard focus.
-The service transfers UTF-8 plain text up to 8 KiB.
+The daemon transfers UTF-8 plain text up to 8 KiB.
 
 The host endpoint uses serial port 2 when it has no assigned backend.
 **Clipboard Unavailable** indicates that the host endpoint could
 not be enabled. **Clipboard Offline** indicates that BeOS has yet to
 connect. Use an instance with serial port 2 available when installing the
-service.
+daemon.
 
 ## Disc layout
 
 `SETUP`, `DIAGNOSE`, and `README.TXT` are at the root of the disc. The
 two applications are included when built for the disc. `SCRIPTS/` contains
 the Terminal installer, `DRIVERS/` contains the included driver payloads
-grouped by adapter, `SERVICES/` contains the optional clipboard service,
+grouped by adapter, `SERVICES/` contains the optional guest daemon,
 and `SOURCE/` contains source and build files grouped
 by component.
 
@@ -118,7 +118,7 @@ To build Diagnostics the same way, copy `SOURCE/DIAGNOSE/DIAGNOSE.CPP` and
 and `Makefile`. Pass `obj.ppc/Diagnostics` to the builder with
 `--diagnostics-binary`.
 
-To include Clipboard Service, copy the files from `SOURCE/BRIDGE/` into a
+To include Guest Daemon, copy the files from `SOURCE/BRIDGE/` into a
 writable directory in BeOS. Rename them to `bridge.cpp`, `Makefile`,
 `guest_link.cpp` and `guest_link.h`, respectively for `BRIDGE.CPP`,
 `BRIDGE.MAK`, `LINK.CPP` and `LINK.H`. Run `make` and pass
