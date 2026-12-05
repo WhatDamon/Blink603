@@ -158,7 +158,7 @@ static void test_toolbar(void)
     CHECK(!host_ui_action_enabled(HOST_UI_COPY_SCREENSHOT, &(host_ui_status){0}));
     frame[HOST_UI_TOP][0] = 0xff123456u;
     frame[HOST_UI_TOP + HEIGHT - 1][WIDTH - 1] = 0xffabcdefu;
-    host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
+    host_ui_draw((host_ui_canvas){.pixels = &frame[0][0], .stride = STRIDE, .scale = 1}, WIDTH, HEIGHT, &status);
     const unsigned status_row = HOST_UI_TOP + HEIGHT + 11;
     unsigned activity = WIDTH / 2;
     while (activity < WIDTH - 1 && frame[status_row][activity] != 0xff657b91u)
@@ -168,7 +168,7 @@ static void test_toolbar(void)
     status.hover = HOST_UI_PAUSE;
     status.activity[HOST_ACTIVITY_IDE] = HOST_ACTIVITY_WRITE;
     status.panel_leds = 0x93;
-    host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
+    host_ui_draw((host_ui_canvas){.pixels = &frame[0][0], .stride = STRIDE, .scale = 1}, WIDTH, HEIGHT, &status);
     CHECK_EQ(frame[status_row][activity], 0xffff8b93u);
     const unsigned bottom = HOST_UI_TOP + HEIGHT;
     unsigned led0 = 0, led1 = 0;
@@ -186,7 +186,7 @@ static void test_toolbar(void)
             CHECK_EQ(frame[y][x], 0);
 
     status.powered_off = 1;
-    host_ui_draw((host_ui_canvas){&frame[0][0], STRIDE, 1}, WIDTH, HEIGHT, &status);
+    host_ui_draw((host_ui_canvas){.pixels = &frame[0][0], .stride = STRIDE, .scale = 1}, WIDTH, HEIGHT, &status);
     CHECK(frame[HOST_UI_TOP][0] != 0xff123456u);
 }
 
@@ -198,8 +198,8 @@ static void test_hidpi_toolbar(void)
     const host_ui_status status = {.display = "Cirrus", .width = 640, .height = 480,
                                    .bpp = 32, .audio_enabled = 1, .settings_enabled = 1};
     pixels[HOST_UI_TOP * 2 + 1][1] = 0xffaabbccu;
-    host_ui_draw((host_ui_canvas){&baseline[0][0], WIDTH, 1}, WIDTH, HEIGHT, &status);
-    host_ui_draw((host_ui_canvas){&pixels[0][0], STRIDE, 2}, WIDTH, HEIGHT, &status);
+    host_ui_draw((host_ui_canvas){.pixels = &baseline[0][0], .stride = WIDTH, .scale = 1}, WIDTH, HEIGHT, &status);
+    host_ui_draw((host_ui_canvas){.pixels = &pixels[0][0], .stride = STRIDE, .scale = 2}, WIDTH, HEIGHT, &status);
     CHECK_EQ(pixels[HOST_UI_TOP * 2 + 1][1], 0xffaabbccu);
     unsigned accent_mismatches = 0;
     for (unsigned y = 0; y < 4; ++y) {
@@ -490,7 +490,57 @@ static void test_dirs(void)
     CHECK(plat_net_open(NULL) == NULL);
 }
 
+static void test_text_edit_commit(void)
+{
+    char value[24] = "A中文B";
+    host_path_edit edit = {.caret = 7, .anchor = 1};
+    CHECK(!host_path_replace(value, sizeof value, &edit, "line\nbreak", 0));
+    CHECK(!host_path_replace(value, sizeof value, &edit, "\xed\xa0\x80", 0));
+    CHECK(!host_path_replace(value, sizeof value, &edit, "0123456789012345678901", 0));
+    CHECK(strcmp(value, "A中文B") == 0);
+    CHECK_EQ(edit.caret, 7);
+    CHECK_EQ(edit.anchor, 1);
+    CHECK(host_path_replace(value, sizeof value, &edit, "テスト", 0));
+    CHECK(strcmp(value, "AテストB") == 0);
+    CHECK_EQ(edit.caret, 10);
+    CHECK_EQ(edit.anchor, 10);
+}
+
+static void test_ime_editing_offsets(void)
+{
+    host_ime_view ime = host_ime_editing("a𠀀한", 1, 1);
+    CHECK_EQ(ime.caret, 1);
+    CHECK_EQ(ime.selection, 4);
+    ime = host_ime_editing("a𠀀한", -1, -1);
+    CHECK_EQ(ime.caret, 8);
+    CHECK_EQ(ime.selection, 0);
+    ime = host_ime_editing("a𠀀한", 2, 99);
+    CHECK_EQ(ime.caret, 5);
+    CHECK_EQ(ime.selection, 3);
+}
+
 #ifdef BEBOX_HAVE_SYSTEM_TEXT
+static void test_ime_caret_geometry(void)
+{
+    enum { WIDTH = HOST_MANAGER_MIN_WIDTH, HEIGHT = HOST_MANAGER_MIN_HEIGHT };
+    uint32_t *pixels = calloc(WIDTH * HEIGHT, sizeof *pixels);
+    CHECK(pixels != NULL);
+    if (!pixels) return;
+    host_text_area area = {0};
+    const host_ime_view ime = {"中文", 3, 0};
+    host_ui_canvas canvas = {pixels, WIDTH, 1, &area, &ime};
+    host_manager_view view = {.query = "", .searching = 1,
+                              .running = "", .running_name = "", .message = "", .library = "",
+                              .instance_path = ""};
+    host_manager_draw(canvas, WIDTH, HEIGHT, &view);
+    CHECK(area.w > 0 && area.h > 0 && area.caret > 0 && area.caret < area.w);
+    view.searching = 0;
+    area = (host_text_area){0};
+    host_manager_draw(canvas, WIDTH, HEIGHT, &view);
+    CHECK_EQ(area.w, 0);
+    free(pixels);
+}
+
 static void test_cjk_font_fallback(void)
 {
     enum { WIDTH = HOST_MANAGER_MIN_WIDTH, HEIGHT = HOST_MANAGER_MIN_HEIGHT };
@@ -501,10 +551,10 @@ static void test_cjk_font_fallback(void)
         host_manager_view view = {.query = "中日한", .searching = 1, .search_edit = {.caret = 9},
                                   .running = "", .running_name = "", .message = "", .library = "",
                                   .instance_path = ""};
-        host_manager_draw((host_ui_canvas){actual, WIDTH, 1}, WIDTH, HEIGHT, &view);
+        host_manager_draw((host_ui_canvas){.pixels = actual, .stride = WIDTH, .scale = 1}, WIDTH, HEIGHT, &view);
         view.query = "???";
         view.search_edit.caret = 3;
-        host_manager_draw((host_ui_canvas){replacement, WIDTH, 1}, WIDTH, HEIGHT, &view);
+        host_manager_draw((host_ui_canvas){.pixels = replacement, .stride = WIDTH, .scale = 1}, WIDTH, HEIGHT, &view);
         CHECK(memcmp(actual, replacement, WIDTH * HEIGHT * sizeof *actual) != 0);
     }
     free(replacement);
@@ -550,7 +600,7 @@ static void test_manager_layout(void)
         uint32_t *pixels = calloc((size_t)stride * HEIGHT * scale, sizeof *pixels);
         CHECK(pixels != NULL);
         if (!pixels) return;
-        host_manager_draw((host_ui_canvas){pixels, stride, scale}, WIDTH, HEIGHT, &view);
+        host_manager_draw((host_ui_canvas){.pixels = pixels, .stride = stride, .scale = scale}, WIDTH, HEIGHT, &view);
         const unsigned left = 12 * scale, top = 101 * scale, size = 26 * scale;
         const uint32_t fill = pixels[(top + scale) * stride + left + scale];
         unsigned x0 = size, y0 = size, x1 = 0, y1 = 0;
@@ -572,12 +622,12 @@ static void test_manager_layout(void)
             item.hobbit = model == 2;
             item.cpu_603e = model != 0;
             item.icon = BEBOX_ICON_AUTOMATIC;
-            host_manager_draw((host_ui_canvas){pixels, stride, scale}, WIDTH, HEIGHT, &view);
+            host_manager_draw((host_ui_canvas){.pixels = pixels, .stride = stride, .scale = scale}, WIDTH, HEIGHT, &view);
             model_centers[model] = pixels[sample];
             for (unsigned other = 0; other < model; ++other)
                 CHECK(model_centers[model] != model_centers[other]);
             item.icon = BEBOX_ICON_PPC_603 + model;
-            host_manager_draw((host_ui_canvas){pixels, stride, scale}, WIDTH, HEIGHT, &view);
+            host_manager_draw((host_ui_canvas){.pixels = pixels, .stride = stride, .scale = scale}, WIDTH, HEIGHT, &view);
             CHECK_EQ(pixels[sample], model_centers[model]);
         }
         item.icon = BEBOX_ICON_CLASSIC;
@@ -594,7 +644,7 @@ static void test_setup_layout(void)
     uint32_t (*pixels)[WIDTH] = calloc(height, sizeof *pixels);
     CHECK(pixels != NULL);
     if (!pixels) return;
-    host_setup_draw((host_ui_canvas){&pixels[0][0], WIDTH, 1}, &setup,
+    host_setup_draw((host_ui_canvas){.pixels = &pixels[0][0], .stride = WIDTH, .scale = 1}, &setup,
                     HOST_SETUP_IMAGE, (host_path_edit){0}, &preview, "", 0);
 
     /* The name, model and hardware rows share a control column and outer edge. */
@@ -623,8 +673,11 @@ int main(void)
     test_toolbar();
     test_hidpi_toolbar();
     test_manager_layout();
+    test_text_edit_commit();
+    test_ime_editing_offsets();
 #ifdef BEBOX_HAVE_SYSTEM_TEXT
     test_cjk_font_fallback();
+    test_ime_caret_geometry();
 #endif
     test_setup_layout();
     test_ticks();

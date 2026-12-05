@@ -67,10 +67,15 @@ typedef struct {
 
 void plat_video_present_ui(const host_ui_status *status);
 
+typedef struct { unsigned x, y, w, h, caret; } host_text_area;
+typedef struct { const char *text; size_t caret, selection; } host_ime_view;
+
 /* Pixel storage and stride are physical. The layout is in logical pixels. */
 typedef struct {
     uint32_t *pixels;
     unsigned stride, scale;
+    host_text_area *text_area;
+    const host_ime_view *ime;
 } host_ui_canvas;
 
 void host_ui_draw_chrome(host_ui_canvas top, host_ui_canvas bottom, unsigned width,
@@ -96,9 +101,12 @@ enum {
 };
 enum { HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE, HOST_RECOVERY_CANCEL, HOST_RECOVERY_RETRY, HOST_RECOVERY_ROWS };
 typedef struct {
-    size_t caret;   /* byte offset at a UTF-8 character boundary */
-    int all_selected;
+    size_t caret, anchor;  /* byte offsets into the committed value */
 } host_path_edit;
+void host_path_range(host_path_edit edit, size_t length, size_t *from, size_t *to);
+int host_path_replace(char *value, size_t capacity, host_path_edit *edit, const char *text, int replace);
+host_ime_view host_ime_editing(const char *text, int start, int length);
+size_t host_manager_search_caret_at(const char *value, host_path_edit edit, int x);
 size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
 size_t host_setup_name_caret_at(const char *name, host_path_edit edit, int x);
 typedef struct {

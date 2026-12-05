@@ -56,8 +56,6 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
     struct ui_dialog dialog;
     if (!ui_modal_open(&dialog, owner, "New Blink603", HOST_SETUP_WIDTH, HOST_WIZARD_HEIGHT)) return -1;
     const Uint32 window_id = SDL_GetWindowID(dialog.window);
-    const bool text_was_active = SDL_TextInputActive(dialog.window);
-    if (!text_was_active) SDL_StartTextInput(dialog.window);
 
     instance_wizard wizard = {
         .setup = {{.source = BEBOX_SETUP_SOURCE_DISK, .ram_mb = 32, .disk_mb = 512},
@@ -99,7 +97,8 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             }
         }
         const int media_ready = *setup->image && checked && check.result == 0;
-        if (media_ready && !wizard.custom_name)
+        if (media_ready && !wizard.custom_name &&
+            !(wizard.focus == HOST_SETUP_NAME && dialog.ime.text))
             setup_suggest_name(wizard.name, &wizard.name_edit, setup->image, check.media.volume);
         char boot_error[256] = "";
         const int boot_selected = setup->hobbit || setup->boot != BEBOX_BOOT_DEFAULT;
@@ -134,6 +133,8 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             break;
         case HOST_WIZARD_PAGES: break;
         }
+        ui_dialog_text_focus(&dialog, wizard.focus == HOST_SETUP_IMAGE || wizard.focus == HOST_SETUP_NAME
+                                      ? (unsigned)wizard.focus + 1 : 0);
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) { result = -1; break; }
         host_wizard_draw(canvas, &view);
@@ -163,7 +164,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             }
         } else if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == window_id && field) {
             media_path_insert(field, capacity, edit, event.text.text, 0, error, sizeof error);
-            if (wizard.focus == HOST_SETUP_NAME) wizard.custom_name = 1;
+            if (wizard.focus == HOST_SETUP_NAME && !*error) wizard.custom_name = 1;
         } else if (ui_is_window_event(event.type) && event.window.windowID == window_id &&
                    event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             pressed = -1;
@@ -241,8 +242,8 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
                     path_edit->caret = host_path_caret_at(setup->image, *path_edit, HOST_SETUP_WIDTH, event.button.x);
                 else
                     wizard.name_edit.caret = host_wizard_name_caret_at(wizard.name, wizard.name_edit, event.button.x);
-                if (action == HOST_SETUP_IMAGE) path_edit->all_selected = 0;
-                else wizard.name_edit.all_selected = 0;
+                if (action == HOST_SETUP_IMAGE) path_edit->anchor = path_edit->caret;
+                else wizard.name_edit.anchor = wizard.name_edit.caret;
             }
             break;
         case HOST_SETUP_BROWSE:
@@ -258,7 +259,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             if (picked == -2) { result = -2; goto finished; }
             if (picked < 0) snprintf(error, sizeof error, "Could not open the file picker.");
             if (picked > 0 && !firmware) {
-                *path_edit = (host_path_edit){.caret = strlen(setup->image)};
+                *path_edit = (host_path_edit){strlen(setup->image), strlen(setup->image)};
                 wizard.focus = HOST_SETUP_IMAGE;
                 checked = 0;
             }
@@ -296,6 +297,5 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
     }
 finished:
     if (worker) SDL_WaitThread(worker, NULL);
-    if (!text_was_active) SDL_StopTextInput(dialog.window);
     return ui_modal_close(&dialog, result);
 }

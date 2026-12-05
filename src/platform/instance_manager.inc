@@ -495,7 +495,7 @@ int plat_run_instance_manager(const char *executable)
         fprintf(stderr, "bebox: cannot open the instance library (%s)\n", strerror(errno));
         return -1;
     }
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+    if (!ui_init_video()) {
         fprintf(stderr, "bebox: cannot initialize instance manager video (%s)\n", SDL_GetError());
         return -1;
     }
@@ -540,7 +540,6 @@ int plat_run_instance_manager(const char *executable)
     manager_stop = 0;
     installed_int = sigaction(SIGINT, &handler, &old_int) == 0;
     installed_term = sigaction(SIGTERM, &handler, &old_term) == 0;
-    SDL_StopTextInput(window);
 
     while (!manager_stop) {
         if (child) {
@@ -651,7 +650,8 @@ int plat_run_instance_manager(const char *executable)
         const int can_add_cd = have_details && !shown[selected]->suspended && manager_cd_drive_slot(&hardware) >= 0;
         const int has_startup_issue = count && *failed_start && !strcmp(failed_start, shown[selected]->id);
         refilter = 0;
-        if (redraw) {
+        ui_dialog_text_focus(&dialog, searching ? 1 : 0);
+        if (redraw || dialog.text_dirty) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
             if (!canvas.pixels) break;
             const host_manager_view view = {
@@ -674,7 +674,7 @@ int plat_run_instance_manager(const char *executable)
         }
 
         SDL_Event event;
-        if (!ui_wait_event(&event)) continue;
+        if (!ui_wait_event(&event) || ui_dialog_text_event(&dialog, &event)) continue;
         SDL_ConvertEventToRenderCoordinates(dialog.renderer, &event);
         int command = 0, close = event.type == SDL_EVENT_QUIT;
         const char *launch_id = NULL;
@@ -736,7 +736,6 @@ int plat_run_instance_manager(const char *executable)
                     query[0] = 0;
                     search_edit = (host_path_edit){0};
                     searching = 0;
-                    SDL_StopTextInput(window);
                     refilter = 1;
                 } else close = 1;
             } else if (key == SDLK_COMMA && shortcut) {
@@ -752,7 +751,6 @@ int plat_run_instance_manager(const char *executable)
             else if (key == SDLK_F2) command = HOST_MANAGER_RENAME;
             else if (searching && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_TAB)) {
                 searching = 0;
-                SDL_StopTextInput(window);
             }
             else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) command = HOST_MANAGER_START;
             else if (key == SDLK_UP && selected) --selected;
@@ -806,7 +804,6 @@ int plat_run_instance_manager(const char *executable)
                     }
                     if (searching && hit != HOST_MANAGER_SEARCH) {
                         searching = 0;
-                        SDL_StopTextInput(window);
                     }
                     redraw = 1;
                 }
@@ -850,14 +847,16 @@ int plat_run_instance_manager(const char *executable)
             menu_focus = manager_step_menu(menu, 0, 1, child != 0, *instance_path != 0, can_add_cd);
             if (searching) {
                 searching = 0;
-                SDL_StopTextInput(window);
             }
         } else if (command == HOST_MANAGER_SEARCH) {
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                const size_t caret = host_manager_search_caret_at(query, search_edit, event.button.x);
+                search_edit = (host_path_edit){caret, caret};
+            } else {
+                search_edit = (host_path_edit){strlen(query), 0};
+            }
             searching = 1;
-            search_edit = (host_path_edit){strlen(query), *query != 0};
-            SDL_StartTextInput(window);
         } else if (command == HOST_MANAGER_NEW && !child) {
-            if (searching) SDL_StopTextInput(window);
             searching = 0;
             const int created = run_instance_wizard(window, root, wanted, manager_interrupted);
             if (created == -2) { result = 0; break; }
@@ -949,8 +948,6 @@ int plat_run_instance_manager(const char *executable)
             }
             char directory[PATH_MAX];
             memcpy(wanted, shown[selected]->id, sizeof wanted);
-            const int was_searching = searching;
-            if (was_searching) SDL_StopTextInput(window);
             if (bebox_instance_path(directory, sizeof directory, root, wanted) != 0) {
                 snprintf(message, sizeof message, "Could not locate the instance directory.");
             } else {
@@ -966,7 +963,6 @@ int plat_run_instance_manager(const char *executable)
                     refilter = details_stale = 1;
                 }
             }
-            if (was_searching) SDL_StartTextInput(window);
         } else if (command == HOST_MANAGER_START && !child && count) {
             launch_id = shown[selected]->id;
             resume = shown[selected]->suspended;
@@ -1012,7 +1008,6 @@ done:
     free(shown);
     free(items);
     if (window) {
-        SDL_StopTextInput(window);
         ui_set_cached_dialog(window, NULL);
         ui_dialog_close(&dialog);
         SDL_DestroyWindow(window);

@@ -161,7 +161,7 @@ static void wizard_path_summary(struct panel p, unsigned y, const char *path)
 
 void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_WIZARD_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_WIZARD_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     const bebox_machine_setup *setup = view->setup;
     const int install = setup->source == BEBOX_SETUP_SOURCE_CD;
     const int floppies = setup->source == BEBOX_SETUP_SOURCE_FLOPPIES;

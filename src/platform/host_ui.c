@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define BE_BLUE       UINT32_C(0xff528ff1)
 #define BE_RED        UINT32_C(0xffcf4652)
@@ -17,6 +18,8 @@
 struct panel {
     uint32_t *pixels;
     unsigned stride, width, height, scale;
+    host_text_area *text_area;
+    const host_ime_view *ime;
 };
 
 static void rectangle(struct panel p, unsigned x, unsigned y,
@@ -321,7 +324,7 @@ host_ui_action host_ui_menu_hit(int x, int y)
 
 void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, 0xff657b91u);
     rectangle(p, 1, 1, p.width - 2, p.height - 2, 0xff212b39u);
     rectangle(p, 8, MENU_SCALE_TOP + HOST_UI_MENU_SCALE_GAP / 2, p.width - 16, 1, 0xff657b91u);
@@ -398,8 +401,8 @@ void host_ui_draw_chrome(host_ui_canvas upper, host_ui_canvas lower, unsigned wi
                          const host_ui_status *status)
 {
     if (width < HOST_UI_MIN_WIDTH) return;
-    const struct panel top = {upper.pixels, upper.stride, width, HOST_UI_TOP, upper.scale};
-    const struct panel bottom = {lower.pixels, lower.stride, width, HOST_UI_BOTTOM, lower.scale};
+    const struct panel top = {upper.pixels, upper.stride, width, HOST_UI_TOP, upper.scale, NULL, NULL};
+    const struct panel bottom = {lower.pixels, lower.stride, width, HOST_UI_BOTTOM, lower.scale, NULL, NULL};
     rectangle(top, 0, 0, width, HOST_UI_TOP, 0xff212b39u);
     draw_be_accent(top);
     rectangle(top, 0, HOST_UI_TOP - 1, width, 1, 0xff3d5068u);
@@ -448,7 +451,7 @@ void host_ui_draw_chrome(host_ui_canvas upper, host_ui_canvas lower, unsigned wi
 
 void host_ui_draw_idle_view(host_ui_canvas canvas, unsigned width, unsigned height, int powered_off)
 {
-    const struct panel guest = {canvas.pixels, canvas.stride, width, height, canvas.scale};
+    const struct panel guest = {canvas.pixels, canvas.stride, width, height, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(guest, 0, 0, width, height, 0xff000000u | HOST_UI_IDLE_RGB);
     if (height > 116 && width > 196) {
         const unsigned left = width / 2 - 98;
@@ -539,7 +542,7 @@ int host_about_close_hit(int x, int y)
 
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_ABOUT_WIDTH, HOST_ABOUT_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_ABOUT_WIDTH, HOST_ABOUT_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     draw_be_accent(p);
     const unsigned title_x = HOST_ABOUT_ICON_X + HOST_ABOUT_ICON_SIZE + 18;
@@ -569,6 +572,72 @@ static size_t dialog_prev_char(const char *value, size_t offset)
 {
     do { --offset; } while (offset && ((unsigned char)value[offset] & 0xc0) == 0x80);
     return offset;
+}
+
+host_ime_view host_ime_editing(const char *value, int start, int length)
+{
+    size_t caret = 0;
+    if (start < 0) caret = strlen(value);
+    else for (int i = 0; i < start && value[caret]; ++i)
+        caret = dialog_next_char(value, caret);
+    size_t end = caret;
+    for (int i = 0; i < length && value[end]; ++i)
+        end = dialog_next_char(value, end);
+    return (host_ime_view){value, caret, end - caret};
+}
+
+void host_path_range(host_path_edit edit, size_t length, size_t *from, size_t *to)
+{
+    if (edit.caret > length) edit.caret = length;
+    if (edit.anchor > length) edit.anchor = length;
+    *from = edit.caret < edit.anchor ? edit.caret : edit.anchor;
+    *to = edit.caret > edit.anchor ? edit.caret : edit.anchor;
+}
+
+static int valid_field_text(const char *value)
+{
+    const unsigned char *p = (const unsigned char *)value;
+    while (*p) {
+        unsigned scalar = *p++;
+        if (scalar >= 0x80) {
+            unsigned remaining, minimum;
+            if (scalar >= 0xc2 && scalar <= 0xdf) {
+                scalar &= 0x1f;
+                remaining = 1;
+                minimum = 0x80;
+            } else if (scalar >= 0xe0 && scalar <= 0xef) {
+                scalar &= 0x0f;
+                remaining = 2;
+                minimum = 0x800;
+            } else if (scalar >= 0xf0 && scalar <= 0xf4) {
+                scalar &= 0x07;
+                remaining = 3;
+                minimum = 0x10000;
+            } else return 0;
+            while (remaining--) {
+                if ((*p & 0xc0) != 0x80) return 0;
+                scalar = (scalar << 6) | (*p++ & 0x3f);
+            }
+            if (scalar < minimum || scalar > 0x10ffff ||
+                (scalar >= 0xd800 && scalar <= 0xdfff)) return 0;
+        }
+        if (scalar < 0x20 || (scalar >= 0x7f && scalar <= 0x9f) ||
+            scalar == 0x2028 || scalar == 0x2029) return 0;
+    }
+    return 1;
+}
+
+int host_path_replace(char *value, size_t capacity, host_path_edit *edit, const char *input, int replace)
+{
+    const size_t used = strlen(value);
+    size_t from = 0, to = used;
+    if (!replace) host_path_range(*edit, used, &from, &to);
+    const size_t kept = used - (to - from), length = strlen(input);
+    if (kept >= capacity || length >= capacity - kept || !valid_field_text(input)) return 0;
+    memmove(value + from + length, value + to, used - to + 1);
+    memcpy(value + from, input, length);
+    edit->caret = edit->anchor = from + length;
+    return 1;
 }
 
 static unsigned path_span_width(const char *value, size_t start, size_t end)
@@ -620,6 +689,64 @@ size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width,
                            width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP, x);
 }
 
+/* Draw the editing overlay without changing the committed field value. */
+static void draw_field_value(struct panel p, unsigned x, unsigned y, unsigned room,
+                             const char *value, host_path_edit edit, int focused)
+{
+    if (!room || x >= p.width) return;
+    if (room > p.width - x) room = p.width - x;
+    const size_t length = strlen(value);
+    if (edit.caret > length) edit.caret = length;
+    size_t low, high;
+    host_path_range(edit, length, &low, &high);
+    const host_ime_view *ime = focused ? p.ime : NULL;
+    char *overlay = NULL;
+    size_t marked_start = 0, marked_end = 0;
+    size_t selected_start = low, selected_end = high;
+    int composing = 0;
+    if (ime && ime->text && *ime->text) {
+        const size_t marked = strlen(ime->text);
+        overlay = malloc(length - (high - low) + marked + 1);
+        if (overlay) {
+            memcpy(overlay, value, low);
+            memcpy(overlay + low, ime->text, marked);
+            memcpy(overlay + low + marked, value + high, length - high + 1);
+            value = overlay;
+            marked_start = low;
+            marked_end = low + marked;
+            edit.caret = low + ime->caret;
+            selected_start = edit.caret;
+            selected_end = edit.caret + ime->selection;
+            composing = 1;
+        }
+    }
+
+    const size_t start = path_view_start(value, focused ? edit.caret : length, room);
+    const unsigned offset = path_span_width(value, start, focused ? edit.caret : length);
+    p.width = x + room;
+    if (focused && p.text_area)
+        *p.text_area = (host_text_area){x, y, room, DESKTOP_TEXT_HEIGHT, offset < room ? offset : room - 1};
+    if (focused && selected_end > start && selected_end > selected_start) {
+        const unsigned first = path_span_width(value, start, selected_start > start ? selected_start : start);
+        const unsigned last = path_span_width(value, start, selected_end);
+        if (first < room) rectangle(p, x + first, y, (last > first ? last - first : 0), DESKTOP_TEXT_HEIGHT, dialog_selected);
+    }
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    if (needs_system_text(value, strlen(value)))
+        draw_system_line(p, x, y, value + start, strlen(value + start), 0, dialog_ink);
+    else
+#endif
+        text(p, x, y, value + start, dialog_ink);
+    if (composing && marked_end > start) {
+        const unsigned first = path_span_width(value, start, marked_start > start ? marked_start : start);
+        const unsigned last = path_span_width(value, start, marked_end);
+        if (first < room) rectangle(p, x + first, y + DESKTOP_TEXT_HEIGHT - 1, (last > first ? last - first : 0), 1, dialog_accent);
+    }
+    if (focused && (composing || selected_start == selected_end) && offset < room)
+        rectangle(p, x + offset, y + 1, 1, DESKTOP_TEXT_HEIGHT - 2, dialog_accent);
+    free(overlay);
+}
+
 static void dialog_text_field(struct panel p, unsigned left, unsigned y, unsigned right, const char *path,
                               const char *placeholder, host_path_edit edit, int focused)
 {
@@ -627,26 +754,10 @@ static void dialog_text_field(struct panel p, unsigned left, unsigned y, unsigne
     const unsigned room = right - x - DIALOG_PATH_PAD;
     dialog_box(p, left, y, right - left, DIALOG_PATH_HEIGHT,
                focused ? dialog_accent : dialog_border, dialog_bg);
-    if (!*path && !focused) {
-        text(p, x, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, placeholder, dialog_muted);
-        return;
-    }
-    const size_t start = path_view_start(path, edit.caret, room);
-    size_t end = start;
-    while (path[end]) {
-        const size_t next = dialog_next_char(path, end);
-        if (path_span_width(path, start, next) >= room) break;
-        end = next;
-    }
-    struct panel clipped = p;
-    clipped.width = x + path_span_width(path, start, end);
-    if (focused && edit.all_selected)
-        rectangle(p, x, y + 7, clipped.width - x, 18, dialog_selected);
-    if (end > start) text(clipped, x, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, path + start, dialog_ink);
-    if (focused && !edit.all_selected)
-        rectangle(p, x + path_span_width(path, start, edit.caret), y + 7, 1, 18, dialog_accent);
-    if (!*path)
-        text(p, x + 4, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, placeholder, dialog_muted);
+    const unsigned text_y = y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2;
+    if (!*path && (!focused || !p.ime || !p.ime->text || !*p.ime->text))
+        text(p, x + (focused ? 4 : 0), text_y, placeholder, dialog_muted);
+    if (*path || focused) draw_field_value(p, x, text_y, room, path, edit, focused);
 }
 
 static void dialog_path(struct panel p, unsigned y, const char *path, const char *placeholder,
@@ -827,7 +938,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
 {
     const int managed = preview != NULL;
     const unsigned height = host_setup_height(setup, preview, advanced);
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     bebox_setup_source source = setup->source;
     if (source == BEBOX_SETUP_SOURCE_AUTO && *setup->image)
@@ -963,7 +1074,7 @@ int host_setup_progress_cancel_hit(int x, int y, unsigned height)
 void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
                               unsigned percent, int cancelling, int cancel_focused)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale, canvas.text_area, canvas.ime};
     const unsigned bar_width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     heading(p, SETUP_LEFT, 30, cancelling ? "Cancelling..." : "Creating instance", dialog_ink);
@@ -985,7 +1096,7 @@ void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setu
 void host_recovery_draw(host_ui_canvas canvas, const char *image,
                         unsigned selected, host_path_edit edit, const char *error)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_RECOVERY_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, HOST_RECOVERY_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     text(p, SETUP_LEFT, 14, "No bootable BeOS volume. Replace the installation CD.", dialog_ink);
     dialog_path(p, SETUP_PATH_Y, image, "Path to a PowerPC BeOS ISO or CUE", edit,
@@ -1056,7 +1167,7 @@ void host_cd_draw(host_ui_canvas canvas, const plat_cd_slot *slots,
                   unsigned count, unsigned drive, unsigned selected, const char *path,
                   host_path_edit edit, const char *error, int floppy)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_CD_WIDTH, HOST_CD_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_CD_WIDTH, HOST_CD_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     text(p, SETUP_LEFT, 12, floppy ? "Floppy drive" : "SCSI drive", dialog_ink);
     for (unsigned i = 0; i < count; ++i) {
@@ -1114,7 +1225,7 @@ int host_offer_hit(int x, int y, unsigned count)
 void host_offer_draw(host_ui_canvas canvas, const char *message,
                      const char *const *choices, unsigned count, unsigned selected, unsigned primary)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_OFFER_WIDTH, HOST_OFFER_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_OFFER_WIDTH, HOST_OFFER_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     dialog_message(p, SETUP_LEFT, 18, 5, message);
     dialog_footer(p, OFFER_Y);
@@ -1151,7 +1262,7 @@ void host_file_draw(host_ui_canvas canvas, const char *directory,
                     const host_file_entry *entries, size_t count, size_t offset, size_t selected,
                     int focus, const char *error, int choose_folder)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_FILE_WIDTH, HOST_FILE_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_FILE_WIDTH, HOST_FILE_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     const unsigned path_left = 240;
     const size_t start = path_view_start(directory, strlen(directory), p.width - SETUP_LEFT - path_left - 18);

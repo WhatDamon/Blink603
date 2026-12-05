@@ -142,7 +142,7 @@ static void quick_slider(struct panel p, struct settings_box box, int volume, in
 void host_settings_draw(host_ui_canvas canvas, const bebox_live_settings *settings,
                         unsigned selected, int persist, const char *error)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETTINGS_WIDTH, HOST_LIVE_SETTINGS_HEIGHT, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_SETTINGS_WIDTH, HOST_LIVE_SETTINGS_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     static const char *const names[] = {"Emulation speed", "Sound output", "Volume"};
     static const char *const speeds[] = {"Real time", "Unlimited"};
     static const char *const on_off[] = {"Off", "On"};
@@ -509,7 +509,7 @@ size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const 
     const struct settings_box box = hardware_value_box(row);
     unsigned room = hardware_path_room(box, host_hardware_field_has_browser(page, row));
     unsigned left = box.x + HW_FIELD_PAD;
-    const size_t start = hardware_path_start(value, edit.caret, &room, &left);
+    const size_t start = path_view_start(value, edit.caret, room);
     size_t caret = start;
     if (x <= (int)left) return caret;
 
@@ -537,31 +537,21 @@ static void hardware_path(struct panel p, struct settings_box box, const char *v
     settings_frame(p, box, dialog_surface, focused ? dialog_accent : dialog_border);
     const unsigned y = settings_text_y(box);
     const unsigned left = box.x + HW_FIELD_PAD;
-    unsigned x = left, room = hardware_path_room(box, browse);
-    const size_t length = strlen(value);
-    if (!focused || edit.caret > length) edit = (host_path_edit){length, 0};
-    const size_t start = hardware_path_start(value, edit.caret, &room, &x);
-
-    if (*value) {
-        size_t end = start;
-        while (value[end]) {
-            const size_t next = dialog_next_char(value, end);
-            if (path_span_width(value, start, next) >= room) break;
-            end = next;
+    const unsigned room = hardware_path_room(box, browse);
+    if (!*value && (!focused || !p.ime || !p.ime->text || !*p.ime->text))
+        text(p, left + (focused ? 4 : 0), y, placeholder, dialog_muted);
+    if (*value || focused) {
+        if (focused) draw_field_value(p, left, y, room, value, edit, 1);
+        else {
+            unsigned x = left, width = room;
+            const size_t start = hardware_path_start(value, strlen(value), &width, &x);
+            struct panel clipped = p;
+            clipped.width = left + room;
+            if (start) text(clipped, left, y, "...", dialog_muted);
+            text(clipped, x, y, value + start, dialog_ink);
         }
-        if (focused && edit.all_selected)
-            rectangle(p, left, y, x - left + path_span_width(value, start, end), SETTINGS_TEXT_HEIGHT,
-                      dialog_selected);
-        if (start) text(p, left, y, "...", dialog_muted);
-        struct panel clipped = p;
-        clipped.width = x + path_span_width(value, start, end);
-        text(clipped, x, y, value + start, dialog_ink);
-        hardware_field_action(p, hardware_clear_box(box, browse), "Clear");
-    } else {
-        text(p, x + (focused ? 4 : 0), y, placeholder, dialog_muted);
     }
-    if (focused && !edit.all_selected)
-        rectangle(p, x + path_span_width(value, start, edit.caret), y + 2, 1, 12, dialog_accent);
+    if (*value) hardware_field_action(p, hardware_clear_box(box, browse), "Clear");
     if (browse)
         hardware_field_action(p, hardware_edge_box(box, HW_BROWSE_WIDTH, 1), "Browse...");
 }
@@ -616,7 +606,7 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
                         const host_instance_appearance *appearance, const video_preferences *display)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_HARDWARE_WIDTH,
-                            host_hardware_height(page), canvas.scale};
+                            host_hardware_height(page), canvas.scale, canvas.text_area, canvas.ime};
     const unsigned rows = host_hardware_rows(page);
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     if (!rows) return;

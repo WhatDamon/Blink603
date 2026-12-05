@@ -208,6 +208,13 @@ static void manager_short_text(struct panel p, unsigned x, unsigned y, const cha
     }
 }
 
+size_t host_manager_search_caret_at(const char *value, host_path_edit edit, int x)
+{
+    const unsigned left = manager_search.x + 8;
+    const unsigned right = manager_search.x + manager_search.w - 8;
+    return dialog_caret_at(value, edit, left - DIALOG_PATH_PAD, right + DIALOG_PATH_PAD, x);
+}
+
 static void manager_edit_field(struct panel p, struct settings_box box, const char *value,
                                const char *placeholder, host_path_edit edit, int focused)
 {
@@ -222,11 +229,7 @@ static void manager_edit_field(struct panel p, struct settings_box box, const ch
         manager_short_text(p, x, box.y + 7, value, dialog_ink);
         return;
     }
-    const size_t start = path_view_start(value, edit.caret, room);
-    if (edit.all_selected) rectangle(p, x, box.y + 5, room, 18, dialog_selected);
-    text(p, x, box.y + 7, value + start, dialog_ink);
-    if (!edit.all_selected)
-        rectangle(p, x + path_span_width(value, start, edit.caret), box.y + 5, 1, 18, dialog_accent);
+    draw_field_value(p, x, box.y + 7, room, value, edit, 1);
 }
 
 static void manager_path_text(struct panel p, unsigned x, unsigned y, const char *path)
@@ -469,7 +472,7 @@ static void manager_draw_menu(struct panel p, const host_manager_view *view)
 void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
                        const host_manager_view *view)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, width, height, canvas.scale};
+    const struct panel p = {canvas.pixels, canvas.stride, width, height, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     rectangle(p, 0, 0, p.width, MANAGER_TOOLBAR, dialog_surface);
     draw_be_accent(p);
@@ -502,7 +505,7 @@ void host_preferences_draw(host_ui_canvas canvas, const char *directory, const c
                            int library_editable, int focused, const char *error)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_PREFERENCES_WIDTH,
-                            HOST_PREFERENCES_HEIGHT, canvas.scale};
+                            HOST_PREFERENCES_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     draw_be_accent(p);
     text(p, 18, 19, "BeBox ROM folder", dialog_ink);

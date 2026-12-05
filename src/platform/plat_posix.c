@@ -167,7 +167,7 @@ static host_ui_canvas ui_raster_begin(struct ui_raster *raster, SDL_Renderer *re
         raster->scale = scale;
         SDL_SetTextureScaleMode(raster->texture, SDL_SCALEMODE_LINEAR);
     }
-    return (host_ui_canvas){raster->pixels, width * scale, scale};
+    return (host_ui_canvas){.pixels = raster->pixels, .stride = width * scale, .scale = scale};
 }
 
 static int ui_raster_upload(const struct ui_raster *raster)
@@ -183,7 +183,19 @@ struct ui_dialog {
     SDL_Window *window, *owner;
     struct ui_dialog *previous;
     SDL_Event pending_close;
+    host_text_area text_area;
+    host_ime_view ime;
+    unsigned text_field;
+    Uint64 text_started, composition_ended;
+    SDL_Scancode composition_key;
+    bool text_dirty;
 };
+
+static bool ui_init_video(void)
+{
+    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
+    return SDL_InitSubSystem(SDL_INIT_VIDEO);
+}
 
 static struct ui_dialog ui_dialog_open(SDL_Window *window, unsigned width, unsigned height)
 {
@@ -194,13 +206,131 @@ static struct ui_dialog ui_dialog_open(SDL_Window *window, unsigned width, unsig
         SDL_DestroyRenderer(renderer);
         renderer = NULL;
     }
-    return (struct ui_dialog){.renderer = renderer, .width = width, .height = height};
+    return (struct ui_dialog){.window = window, .renderer = renderer, .width = width, .height = height};
+}
+
+static void ui_dialog_clear_preedit(struct ui_dialog *dialog)
+{
+    SDL_free((void *)dialog->ime.text);
+    dialog->ime = (host_ime_view){0};
+}
+
+static void ui_dialog_text_stop(struct ui_dialog *dialog)
+{
+    if (dialog->window && SDL_TextInputActive(dialog->window)) {
+        SDL_ClearComposition(dialog->window);
+        SDL_StopTextInput(dialog->window);
+        SDL_SetTextInputArea(dialog->window, NULL, 0);
+    }
+    ui_dialog_clear_preedit(dialog);
+    dialog->text_started = 0;
+    dialog->composition_ended = 0;
+    dialog->composition_key = SDL_SCANCODE_UNKNOWN;
+    dialog->text_dirty = true;
+}
+
+static void ui_dialog_text_focus(struct ui_dialog *dialog, unsigned field)
+{
+    if (dialog->text_field == field) return;
+    ui_dialog_text_stop(dialog);
+    dialog->text_field = field;
+}
+
+static bool ui_dialog_text_event(struct ui_dialog *dialog, const SDL_Event *event)
+{
+    const Uint32 id = SDL_GetWindowID(dialog->window);
+    if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED && event->window.windowID == id) {
+        dialog->text_dirty = true;
+    } else if ((event->type == SDL_EVENT_WINDOW_FOCUS_LOST && event->window.windowID == id) ||
+               (((event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.windowID == id) ||
+                (event->type == SDL_EVENT_DROP_FILE && event->drop.windowID == id)) && dialog->ime.text)) {
+        ui_dialog_text_stop(dialog);
+    }
+
+    if (event->type == SDL_EVENT_TEXT_EDITING || event->type == SDL_EVENT_TEXT_INPUT) {
+        const Uint32 target = event->type == SDL_EVENT_TEXT_EDITING ? event->edit.windowID : event->text.windowID;
+        if (target != id || !dialog->text_started || event->common.timestamp < dialog->text_started)
+            return true;
+        if (dialog->ime.text) dialog->composition_ended = event->common.timestamp;
+        ui_dialog_clear_preedit(dialog);
+        if (event->type == SDL_EVENT_TEXT_EDITING && event->edit.text && *event->edit.text) {
+            char *preedit = SDL_strdup(event->edit.text);
+            if (preedit) dialog->ime = host_ime_editing(preedit, event->edit.start, event->edit.length);
+        }
+        dialog->text_dirty = true;
+        return event->type == SDL_EVENT_TEXT_EDITING;
+    }
+
+    if ((event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP) ||
+        event->key.windowID != id || !dialog->text_started)
+        return false;
+
+    if (event->type == SDL_EVENT_KEY_UP) {
+        if (event->key.scancode == dialog->composition_key)
+            dialog->composition_key = SDL_SCANCODE_UNKNOWN;
+        dialog->composition_ended = 0;
+        return false;
+    }
+
+    /* A backend can clear preedit before forwarding the key that ended it.
+     * Raw timestamps and an already queued commit cover both arrival orders. */
+    SDL_Event queued;
+    const bool ending = dialog->composition_ended &&
+        (event->key.timestamp <= dialog->composition_ended ||
+         (SDL_PeepEvents(&queued, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1 &&
+          queued.type == SDL_EVENT_TEXT_INPUT && queued.text.windowID == id));
+    dialog->composition_ended = 0;
+    if (dialog->ime.text || ending || (event->key.repeat && event->key.scancode == dialog->composition_key)) {
+        dialog->composition_key = event->key.scancode;
+        if (event->key.key == SDLK_ESCAPE) {
+            SDL_ClearComposition(dialog->window);
+            ui_dialog_clear_preedit(dialog);
+            dialog->text_dirty = true;
+        }
+        return true;
+    }
+    return false;
 }
 
 static host_ui_canvas ui_dialog_begin(struct ui_dialog *dialog)
 {
-    return ui_raster_begin(&dialog->raster, dialog->renderer, dialog->width, dialog->height,
-                           ui_output_scale(dialog->renderer, dialog->width, dialog->height));
+    dialog->text_area = (host_text_area){0};
+    host_ui_canvas canvas = ui_raster_begin(&dialog->raster, dialog->renderer, dialog->width, dialog->height,
+                                            ui_output_scale(dialog->renderer, dialog->width, dialog->height));
+    canvas.text_area = &dialog->text_area;
+    if (dialog->text_field) canvas.ime = &dialog->ime;
+    return canvas;
+}
+
+static void ui_dialog_update_text_area(struct ui_dialog *dialog)
+{
+    const host_text_area area = dialog->text_area;
+    if (!dialog->text_field || !area.w || SDL_GetKeyboardFocus() != dialog->window) return;
+
+    float left, top, right, bottom, caret, unused;
+    if (!SDL_RenderCoordinatesToWindow(dialog->renderer, area.x, area.y, &left, &top) ||
+        !SDL_RenderCoordinatesToWindow(dialog->renderer, area.x + area.w, area.y + area.h, &right, &bottom) ||
+        !SDL_RenderCoordinatesToWindow(dialog->renderer, area.x + area.caret, area.y, &caret, &unused))
+        return;
+
+    SDL_Rect input = {(int)left, (int)top, (int)right - (int)left, (int)bottom - (int)top};
+    int offset = (int)caret - input.x;
+#if defined(__APPLE__)
+    /* Cocoa uses the rectangle's origin and does not read the cursor offset. */
+    input.x = (int)caret;
+    input.w = 1;
+    offset = 0;
+#endif
+    SDL_Rect old;
+    int old_caret;
+    if (!SDL_GetTextInputArea(dialog->window, &old, &old_caret) || old.x != input.x || old.y != input.y ||
+        old.w != input.w || old.h != input.h || old_caret != offset)
+        SDL_SetTextInputArea(dialog->window, &input, offset);
+
+    if (!dialog->text_started) {
+        const Uint64 started = SDL_GetTicksNS();
+        if (SDL_StartTextInput(dialog->window)) dialog->text_started = started;
+    }
 }
 
 static int ui_dialog_present_cached(const struct ui_dialog *dialog)
@@ -211,14 +341,17 @@ static int ui_dialog_present_cached(const struct ui_dialog *dialog)
     return 0;
 }
 
-static int ui_dialog_present(const struct ui_dialog *dialog)
+static int ui_dialog_present(struct ui_dialog *dialog)
 {
+    dialog->text_dirty = false;
+    ui_dialog_update_text_area(dialog);
     if (ui_raster_upload(&dialog->raster) != 0) return -1;
     return ui_dialog_present_cached(dialog);
 }
 
 static void ui_dialog_close(struct ui_dialog *dialog)
 {
+    ui_dialog_text_stop(dialog);
     ui_raster_free(&dialog->raster);
     if (dialog->renderer) SDL_DestroyRenderer(dialog->renderer);
 }
@@ -292,7 +425,8 @@ static int ui_modal_open(struct ui_dialog *dialog, SDL_Window *owner, const char
         SDL_DestroyWindow(window);
         return 0;
     }
-    dialog->window = window;
+    struct ui_dialog *parent = owner ? ui_cached_dialog(owner) : NULL;
+    if (parent) ui_dialog_text_stop(parent);
     dialog->owner = owner;
     dialog->previous = active_dialog;
     active_dialog = dialog;
@@ -361,6 +495,7 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
         if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) ui_modal_focus(dialog->window);
         return UI_DIALOG_IDLE;
     }
+    if (ui_dialog_text_event(dialog, event)) return UI_DIALOG_IDLE;
     SDL_ConvertEventToRenderCoordinates(dialog->renderer, event);
     return UI_DIALOG_EVENT;
 }
@@ -855,7 +990,7 @@ void plat_video_present_ui(const host_ui_status *status)
     /* Defer window creation so headless capture can use the same buffer. */
     if (!g_video.win) {
         if (!g_video.sdl_inited) {
-            if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            if (!ui_init_video()) {
                 fprintf(stderr, "plat: no video (%s)\n", SDL_GetError());
                 g_video.sdl_inited = -1;
                 return;
@@ -1138,18 +1273,10 @@ static void media_path_insert(char *path, size_t capacity, host_path_edit *edit,
                               const char *text, int replace, char *error, size_t error_size)
 {
     if (!text) return;
-    const size_t used = strlen(path);
-    const size_t from = replace || edit->all_selected ? 0 : edit->caret;
-    const size_t to = replace || edit->all_selected ? used : edit->caret;
-    const size_t length = strlen(text);
-    if (length >= capacity - (used - (to - from)) || strpbrk(text, "\r\n")) {
-        snprintf(error, error_size, "%s", "The image path is too long or contains a line break.");
+    if (!host_path_replace(path, capacity, edit, text, replace)) {
+        snprintf(error, error_size, "%s", "The value is too long or contains unsupported characters.");
         return;
     }
-    memmove(path + from + length, path + to, used - to + 1);
-    memcpy(path + from, text, length);
-    edit->caret = from + length;
-    edit->all_selected = 0;
     error[0] = 0;
 }
 
@@ -1180,9 +1307,11 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
                           SDL_Keycode key, unsigned mods, char *error, size_t error_size)
 {
     const size_t end = strlen(path);
+    size_t from, to;
+    host_path_range(*edit, end, &from, &to);
     if (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
         if (key == SDLK_A) {
-            edit->all_selected = end != 0;
+            *edit = (host_path_edit){end, 0};
             return 1;
         }
         if (key == SDLK_V) {
@@ -1193,34 +1322,34 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
             return 1;
         }
         if (key == SDLK_C || key == SDLK_X) {
-            if (edit->all_selected && SDL_SetClipboardText(path) && key == SDLK_X)
-                media_path_insert(path, capacity, edit, "", 1, error, error_size);
+            if (from != to) {
+                const char saved = path[to];
+                path[to] = 0;
+                const bool copied = SDL_SetClipboardText(path + from);
+                path[to] = saved;
+                if (copied && key == SDLK_X)
+                    media_path_insert(path, capacity, edit, "", 0, error, error_size);
+            }
             return 1;
         }
     }
 
+    const bool extend = (mods & SDL_KMOD_SHIFT) != 0;
     switch (key) {
     case SDLK_HOME: edit->caret = 0; break;
     case SDLK_END: edit->caret = end; break;
-    case SDLK_LEFT: edit->caret = edit->all_selected ? 0 : media_path_previous(path, edit->caret); break;
-    case SDLK_RIGHT: edit->caret = edit->all_selected ? end : media_path_next(path, edit->caret); break;
+    case SDLK_LEFT: edit->caret = !extend && from != to ? from : media_path_previous(path, edit->caret); break;
+    case SDLK_RIGHT: edit->caret = !extend && from != to ? to : media_path_next(path, edit->caret); break;
     case SDLK_BACKSPACE:
     case SDLK_DELETE:
-        if (edit->all_selected) {
-            media_path_insert(path, capacity, edit, "", 1, error, error_size);
-        } else {
-            const size_t from = key == SDLK_BACKSPACE ? media_path_previous(path, edit->caret) : edit->caret;
-            const size_t to = key == SDLK_DELETE ? media_path_next(path, edit->caret) : edit->caret;
-            if (from != to) {
-                memmove(path + from, path + to, end - to + 1);
-                edit->caret = from;
-                error[0] = 0;
-            }
+        if (from == to) {
+            edit->anchor = key == SDLK_BACKSPACE ? media_path_previous(path, from) : media_path_next(path, to);
         }
-        break;
+        media_path_insert(path, capacity, edit, "", 0, error, error_size);
+        return 1;
     default: return 0;
     }
-    edit->all_selected = 0;
+    if (!extend) edit->anchor = edit->caret;
     return 1;
 }
 
@@ -1378,8 +1507,9 @@ static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_ed
     if (!bebox_instance_valid_name(suggested)) snprintf(suggested, sizeof suggested, "%s", *image ? "Untitled BeBox" : "");
     if (strcmp(name, suggested)) {
         strcpy(name, suggested);
+        const bool selected_all = edit->anchor == 0 && edit->caret != 0;
         edit->caret = strlen(name);
-        if (!*name) edit->all_selected = 0;
+        edit->anchor = selected_all ? 0 : edit->caret;
     }
 }
 
@@ -1401,8 +1531,6 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     if (!ui_modal_open(&dialog, owner, recovery ? "Blink603 Installation CD" : "New Blink603",
                        HOST_SETUP_WIDTH, height)) return -1;
     const Uint32 id = SDL_GetWindowID(dialog.window);
-    const bool text_was_active = SDL_TextInputActive(dialog.window);
-    if (!text_was_active) SDL_StartTextInput(dialog.window);
     host_path_edit edit = {0}, name_edit = {0};
     char name[BEBOX_INSTANCE_NAME_SIZE] = "";
     int custom_name = 0;
@@ -1410,7 +1538,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     char error[128] = "";
     if (recovery) {
         media_path_insert(setup.image, sizeof setup.image, &edit, replacement, 1, error, sizeof error);
-        edit.all_selected = *setup.image != 0;
+        edit.anchor = 0;
     } else {
         char saved[sizeof setup.firmware];
         if (bebox_app_load_rom_directory(saved, sizeof saved) > 0) {
@@ -1488,6 +1616,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             }
             dialog.height = page_height;
         }
+        ui_dialog_text_focus(&dialog, selected == HOST_SETUP_IMAGE || selected == HOST_SETUP_NAME ? selected + 1 : 0);
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) { result = -1; break; }
         if (recovery) host_recovery_draw(canvas, setup.image, selected, edit, error);
@@ -1512,7 +1641,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                               error, sizeof error);
         } else if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == id && selected == HOST_SETUP_NAME) {
             media_path_insert(name, sizeof name, &name_edit, event.text.text, 0, error, sizeof error);
-            custom_name = 1;
+            if (!*error) custom_name = 1;
         } else if (ui_is_window_event(event.type) && event.window.windowID == id &&
                    event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             pressed = -1;
@@ -1541,10 +1670,10 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 error[0] = 0;
             } else if (selected == 0) {
                 edit.caret = host_path_caret_at(setup.image, edit, HOST_SETUP_WIDTH, event.button.x);
-                edit.all_selected = 0;
+                edit.anchor = edit.caret;
             } else if (selected == HOST_SETUP_NAME) {
                 name_edit.caret = host_setup_name_caret_at(name, name_edit, event.button.x);
-                name_edit.all_selected = 0;
+                name_edit.anchor = name_edit.caret;
             }
         } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
             const SDL_Keycode key = event.key.key;
@@ -1619,7 +1748,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 ++check_revision;
                 if (!firmware) {
                     if (setup.hobbit) setup.source = BEBOX_SETUP_SOURCE_DISK;
-                    edit = (host_path_edit){.caret = strlen(setup.image)};
+                    edit = (host_path_edit){strlen(setup.image), strlen(setup.image)};
                     selected = HOST_SETUP_IMAGE;
                 }
             } else if (choice < 0) {
@@ -1658,7 +1787,6 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         break;
     }
     if (check_thread) SDL_WaitThread(check_thread, NULL);
-    if (!text_was_active) SDL_StopTextInput(dialog.window);
     return ui_modal_close(&dialog, result);
 }
 #endif
@@ -1666,7 +1794,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
 int plat_run_setup(const char *config_path)
 {
 #if defined(BEBOX_HAVE_SDL3)
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return -1;
+    if (!ui_init_video()) return -1;
     const int result = run_setup(NULL, config_path, NULL, 0, NULL, NULL, NULL);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return result;
@@ -1678,7 +1806,7 @@ int plat_run_setup(const char *config_path)
 int plat_recover_install_cd(const char *config_path, char *image, size_t image_size)
 {
 #if defined(BEBOX_HAVE_SDL3)
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return -1;
+    if (!ui_init_video()) return -1;
     const int result = run_setup(g_video.win, config_path, image, image_size, NULL, NULL, NULL);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return result;
@@ -1982,20 +2110,21 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     if (!ui_modal_open(&dialog, owner, title, width, height)) return -1;
     SDL_Window *window = dialog.window;
     const Uint32 id = SDL_GetWindowID(window);
-    const bool text_was_active = SDL_TextInputActive(window);
     unsigned selected = 0;
     host_path_edit edit = page == HOST_HARDWARE_GENERAL ?
-        (host_path_edit){strlen(appearance.name), select_name} : (host_path_edit){0};
+        (host_path_edit){strlen(appearance.name), select_name ? 0 : strlen(appearance.name)} : (host_path_edit){0};
     const char *error = "";
     char boot_error[256];
     int pressed_page = -1, pressed_row = -1, pressed_choice = -1;
     int redraw = 1, present = 0;
     int result = -1;
 
-    if (!text_was_active) SDL_StartTextInput(window);
     while (dialog.renderer) {
         if (interrupted && interrupted()) { result = -2; break; }
-        if (redraw || present) {
+        size_t capacity = 0;
+        char *field = instance_settings_field(&candidate, &connection, &appearance, page, selected, &capacity);
+        ui_dialog_text_focus(&dialog, field ? 1 + (unsigned)page * 32 + selected : 0);
+        if (redraw || present || dialog.text_dirty) {
             const unsigned page_height = host_hardware_height(page);
             if (dialog.height != page_height) {
                 SDL_SetWindowSize(window, width, (int)page_height);
@@ -2003,9 +2132,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 dialog.height = page_height;
             }
             const unsigned scale = ui_output_scale(dialog.renderer, width, dialog.height);
-            if (redraw || scale != dialog.raster.scale) {
-                host_ui_canvas canvas = ui_raster_begin(&dialog.raster, dialog.renderer,
-                                                        width, dialog.height, scale);
+            if (redraw || dialog.text_dirty || dialog.text_field || scale != dialog.raster.scale) {
+                host_ui_canvas canvas = ui_dialog_begin(&dialog);
                 if (!canvas.pixels) break;
                 host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error,
                                    pending, save_runtime, &connection.fields,
@@ -2038,8 +2166,6 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         const int form = page >= HOST_HARDWARE_PAGES;
         const unsigned rows = host_hardware_rows(page);
         const unsigned focus_count = rows + 2;
-        size_t capacity = 0;
-        char *field = instance_settings_field(&candidate, &connection, &appearance, page, selected, &capacity);
         char edit_error[96] = "";
         int activate = 0;
         int moved_focus = 0;
@@ -2144,7 +2270,10 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 error = "";
                 activate = selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY);
                 field = instance_settings_field(&candidate, &connection, &appearance, page, selected, &capacity);
-                if (new_focus) edit = (host_path_edit){.caret = field ? strlen(field) : 0};
+                if (new_focus) {
+                    const size_t end = field ? strlen(field) : 0;
+                    edit = (host_path_edit){end, end};
+                }
                 if (field) {
                     if (choice == 2) {
                         browse = 1;
@@ -2154,7 +2283,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         edit = (host_path_edit){0};
                     } else {
                         edit.caret = host_hardware_path_caret_at(page, selected, field, edit, event.button.x);
-                        edit.all_selected = 0;
+                        edit.anchor = edit.caret;
                     }
                 } else if (!activate && choice >= 0) {
                     if (page == HOST_HARDWARE_DISPLAY) {
@@ -2195,12 +2324,13 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             redraw = 1;
             continue;
         }
-        if (edit_error[0]) error = "The value is too long or contains a line break.";
+        if (edit_error[0]) error = "The value is too long or contains unsupported characters.";
         if (moved_focus) {
             while (!settings_row_available(&candidate, &connection, page, selected, mode, pending)) ++selected;
             const char *next_field = instance_settings_field(&candidate, &connection, &appearance,
                                                              page, selected, &capacity);
-            edit = (host_path_edit){.caret = next_field ? strlen(next_field) : 0};
+            const size_t end = next_field ? strlen(next_field) : 0;
+            edit = (host_path_edit){end, end};
             error = "";
         }
         if (browse) {
@@ -2229,7 +2359,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             if (choice > 0) {
                 if (page == HOST_HARDWARE_BOOT) candidate.romdump[0] = 0;
                 if (directory) bebox_instance_relativize_path(directory, field);
-                edit = (host_path_edit){.caret = strlen(field)};
+                edit = (host_path_edit){strlen(field), strlen(field)};
                 error = "";
             } else if (choice < 0) {
                 error = "Could not open the file picker.";
@@ -2281,7 +2411,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 if (selected != rows) { result = 0; break; }
                 if (!bebox_instance_valid_name(appearance.name)) {
                     selected = HOST_GENERAL_NAME;
-                    edit = (host_path_edit){strlen(appearance.name), 1};
+                    edit = (host_path_edit){strlen(appearance.name), 0};
                     error = "Enter an instance name.";
                     continue;
                 }
@@ -2342,7 +2472,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 if (plat_joystick_validate(candidate.joystick) != 0) {
                     page = HOST_HARDWARE_CONNECTIONS;
                     selected = HOST_CONNECTION_GAMEPORTS;
-                    edit = (host_path_edit){.caret = strlen(candidate.joystick)};
+                    edit = (host_path_edit){strlen(candidate.joystick), strlen(candidate.joystick)};
                     error = "Use comma-separated device indices or -.";
                     continue;
                 }
@@ -2400,7 +2530,6 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             break;
         }
     }
-    if (!text_was_active) SDL_StopTextInput(window);
     if (result == 0 && appearance_saved) result = INSTANCE_SETTINGS_APPEARANCE_SAVED;
     return ui_modal_close(&dialog, result);
 }
@@ -2551,8 +2680,6 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
                        width, height)) return -1;
     SDL_Window *window = dialog.window;
     const Uint32 id = SDL_GetWindowID(window);
-    const bool text_was_active = SDL_TextInputActive(window);
-    if (!text_was_active) SDL_StartTextInput(window);
 
     char path[sizeof ((bebox_machine_setup *)0)->image] = "";
     host_path_edit edit = {0};
@@ -2563,6 +2690,7 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
     int result = -1;
     while (dialog.renderer) {
         if (interrupted && interrupted()) { result = -2; break; }
+        ui_dialog_text_focus(&dialog, selected == HOST_CD_PATH ? 1 : 0);
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) break;
         host_cd_draw(canvas, slots, count, drive, selected,
@@ -2620,7 +2748,7 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
             selected = (unsigned)hit;
             if (hit == HOST_CD_PATH) {
                 edit.caret = host_path_caret_at(path, edit, HOST_CD_WIDTH, event.button.x);
-                edit.all_selected = 0;
+                edit.anchor = edit.caret;
             } else if (hit == HOST_CD_DRIVE) {
                 drive = hit_drive;
                 error[0] = 0;
@@ -2635,7 +2763,7 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
                                                path, sizeof path, interrupted);
             if (choice == -2) { result = -2; break; }
             if (choice > 0) {
-                edit = (host_path_edit){.caret = strlen(path)};
+                edit = (host_path_edit){strlen(path), strlen(path)};
                 error[0] = 0;
                 selected = HOST_CD_PATH;
             } else if (choice < 0) {
@@ -2658,7 +2786,6 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
             }
         }
     }
-    if (!text_was_active) SDL_StopTextInput(window);
     return ui_modal_close(&dialog, result);
 #else
     return -1;

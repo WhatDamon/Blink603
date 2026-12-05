@@ -387,6 +387,8 @@ static int run_sdl_native_file_picker(const struct native_file_request *request)
 static int run_file_picker(SDL_Window *owner, const char *current, enum file_picker_kind kind,
                            char *output, size_t capacity, int (*interrupted)(void))
 {
+    struct ui_dialog *dialog = owner ? ui_cached_dialog(owner) : NULL;
+    if (dialog) ui_dialog_text_stop(dialog);
     const char *title = kind == FILE_PICK_LIBRARY ? "Choose Instance Library"
         : kind == FILE_PICK_FIRMWARE ? "Choose BeBox Firmware Folder"
         : kind == FILE_PICK_INSTALL_FLOPPIES ? "Choose Hobbit Floppy Folder"
