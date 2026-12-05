@@ -1,5 +1,6 @@
 #include "plat.h"
 #include "host_ui.h"
+#include "system_text.h"
 #include "video_layout.h"
 #include "platform/net_nat.h"
 #include "platform/serial_backend.h"
@@ -1154,6 +1155,10 @@ static void media_path_insert(char *path, size_t capacity, host_path_edit *edit,
 
 static size_t media_path_previous(const char *path, size_t caret)
 {
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+        if (*p >= 128) return host_system_grapheme(path, caret, -1);
+#endif
     if (caret)
         do { --caret; } while (caret && ((unsigned char)path[caret] & 0xc0) == 0x80);
     return caret;
@@ -1161,6 +1166,10 @@ static size_t media_path_previous(const char *path, size_t caret)
 
 static size_t media_path_next(const char *path, size_t caret)
 {
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+        if (*p >= 128) return host_system_grapheme(path, caret, 1);
+#endif
     if (path[caret])
         do { ++caret; } while (((unsigned char)path[caret] & 0xc0) == 0x80);
     return caret;

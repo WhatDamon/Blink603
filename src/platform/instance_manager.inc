@@ -191,12 +191,16 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int a
 
 static int manager_matches(const char *name, const char *query)
 {
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    return !*query || host_system_text_contains(name, query);
+#else
     const size_t length = strlen(query);
     if (!length) return 1;
     for (const char *start = name; *start; ++start) {
         if (!SDL_strncasecmp(start, query, length)) return 1;
     }
     return 0;
+#endif
 }
 
 static size_t manager_filter(const bebox_instance **shown, const bebox_instance *items,

@@ -1,4 +1,5 @@
 #include "host_ui.h"
+#include "system_text.h"
 #include "plat.h"
 #include "disk/disk.h"
 #include "platform/serial_backend.h"
@@ -51,8 +52,22 @@ static unsigned text_char(const char **input)
     return byte >= 32 && byte <= 126 ? byte - 32 : '?' - 32;
 }
 
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+static int needs_system_text(const char *value, size_t length)
+{
+    for (size_t i = 0; i < length; ++i)
+        if ((unsigned char)value[i] >= 128) return 1;
+    return 0;
+}
+#endif
+
 static unsigned text_width(const char *label)
 {
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    const size_t length = strlen(label);
+    if (needs_system_text(label, length))
+        return host_system_line(label, length, 0, 0, NULL, 0, 0, 0, 1);
+#endif
     unsigned width = 0;
     while (*label) width += body_glyphs[text_char(&label)].advance;
     return width;
@@ -93,8 +108,28 @@ static const char *font_text(struct panel p, unsigned x, unsigned y, const char 
     return label;
 }
 
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+static void draw_system_line(struct panel p, unsigned x, unsigned y, const char *label,
+                             size_t length, int title, uint32_t ink)
+{
+    if (x >= p.width || y >= p.height) return;
+    unsigned height = title ? 24 : 16;
+    if (height > p.height - y) height = p.height - y;
+    host_system_line(label, length, title, ink,
+        p.pixels + (size_t)y * p.scale * p.stride + x * p.scale,
+        p.stride, p.width - x, height, p.scale);
+}
+#endif
+
 static const char *text(struct panel p, unsigned x, unsigned y, const char *label, uint32_t ink)
 {
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    const size_t length = strlen(label);
+    if (needs_system_text(label, length)) {
+        draw_system_line(p, x, y, label, length, 0, ink);
+        return label + length;
+    }
+#endif
     return p.scale == 2
         ? font_text(p, x, y, label, ink, body_2x_glyphs, body_2x_coverage, 32)
         : font_text(p, x, y, label, ink, body_glyphs, body_coverage, 16);
@@ -102,6 +137,13 @@ static const char *text(struct panel p, unsigned x, unsigned y, const char *labe
 
 static void heading(struct panel p, unsigned x, unsigned y, const char *label, uint32_t ink)
 {
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    const size_t length = strlen(label);
+    if (needs_system_text(label, length)) {
+        draw_system_line(p, x, y, label, length, 1, ink);
+        return;
+    }
+#endif
     if (p.scale == 2) font_text(p, x, y, label, ink, title_2x_glyphs, title_2x_coverage, 48);
     else font_text(p, x, y, label, ink, title_glyphs, title_coverage, 24);
 }
@@ -533,6 +575,10 @@ static unsigned path_span_width(const char *value, size_t start, size_t end)
 {
     const char *cursor = value + start;
     const char *limit = value + end;
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    if (needs_system_text(value, strlen(value)))
+        return host_system_line(cursor, end - start, 0, 0, NULL, 0, 0, 0, 1);
+#endif
     unsigned width = 0;
     while (cursor < limit)
         width += body_glyphs[text_char(&cursor)].advance;

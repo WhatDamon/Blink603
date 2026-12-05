@@ -490,6 +490,28 @@ static void test_dirs(void)
     CHECK(plat_net_open(NULL) == NULL);
 }
 
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+static void test_cjk_font_fallback(void)
+{
+    enum { WIDTH = HOST_MANAGER_MIN_WIDTH, HEIGHT = HOST_MANAGER_MIN_HEIGHT };
+    uint32_t *actual = calloc(WIDTH * HEIGHT, sizeof *actual);
+    uint32_t *replacement = calloc(WIDTH * HEIGHT, sizeof *replacement);
+    CHECK(actual && replacement);
+    if (actual && replacement) {
+        host_manager_view view = {.query = "中日한", .searching = 1, .search_edit = {.caret = 9},
+                                  .running = "", .running_name = "", .message = "", .library = "",
+                                  .instance_path = ""};
+        host_manager_draw((host_ui_canvas){actual, WIDTH, 1}, WIDTH, HEIGHT, &view);
+        view.query = "???";
+        view.search_edit.caret = 3;
+        host_manager_draw((host_ui_canvas){replacement, WIDTH, 1}, WIDTH, HEIGHT, &view);
+        CHECK(memcmp(actual, replacement, WIDTH * HEIGHT * sizeof *actual) != 0);
+    }
+    free(replacement);
+    free(actual);
+}
+#endif
+
 static void test_manager_layout(void)
 {
     enum { WIDTH = HOST_MANAGER_MIN_WIDTH, HEIGHT = HOST_MANAGER_MIN_HEIGHT };
@@ -601,6 +623,9 @@ int main(void)
     test_toolbar();
     test_hidpi_toolbar();
     test_manager_layout();
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    test_cjk_font_fallback();
+#endif
     test_setup_layout();
     test_ticks();
     test_video();

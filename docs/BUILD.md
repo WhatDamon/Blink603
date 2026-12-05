@@ -45,6 +45,9 @@ sudo apt install build-essential cmake ninja-build pkg-config zlib1g-dev libsdl3
 ```
 
 For user-mode NAT, add libslirp 4.7 or later (`libslirp-dev` on Debian).
+Install `libpango1.0-dev` to enable system font fallback in the SDL interface.
+Install `fonts-noto-cjk` if the system lacks Chinese, Japanese, or Korean fonts.
+
 Build with GIO development files (`libglib2.0-dev`) to use the XDG Desktop
 Portal file chooser when the desktop provides one. If the portal is
 unavailable, Blink603 tries the SDL3 native picker through Zenity when it is

@@ -196,9 +196,9 @@ static void manager_short_text(struct panel p, unsigned x, unsigned y, const cha
         unsigned shown = 0;
         while (value[end]) {
             const size_t next = dialog_next_char(value, end);
-            const unsigned advance = path_span_width(value, end, next);
-            if (shown + advance + ellipsis > room) break;
-            shown += advance;
+            const unsigned advance = path_span_width(value, 0, next);
+            if (advance + ellipsis > room) break;
+            shown = advance;
             end = next;
         }
         struct panel clipped = p;

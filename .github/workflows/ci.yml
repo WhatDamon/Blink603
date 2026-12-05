@@ -65,7 +65,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates cmake curl git ninja-build pkg-config python3 zlib1g-dev \
-            libsdl3-dev libslirp-dev libglib2.0-dev libx11-dev xvfb xauth xdotool openbox x11-utils
+            libsdl3-dev libslirp-dev libglib2.0-dev libpango1.0-dev fonts-noto-cjk libx11-dev xvfb xauth xdotool openbox x11-utils
           pkg-config --exists 'gio-2.0 >= 2.52'
           case "$(pkg-config --modversion sdl3)" in
             "$SDL_BRANCH".*) ;;
