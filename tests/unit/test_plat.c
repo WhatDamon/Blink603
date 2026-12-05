@@ -361,7 +361,7 @@ static void test_manager_layout(void)
     CHECK(!host_manager_menu_enabled(HOST_MANAGER_ADD_CD, 0, 1, 0));
     CHECK(!host_manager_menu_enabled(HOST_MANAGER_ADD_CD, 1, 1, 1));
 
-    const bebox_instance item = {.id = "test", .name = "Test instance"};
+    bebox_instance item = {.id = "test", .name = "Test instance", .icon = BEBOX_ICON_CLASSIC};
     const bebox_instance *items[] = {&item};
     const host_manager_view view = {.items = items, .count = 1, .total = 1,
         .running = "", .running_name = "", .message = "", .library = "",
@@ -386,6 +386,22 @@ static void test_manager_layout(void)
         CHECK(x0 < x1 && y0 < y1);
         CHECK_EQ(x0 + x1, size - 1);
         CHECK_EQ(y0 + y1, size - 1);
+        /* Automatic follows the configured machine. Explicit choices override it. */
+        uint32_t model_centers[3];
+        const size_t sample = (top + 10 * scale) * stride + left + 6 * scale;
+        for (unsigned model = 0; model < 3; ++model) {
+            item.hobbit = model == 2;
+            item.cpu_603e = model != 0;
+            item.icon = BEBOX_ICON_AUTOMATIC;
+            host_manager_draw((host_ui_canvas){pixels, stride, scale}, WIDTH, HEIGHT, &view);
+            model_centers[model] = pixels[sample];
+            for (unsigned other = 0; other < model; ++other)
+                CHECK(model_centers[model] != model_centers[other]);
+            item.icon = BEBOX_ICON_PPC_603 + model;
+            host_manager_draw((host_ui_canvas){pixels, stride, scale}, WIDTH, HEIGHT, &view);
+            CHECK_EQ(pixels[sample], model_centers[model]);
+        }
+        item.icon = BEBOX_ICON_CLASSIC;
         free(pixels);
     }
 }

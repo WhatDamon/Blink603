@@ -925,6 +925,7 @@ void host_recovery_draw(host_ui_canvas canvas, const char *image,
     dialog_button(p, SETUP_START_X, RECOVERY_ACTION_Y, 152, "Save and retry", 1, selected == HOST_RECOVERY_RETRY, 1);
 }
 
+#include "host_instance_icons.inc"
 #include "host_settings_ui.inc"
 static void dialog_message(struct panel p, unsigned x, unsigned y, unsigned lines, const char *message)
 {

@@ -6,7 +6,7 @@ enum {
     MANAGER_LIBRARY_X = 6, MANAGER_LIBRARY_WIDTH = 350,
     MANAGER_MENU_WIDTH = 170, MANAGER_MENU_ITEM_HEIGHT = 26, MANAGER_MENU_INSET = 4,
     MANAGER_DETAIL_X = MANAGER_SIDEBAR + 18, MANAGER_DETAIL_ACTION_Y = 93,
-    MANAGER_DETAIL_SHIFT = 36, MANAGER_LIST_ICON_SIZE = 26,
+    MANAGER_DETAIL_SHIFT = 36,
     MANAGER_ICON_MORE = -4, MANAGER_ICON_MENU = -3, MANAGER_ICON_NONE = -2, MANAGER_ICON_ADD = -1
 };
 
@@ -282,10 +282,8 @@ static void manager_draw_list(struct panel p, const host_manager_view *view)
             rectangle(p, 0, y, MANAGER_SIDEBAR, MANAGER_ROW_HEIGHT, dialog_selected);
             rectangle(p, 0, y, 3, MANAGER_ROW_HEIGHT, BE_BLUE);
         }
-        const unsigned icon_x = MANAGER_MARGIN, icon_y = y + (MANAGER_ROW_HEIGHT - MANAGER_LIST_ICON_SIZE) / 2;
-        const unsigned inset = (MANAGER_LIST_ICON_SIZE - TOOLBAR_ICON_SIZE) / 2;
-        dialog_box(p, icon_x, icon_y, MANAGER_LIST_ICON_SIZE, MANAGER_LIST_ICON_SIZE, dialog_border, dialog_bg);
-        draw_toolbar_icon(p, icon_x + inset, icon_y + inset, ICON_WINDOW, dialog_accent);
+        draw_instance_icon(p, MANAGER_MARGIN, y + (MANAGER_ROW_HEIGHT - INSTANCE_ICON_SIZE) / 2,
+                           item->icon, item->hobbit, item->cpu_603e);
         manager_short_text(p, 46, y + 3, item->name, dialog_ink);
         const int active = !strcmp(item->id, view->running);
         const uint32_t state = active ? UINT32_C(0xff7ed7a7) :
