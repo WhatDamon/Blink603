@@ -79,7 +79,7 @@ static int dr6_install_cd(bebox_disk *disk)
            total_sectors <= bebox_disk_logical_size(disk) / SECTOR_SIZE;
 }
 
-static int validate_boot_image(const char *image, int hobbit, int s3,
+static int validate_boot_image(const char *image, int hobbit, int s3, bebox_setup_media *media,
                                char *error, size_t error_size)
 {
     struct stat info;
@@ -89,11 +89,21 @@ static int validate_boot_image(const char *image, int hobbit, int s3,
         (hobbit && bebox_path_is_cd(image)))
         return failed(error, error_size, hobbit ? "Choose a readable raw Hobbit disk image."
                                                 : "Choose a readable BeOS image file.");
+    media->size_bytes = (uint64_t)info.st_size;
     if (hobbit) return blink_hobbit_check_disk(image, error, error_size);
     bebox_disk disk;
-    if (bebox_disk_open_read_only(&disk, image) != 0)
+    if (bebox_disk_open_read_only(&disk, image) != 0) {
+        const char *reference = !strncmp(disk.err, "cd: cannot open ", 16) ? disk.err + 16 : NULL;
+        if (reference) {
+            const char *filename = strrchr(reference, '/');
+            snprintf(error, error_size, "CUE track unavailable: %s. Check its location.",
+                     filename ? filename + 1 : reference);
+            return -1;
+        }
         return failed(error, error_size, "The image could not be opened.");
+    }
     if (dr6_install_cd(&disk)) {
+        strcpy(media->volume, "BeOS DR6");
         bebox_disk_close(&disk);
         if (!s3) {
             failed(error, error_size, "Choose S3 Vision864 and BeBox firmware for DR6.");
@@ -106,6 +116,7 @@ static int validate_boot_image(const char *image, int hobbit, int s3,
     const int bootable = bfs_find_boot(&volume, &disk, &kernel) == BFS_OK;
     bebox_disk_close(&disk);
     if (!bootable) return failed(error, error_size, "No PowerPC BeOS boot volume was found in this image.");
+    snprintf(media->volume, sizeof media->volume, "%s", volume.sb.name);
     return 0;
 }
 
@@ -204,10 +215,12 @@ unsigned bebox_hardware_step_ram(int hobbit, unsigned ram_mb, int direction)
     return 32;
 }
 
-static int apply_setup(const char *config, const bebox_machine_setup *setup, int managed,
-                       const bebox_setup_progress *progress,
-                       char *error, size_t error_size)
+static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *media,
+                       char firmware[sizeof setup->firmware], char *error, size_t error_size)
 {
+    *media = (bebox_setup_media){0};
+    if (error_size) *error = 0;
+    *firmware = 0;
     const char *image = setup->image;
     const int cd = bebox_path_is_cd(image);
     if (setup->source == BEBOX_SETUP_SOURCE_CD && !cd)
@@ -215,7 +228,7 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
     if (setup->source == BEBOX_SETUP_SOURCE_DISK && cd)
         return failed(error, error_size, "Choose a system disk image to import.");
     const int valid = validate_boot_image(image, setup->hobbit, setup->display == BEBOX_DISPLAY_S3,
-                                          error, error_size);
+                                          media, error, error_size);
     if (valid != 0) return valid;
     if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
         return failed(error, error_size, "Choose a supported memory size.");
@@ -227,16 +240,34 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
     if ((unsigned)display >= BEBOX_DISPLAY_COUNT || voodoo >= BEBOX_VOODOO_MODE_COUNT)
         return failed(error, error_size, "Choose a supported display adapter and Voodoo mode.");
 
-    char firmware_setting[sizeof setup->firmware + 24] = "";
     if (display == BEBOX_DISPLAY_S3) {
-        char directory[sizeof setup->firmware];
         if (strnlen(setup->firmware, sizeof setup->firmware) == sizeof setup->firmware)
             return failed(error, error_size, "Choose the BeBox firmware folder for S3 Vision864.");
-        if (bebox_setup_resolve_firmware(setup->firmware, directory, sizeof directory, error, error_size) != 0)
-            return -1;
-        snprintf(firmware_setting, sizeof firmware_setting, "rom = \"%s\"\n", directory);
+        return bebox_setup_resolve_firmware(setup->firmware, firmware, sizeof setup->firmware, error, error_size);
     }
+    return 0;
+}
 
+int bebox_setup_check(const bebox_machine_setup *setup, bebox_setup_media *media,
+                      char *error, size_t error_size)
+{
+    char firmware[sizeof setup->firmware];
+    return check_setup(setup, media, firmware, error, error_size);
+}
+
+static int apply_setup(const char *config, const bebox_machine_setup *setup, int managed,
+                       const bebox_setup_progress *progress, char *error, size_t error_size)
+{
+    char firmware[sizeof setup->firmware], firmware_setting[sizeof setup->firmware + 24] = "";
+    bebox_setup_media media;
+    const int valid = check_setup(setup, &media, firmware, error, error_size);
+    if (valid != 0) return valid;
+    if (*firmware)
+        snprintf(firmware_setting, sizeof firmware_setting, "rom = \"%s\"\n", firmware);
+    const char *image = setup->image;
+    const int cd = bebox_path_is_cd(image);
+    const bebox_display_adapter display = setup->hobbit ? BEBOX_DISPLAY_CIRRUS : setup->display;
+    const unsigned voodoo = setup->hobbit ? 0 : setup->voodoo_tmu_count;
     char media_path[sizeof setup->image];
     if (managed && cd && image[0] != '/') {
         char cwd[PATH_MAX];
@@ -311,7 +342,8 @@ int bebox_setup_replace_install_cd(const char *config, const char *image,
 {
     if (!bebox_path_is_cd(image))
         return failed(error, error_size, "Choose an ISO or CUE installation CD image.");
-    if (validate_boot_image(image, 0, 0, error, error_size) != 0) return -1;
+    bebox_setup_media media;
+    if (validate_boot_image(image, 0, 0, &media, error, error_size) != 0) return -1;
 
     char setting[sizeof ((bebox_machine_setup *)0)->image + 16];
     snprintf(setting, sizeof setting, "\nscsi3 = \"%s\"\n", image);

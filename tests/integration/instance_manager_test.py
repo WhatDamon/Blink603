@@ -110,7 +110,7 @@ def exercise(binary, image, work, env, *, offline):
         xdo("windowfocus", setup)
         type_text(image)
         if name is None:
-            name = image.stem
+            name = "Setup test"
         else:
             click(setup, 110, 156)
             key(setup, "ctrl+a")
@@ -120,6 +120,7 @@ def exercise(binary, image, work, env, *, offline):
             click(setup, 588, 243)  # 603e
             click(setup, 588, 349)  # bbvideo
             click(setup, 588, 381)  # 1 TMU
+        xdo("sleep", "0.5")
         key(setup, "Return")
         instance = wait_for(lambda: next((d for d in root.glob("instance-*")
                                           if (d / "name").exists() and
@@ -209,7 +210,7 @@ def exercise(binary, image, work, env, *, offline):
         with manager() as proc:
             win = window("Blink603 Instances")
             default_named = create(win, None)
-            assert (default_named / "name").read_text().strip() == image.stem
+            assert (default_named / "name").read_text().strip() == "Setup test"
             shutil.rmtree(default_named)
             key(win, "Escape")
             assert proc.wait(timeout=5) == 0
@@ -609,6 +610,7 @@ def exercise(binary, image, work, env, *, offline):
         click(setup, 95, 310)  # Advanced settings
         click(setup, 367, 349)  # Display adapter
         click(setup, 367, 381)  # 2 TMUs
+        xdo("sleep", "0.5")
         key(setup, "Return")
         created = wait_for(lambda: next((d for d in root.glob("instance-*")
                                          if (d / "name").is_file() and

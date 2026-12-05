@@ -185,6 +185,18 @@ int main(int argc, char **argv)
     strcpy(setup.image, "missing.iso");
     CHECK(bebox_setup_apply("bebox.cfg", &setup, error, sizeof error) != 0);
     CHECK(access("beos.img", F_OK) != 0);
+    FILE *cue = fopen("missing-track.cue", "wb");
+    CHECK(cue && fputs("FILE \"lost.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n", cue) >= 0);
+    CHECK(fclose(cue) == 0);
+    strcpy(setup.image, "missing-track.cue");
+    CHECK(bebox_setup_apply("bebox.cfg", &setup, error, sizeof error) != 0);
+    CHECK(strstr(error, "lost.bin") != NULL && access("beos.img", F_OK) != 0);
+    CHECK(unlink("missing-track.cue") == 0);
+    strcpy(setup.image, "existing.img");
+    bebox_setup_media media;
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) == 0);
+    CHECK(!strcmp(media.volume, "Setup test") && media.size_bytes == BLOCKS * BLOCK_SIZE);
+    CHECK(access("beos.img", F_OK) != 0);
     strcpy(setup.image, "installer.iso");
     CHECK(bebox_setup_apply("missing.cfg", &setup, error, sizeof error) != 0);
     CHECK(access("beos.img", F_OK) != 0);

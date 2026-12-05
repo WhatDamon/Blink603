@@ -600,7 +600,7 @@ static const char *const voodoo_modes[BEBOX_VOODOO_MODE_COUNT] = {"Off", "1 TMU"
 
 enum {
     MANAGED_SOURCE_Y = 20, MANAGED_INSTALL_WIDTH = 158, MANAGED_IMPORT_X = 180,
-    MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 104, MANAGED_NAME_Y = 140,
+    MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 102, MANAGED_NAME_Y = 150,
     MANAGED_ROWS_Y = 196, MANAGED_ADVANCED_Y = 297, MANAGED_GRAPHICS_Y = 335,
     MANAGED_FIRMWARE_Y = 439
 };
@@ -686,11 +686,11 @@ int host_recovery_hit(int x, int y)
     return -1;
 }
 
-void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, const char *name,
-                     unsigned selected, host_path_edit edit, host_path_edit name_edit,
+void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
+                     unsigned selected, host_path_edit edit, const host_setup_preview *preview,
                      const char *error, int advanced)
 {
-    const int managed = name != NULL;
+    const int managed = preview != NULL;
     const unsigned height = setup_height(managed, advanced);
     const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
@@ -718,10 +718,13 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, co
             ? "Copies the system disk into this instance."
             : "Choose a source or enter the path to an image.";
         text(p, SETUP_LEFT, MANAGED_HELP_Y, help, dialog_muted);
-        text(p, SETUP_LEFT, MANAGED_NAME_Y - 18, "Instance name", dialog_ink);
+        if (*preview->media_status)
+            dialog_line(p, SETUP_LEFT, MANAGED_HELP_Y + 15, preview->media_status,
+                        preview->media_error ? dialog_error : dialog_muted);
+        text(p, SETUP_LEFT, MANAGED_NAME_Y - 17, "Instance name", dialog_ink);
         const unsigned right = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP;
-        dialog_text_field(p, MANAGED_NAME_Y, right, name, "From selected image",
-                          name_edit, selected == HOST_SETUP_NAME);
+        dialog_text_field(p, MANAGED_NAME_Y, right, preview->name, "From selected image",
+                          preview->name_edit, selected == HOST_SETUP_NAME);
     }
 
     char disk[32], memory[32];
@@ -730,8 +733,14 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, co
     const int import_disk = setup->hobbit || (managed && source == BEBOX_SETUP_SOURCE_DISK);
     const char *disk_label = import_disk ? "System disk size" :
         managed ? "Installation disk size" : "Installation disk size (when booting from CD)";
+    if (import_disk && preview && preview->image_size) {
+        const uint64_t size = preview->image_size;
+        snprintf(disk, sizeof disk, "%.1f %s", size >= 1024 * 1024 ? size / 1048576.0 : size / 1024.0,
+                 size >= 1024 * 1024 ? "MiB" : "KiB");
+    }
     const char *names[] = {disk_label, "Memory", "Processor", "Display adapter", "Voodoo accelerator", "Sound"};
-    const char *values[] = {import_disk ? "From selected image" : disk, memory, processor_label(setup),
+    const char *values[] = {import_disk && (!preview || !preview->image_size) ? "From selected image" : disk,
+        memory, processor_label(setup),
         setup->hobbit ? "Set by Hobbit model" : display_adapters[setup->display],
         setup->hobbit ? "Unavailable" : voodoo_modes[setup->voodoo_tmu_count],
         setup->hobbit ? "Unavailable" : setup->nosound ? "Off" : "On"};
@@ -785,7 +794,7 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, co
     dialog_footer(p, action_y);
     dialog_button(p, SETUP_CANCEL_X, action_y, 94, "Cancel", 0, selected == HOST_SETUP_CANCEL, 1);
     dialog_button(p, SETUP_START_X, action_y, 152, managed ? "Create instance" : "Start Blink603",
-                  1, selected == HOST_SETUP_START, 1);
+                  !preview || preview->ready, selected == HOST_SETUP_START, !preview || preview->ready);
 }
 
 int host_setup_progress_cancel_hit(int x, int y, unsigned height)

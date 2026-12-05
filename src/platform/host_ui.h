@@ -95,8 +95,15 @@ typedef struct {
     int all_selected;
 } host_path_edit;
 size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
-void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, const char *name,
-                     unsigned selected, host_path_edit edit, host_path_edit name_edit,
+typedef struct {
+    const char *name, *media_status;
+    host_path_edit name_edit;
+    uint64_t image_size;
+    int ready, media_error;
+} host_setup_preview;
+
+void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
+                     unsigned selected, host_path_edit edit, const host_setup_preview *preview,
                      const char *error, int advanced);
 void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
                               unsigned percent, int cancelling, int cancel_focused);

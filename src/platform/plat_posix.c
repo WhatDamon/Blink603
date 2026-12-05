@@ -1127,12 +1127,32 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
     return job.result == 0;
 }
 
+typedef struct {
+    bebox_machine_setup setup;
+    bebox_setup_media media;
+    SDL_atomic_t done;
+    int result;
+    char error[256];
+} setup_media_check;
+
+static int setup_check_worker(void *context)
+{
+    setup_media_check *check = context;
+    check->result = bebox_setup_check(&check->setup, &check->media, check->error, sizeof check->error);
+    SDL_AtomicSet(&check->done, 1);
+    return 0;
+}
+
 static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_edit *edit,
-                               const char *image)
+                               const char *image, const char *volume)
 {
     const char *filename = strrchr(image, '/');
     filename = filename ? filename + 1 : image;
     const char *suffix = strrchr(filename, '.');
+    if (bebox_instance_valid_name(volume)) {
+        filename = volume;
+        suffix = NULL;
+    }
     size_t length = suffix && suffix != filename ? (size_t)(suffix - filename) : strlen(filename);
     if (length >= BEBOX_INSTANCE_NAME_SIZE) {
         length = BEBOX_INSTANCE_NAME_SIZE - 1;
@@ -1144,7 +1164,8 @@ static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_ed
     if (!bebox_instance_valid_name(suggested)) snprintf(suggested, sizeof suggested, "%s", *image ? "Untitled BeBox" : "");
     if (strcmp(name, suggested)) {
         strcpy(name, suggested);
-        *edit = (host_path_edit){strlen(name), 0};
+        edit->caret = strlen(name);
+        if (!*name) edit->all_selected = 0;
     }
 }
 
@@ -1187,8 +1208,50 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     unsigned selected = 0;
     int pressed = -1, pressed_direction = 0, advanced = 0;
     int result = 0;
+    setup_media_check check = {0};
+    SDL_Thread *check_thread = NULL;
+    bebox_machine_setup previous_setup = {0};
+    uint64_t check_due = 0;
+    int checked = 0;
+    unsigned check_revision = 0, worker_revision = 0;
     for (;;) {
         if (interrupted && interrupted()) break;
+        if (managed && memcmp(&previous_setup, &setup, sizeof setup)) {
+            memcpy(&previous_setup, &setup, sizeof setup);
+            check_due = plat_ticks_ns() + UINT64_C(180000000);
+            checked = 0;
+            ++check_revision;
+        }
+        if (check_thread && SDL_AtomicGet(&check.done)) {
+            SDL_WaitThread(check_thread, NULL);
+            check_thread = NULL;
+            checked = worker_revision == check_revision;
+            if (checked && check.result == BEBOX_SETUP_DR6_NEEDS_S3) {
+                advanced = 1;
+            }
+        }
+        if (managed && *setup.image && !checked && !check_thread && plat_ticks_ns() >= check_due) {
+            memcpy(&check.setup, &setup, sizeof setup);
+            SDL_AtomicSet(&check.done, 0);
+            worker_revision = check_revision;
+            check_thread = SDL_CreateThread(setup_check_worker, "media check", &check);
+            if (!check_thread) {
+                checked = 1;
+                check.media = (bebox_setup_media){0};
+                check.result = -1;
+                snprintf(check.error, sizeof check.error, "Could not begin checking the media. Select it again.");
+            }
+        }
+        if (managed && !custom_name)
+            setup_suggest_name(name, &name_edit, setup.image, checked ? check.media.volume : NULL);
+        const host_setup_preview preview = {
+            .name = name, .name_edit = name_edit,
+            .media_status = !*setup.image ? "" : !checked ? "Checking the selected media..." :
+                check.result == 0 ? "Boot media checked" : check.error,
+            .image_size = checked ? check.media.size_bytes : 0,
+            .media_error = checked && check.result != 0,
+            .ready = checked && check.result == 0 && bebox_instance_valid_name(name),
+        };
         const unsigned page_height = advanced ? HOST_SETUP_ADVANCED_HEIGHT : height;
         if (dialog.height != page_height) {
             SDL_SetWindowSize(dialog.window, HOST_SETUP_WIDTH, (int)page_height);
@@ -1200,9 +1263,8 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         }
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) { result = -1; break; }
-        if (managed && !custom_name) setup_suggest_name(name, &name_edit, setup.image);
         if (recovery) host_recovery_draw(canvas, setup.image, selected, edit, error);
-        else host_setup_draw(canvas, &setup, managed ? name : NULL, selected, edit, name_edit, error, advanced);
+        else host_setup_draw(canvas, &setup, selected, edit, managed ? &preview : NULL, error, advanced);
         if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
         SDL_Event event;
         const int next = ui_modal_wait(&dialog, &event, interrupted);
@@ -1214,6 +1276,8 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             if (event.drop.windowID == id && event.type == SDL_DROPFILE) {
                 media_path_insert(setup.image, sizeof setup.image, &edit, event.drop.file, 1,
                                   error, sizeof error);
+                checked = 0;
+                ++check_revision;
                 selected = 0;
             }
             SDL_free(event.drop.file);
@@ -1315,6 +1379,8 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             if (choice == -2) { result = -2; break; }
             if (choice > 0) {
                 error[0] = 0;
+                checked = 0;
+                ++check_revision;
                 if (!firmware) {
                     edit = (host_path_edit){.caret = strlen(setup.image)};
                     selected = HOST_SETUP_IMAGE;
@@ -1340,6 +1406,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 selected = HOST_SETUP_NAME;
                 continue;
             }
+            if (!preview.ready) continue;
             error[0] = 0;
             int dr6_requires_s3 = 0;
             const int created = setup_create_instance(&dialog, instance_root, name, &setup,
@@ -1357,6 +1424,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         result = 1;
         break;
     }
+    if (check_thread) SDL_WaitThread(check_thread, NULL);
     if (!text_was_active) SDL_StopTextInput();
     SDL_EventState(SDL_DROPFILE, drop_state);
     return ui_modal_close(&dialog, result);

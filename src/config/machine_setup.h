@@ -19,6 +19,15 @@ typedef struct {
     bebox_setup_source source;
 } bebox_machine_setup;
 
+typedef struct {
+    char volume[33];
+    uint64_t size_bytes;
+} bebox_setup_media;
+
+/* Inspect boot media and firmware without creating or modifying any files. */
+int bebox_setup_check(const bebox_machine_setup *setup, bebox_setup_media *media,
+                      char *error, size_t error_size);
+
 int bebox_setup_resolve_firmware(const char *path, char *resolved, size_t capacity,
                                  char *error, size_t error_size);
 
