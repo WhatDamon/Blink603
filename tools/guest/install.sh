@@ -2,15 +2,15 @@
 # Install one component inside BeOS PowerPC.
 set -e
 
-upgrade=no
+action=install
 case "$#:${1:-}:${2:-}" in
-    1:bbvideo:|2:bbvideo:--upgrade)
+    1:bbvideo:|2:bbvideo:--upgrade|2:bbvideo:--rollback|2:bbvideo:--status)
         component=bbvideo
         member=bebox-tools/bbvideo
-        if [ "${2:-}" = --upgrade ]; then upgrade=yes; fi
+        if [ "$#" = 2 ]; then action=${2#--}; fi
         ;;
     1:voodoo:) component=voodoo; member=bebox-tools/3dfx-beos-ppc-1.0 ;;
-    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade] | voodoo" >&2; exit 1 ;;
+    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo" >&2; exit 1 ;;
 esac
 
 media=$(cd "$(dirname "$0")" && pwd)
@@ -25,6 +25,32 @@ fi
 
 config=/boot/home/config
 root=$config/blink603-tools
+target=$config/add-ons/app_server/bbvideo
+
+previous_bbvideo()
+{
+    previous=$root/bbvideo.previous
+    if [ -f "$previous" ] && [ ! -L "$previous" ]; then return; fi
+    previous=
+    for path in "$root"/bbvideo.previous-*; do
+        if [ -f "$path" ] && [ ! -L "$path" ] &&
+           { [ -z "$previous" ] || [ "$path" -nt "$previous" ]; }; then
+            previous=$path
+        fi
+    done
+}
+
+if [ "$action" = status ]; then
+    if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+        echo blocked
+    elif [ ! -f "$target" ]; then
+        echo missing
+    else
+        previous_bbvideo
+        if [ -n "$previous" ]; then echo rollback; else echo installed; fi
+    fi
+    exit 0
+fi
 mkdir -p "$root"
 lock=$root/.install
 if ! mkdir "$lock"; then
@@ -43,7 +69,25 @@ cleanup()
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
-if [ "$upgrade" = no ] && { [ -e "$root/$component" ] || [ -L "$root/$component" ]; }; then
+if [ "$action" = rollback ]; then
+    previous_bbvideo
+    if [ ! -f "$target" ] || [ -L "$target" ] || [ -z "$previous" ]; then
+        echo "No previous bbvideo add-on is available to restore." >&2
+        exit 1
+    fi
+    cp -p "$previous" "$lock/bbvideo.restore"
+    mv -f "$lock/bbvideo.restore" "$target"
+    succeeded=yes
+    if ! rm "$previous"; then
+        echo "The driver was restored, but its backup could not be removed." >&2
+        exit 1
+    fi
+    echo "bbvideo restored. Restart BeOS to load the previous driver."
+    exit 0
+fi
+
+if [ "$action" = install ] && [ "$component" = voodoo ] &&
+   { [ -e "$root/$component" ] || [ -L "$root/$component" ]; }; then
     echo "$component is already installed in $root." >&2
     exit 1
 fi
@@ -86,8 +130,7 @@ copy_cd_source()
 
 case "$component" in
     bbvideo)
-        target=$config/add-ons/app_server/bbvideo
-        if [ "$upgrade" = yes ]; then
+        if [ "$action" = upgrade ]; then
             if [ ! -f "$target" ] || [ -L "$target" ]; then
                 echo "No existing bbvideo add-on to upgrade." >&2
                 exit 1
@@ -95,37 +138,48 @@ case "$component" in
         else
             check_destination "$target"
         fi
-        binary=$driver/obj.ppc/bbvideo
-        if [ -f /boot/develop/etc/makefile-engine ] && command -v make >/dev/null 2>&1; then
+        binary=
+        for name in BBVIDEO.BIN "BBVIDEO.BIN;1" bbvideo.bin "bbvideo.bin;1"; do
+            if [ -f "$media/$name" ]; then binary=$media/$name; break; fi
+        done
+        if [ -n "$binary" ]; then
+            cp "$binary" "$driver/bbvideo"
+            binary=$driver/bbvideo
+        elif [ -f /boot/develop/etc/makefile-engine ] && command -v make >/dev/null 2>&1; then
             copy_cd_source BBVIDEO.C "$driver/bbvideo.c" || exit 1
             copy_cd_source BBVIDEO.MAK "$driver/Makefile" || exit 1
+            binary=$driver/obj.ppc/bbvideo
             if ! (cd "$driver" && make) || [ ! -f "$binary" ]; then
                 echo "Could not build bbvideo with the BeOS PowerPC development tools." >&2
                 exit 1
             fi
         else
-            binary=
-            for name in BBVIDEO.BIN "BBVIDEO.BIN;1" bbvideo.bin "bbvideo.bin;1"; do
-                if [ -f "$media/$name" ]; then binary=$media/$name; break; fi
-            done
-            if [ -z "$binary" ]; then
-                echo "Install the BeOS PowerPC development tools or use a CD with BBVIDEO.BIN." >&2
+            echo "Install the BeOS PowerPC development tools or use a CD with BBVIDEO.BIN." >&2
+            exit 1
+        fi
+        if [ "$action" = upgrade ]; then
+            backup=$root/bbvideo.previous
+            if [ -L "$backup" ] || { [ -e "$backup" ] && [ ! -f "$backup" ]; }; then
+                echo "An existing file blocks the bbvideo backup: $backup" >&2
                 exit 1
             fi
-            cp "$binary" "$driver/bbvideo" || exit 1
-            binary=$driver/bbvideo
-        fi
-        if [ "$upgrade" = yes ]; then
-            backup=$root/bbvideo.previous-$$
-            check_destination "$backup"
             cp "$binary" "$lock/bbvideo.new" && chmod 755 "$lock/bbvideo.new" || exit 1
-            cp -p "$target" "$lock/bbvideo.old" && mv "$lock/bbvideo.old" "$backup" || exit 1
+            if ! cmp -s "$binary" "$target"; then
+                cp -p "$target" "$lock/bbvideo.old"
+                mv -f "$lock/bbvideo.old" "$backup"
+            else
+                succeeded=yes
+                echo "This bbvideo driver is already installed."
+                exit 0
+            fi
             mv -f "$lock/bbvideo.new" "$target" || exit 1
             succeeded=yes
             echo "bbvideo upgraded. Restart BeOS. The previous add-on is in $backup."
             exit 0
         fi
-        install_file "$binary" "$target" 755
+        mkdir -p "$(dirname "$target")"
+        chmod 755 "$binary"
+        mv "$binary" "$target"
         ;;
     voodoo)
         drivers=$config/add-ons/kernel/drivers
@@ -149,6 +203,6 @@ case "$component" in
         ;;
 esac
 
-mv "$driver" "$root/$component"
+if [ "$component" = voodoo ]; then mv "$driver" "$root/$component"; fi
 succeeded=yes
 echo "$component installed. Restart the guest with the matching device enabled."

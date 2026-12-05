@@ -9,7 +9,9 @@ full local build also includes Voodoo Graphics drivers.
    Install Guest Tools…** in the running Blink603 window. Blink603 inserts
    the installer disc. In BeOS, open the
    desktop's **Mount** menu and mount **BLINK603_TOOLS**.
-2. Run the command for the component you want in BeOS Terminal.
+2. Double-click **SETUP** on the disc to install or update bbvideo, or
+   choose **Restore Previous** when a backup is available. To install Voodoo
+   or use a disc built without Setup, open BeOS Terminal.
 
    ```sh
    sh /BLINK603_TOOLS/INSTALL.SH bbvideo
@@ -20,8 +22,9 @@ full local build also includes Voodoo Graphics drivers.
    **Voodoo accelerator** in the instance settings, then boot again.
 
 To update bbvideo, run `sh /BLINK603_TOOLS/INSTALL.SH bbvideo --upgrade`
-and restart BeOS. The installer saves the previous add-on under
-`/boot/home/config/blink603-tools/`.
+and restart BeOS. Use `sh /BLINK603_TOOLS/INSTALL.SH bbvideo --rollback`
+to restore the previous add-on from Terminal. The installer saves the backup
+under `/boot/home/config/blink603-tools/`.
 
 If the installer is unavailable, select **Choose Installer…** and open a
 Blink603 Guest Tools disc image. Blink603 remembers it for future use.
@@ -64,6 +67,11 @@ installer. Combine it with `--bbvideo-binary` for installation in a guest
 without development tools. Pass an ISO and its notices to the release
 packaging options in the [build guide](BUILD.md#include-a-guest-tools-iso-in-a-release-package)
 when the included components are approved for distribution.
+
+To include the graphical installer, copy `SETUP.CPP` and `SETUP.MAK` to a
+writable directory in BeOS R4.5.2. Rename them to `setup.cpp` and `Makefile`,
+then run `make` with the PowerPC development tools. Pass the resulting
+`obj.ppc/Setup` to the builder with `--setup-binary`.
 
 Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
 Cirrus patch for manual use. The builder preserves the upstream archive and

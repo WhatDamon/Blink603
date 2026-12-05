@@ -33,7 +33,7 @@ def add_bbvideo_sources(payload, media, work):
         shutil.copyfile(source / name, media / disc_name)
 
 
-def build_cd(source, output, cirrus, bbvideo_binary=None, *, bbvideo_only=False):
+def build_cd(source, output, cirrus, bbvideo_binary=None, *, bbvideo_only=False, setup_binary=None):
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     with source.open("rb") as stream:
@@ -55,6 +55,15 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *, bbvideo_only=False)
         add_bbvideo_sources(payload_path, media, root)
         shutil.copyfile(HERE / "install.sh", media / "INSTALL.SH")
         shutil.copyfile(HERE / "README.txt", media / "README.TXT")
+        shutil.copyfile(HERE / "setup.cpp", media / "SETUP.CPP")
+        shutil.copyfile(HERE / "setup.mk", media / "SETUP.MAK")
+        if setup_binary:
+            setup = setup_binary.read_bytes()
+            if not setup.startswith(b"Joy!peffpwpc") or b"application/x-vnd.Blink603-Setup" not in setup:
+                raise ValueError("Expected Setup built for BeOS PowerPC from SETUP.CPP.")
+            program = media / "SETUP"
+            program.write_bytes(setup)
+            program.chmod(0o755)
         if cirrus:
             shutil.copyfile(cirrus, media / "CIRRUS.SH")
         if bbvideo_binary:
@@ -81,13 +90,14 @@ def main():
     parser.add_argument("output", type=Path, help="path for the new ISO")
     parser.add_argument("--cirrus", type=Path, help="optional local cirrus4mb.sh")
     parser.add_argument("--bbvideo-binary", type=Path, help="optional bbvideo add-on built on BeOS R4.5.2")
+    parser.add_argument("--setup-binary", type=Path, help="optional Setup application built on BeOS PowerPC")
     parser.add_argument("--bbvideo-only", action="store_true", help="build a CD containing only bbvideo tools")
     args = parser.parse_args()
     if args.bbvideo_only and args.cirrus:
         parser.error("--cirrus cannot be used with --bbvideo-only")
     try:
         build_cd(args.source.resolve(), args.output.absolute(), args.cirrus, args.bbvideo_binary,
-                 bbvideo_only=args.bbvideo_only)
+                 bbvideo_only=args.bbvideo_only, setup_binary=args.setup_binary)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
 

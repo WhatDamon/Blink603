@@ -53,6 +53,7 @@ def test_bbvideo_only(cli, work):
     result = subprocess.run([sys.executable, str(cli), "--help"], capture_output=True,
                             text=True, timeout=15)
     assert "--bbvideo-only" in result.stdout
+    assert "--setup-binary" in result.stdout
     result = subprocess.run([sys.executable, str(cli), str(work / "missing.iso"),
                              str(work / "output.iso"), "--bbvideo-only", "--cirrus", "patch.sh"],
                             capture_output=True, text=True, timeout=15)
@@ -75,15 +76,51 @@ def test_bbvideo_install(root, work):
         return subprocess.run(["sh", str(script), *arguments], capture_output=True,
                               text=True, env=env, timeout=15)
 
+    assert run("bbvideo", "--status").stdout == "missing\n"
     initial = run("bbvideo")
     assert initial.returncode == 0, initial.stderr
     assert installed.read_bytes() == b"initial add-on"
+    assert run("bbvideo", "--status").stdout == "installed\n"
     binary.write_bytes(b"updated add-on")
     updated = run("bbvideo", "--upgrade")
     assert updated.returncode == 0, updated.stderr
     assert installed.read_bytes() == b"updated add-on"
-    backup, = (config / "blink603-tools").glob("bbvideo.previous-*")
+    backup = config / "blink603-tools" / "bbvideo.previous"
     assert backup.read_bytes() == b"initial add-on"
+    assert run("bbvideo", "--upgrade").returncode == 0
+    assert backup.read_bytes() == b"initial add-on"
+    assert run("bbvideo", "--status").stdout == "rollback\n"
+    rolled_back = run("bbvideo", "--rollback")
+    assert rolled_back.returncode == 0, rolled_back.stderr
+    assert installed.read_bytes() == b"initial add-on"
+    assert run("bbvideo", "--rollback").returncode != 0
+    assert installed.read_bytes() == b"initial add-on"
+
+    # Guest installations before the graphical installer have a PID-suffixed backup.
+    backup.with_name("bbvideo.previous-12").write_bytes(b"legacy add-on")
+    restored = run("bbvideo", "--rollback")
+    assert restored.returncode == 0, restored.stderr
+    assert installed.read_bytes() == b"legacy add-on"
+
+    installed.unlink()
+    assert run("bbvideo", "--rollback").returncode != 0
+    assert not installed.exists()
+    # A missing update payload and an occupied lock preserve the installed driver.
+    binary.unlink()
+    assert run("bbvideo").returncode != 0
+    assert not installed.exists()
+    binary.write_bytes(b"replacement add-on")
+    assert run("bbvideo").returncode == 0
+    binary.unlink()
+    assert run("bbvideo", "--upgrade").returncode != 0
+    assert installed.read_bytes() == b"replacement add-on"
+    lock = config / "blink603-tools" / ".install"
+    lock.mkdir()
+    assert run("bbvideo", "--upgrade").returncode != 0
+    assert lock.is_dir() and installed.read_bytes() == b"replacement add-on"
+    installed.unlink()
+    installed.symlink_to(binary)
+    assert run("bbvideo", "--status").stdout == "blocked\n"
     missing = run("voodoo")
     assert missing.returncode != 0 and "does not contain the Voodoo tools" in missing.stderr
 
