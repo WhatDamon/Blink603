@@ -97,7 +97,7 @@ size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width,
 void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
                      unsigned selected, host_path_edit edit, const char *error, int managed, int advanced);
 void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
-                              unsigned percent, int cancelling);
+                              unsigned percent, int cancelling, int cancel_focused);
 int host_setup_progress_cancel_hit(int x, int y, unsigned height);
 
 enum {

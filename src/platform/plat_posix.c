@@ -1086,14 +1086,14 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
         return 0;
     }
     const Uint32 window = SDL_GetWindowID(dialog->window);
-    int close_result = 0, pressed = 0;
+    int close_result = 0, pressed = 0, cancel_focused = 0;
     while (!SDL_AtomicGet(&job.done)) {
         if (interrupted && interrupted()) { close_result = -2; break; }
         const int cancelling = SDL_AtomicGet(&job.cancelled);
         host_ui_canvas canvas = ui_dialog_begin(dialog);
         if (!canvas.pixels) { close_result = -1; break; }
         host_setup_draw_progress(canvas, dialog->height, SDL_AtomicGet(&job.phase),
-                                 (unsigned)SDL_AtomicGet(&job.percent), cancelling);
+                                 (unsigned)SDL_AtomicGet(&job.percent), cancelling, cancel_focused);
         if (ui_dialog_present(dialog) != 0) { close_result = -1; break; }
 
         SDL_Event event;
@@ -1102,10 +1102,12 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
         if (next != UI_DIALOG_EVENT) { close_result = next == UI_DIALOG_ABORTED ? -2 : -3; break; }
         if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) SDL_free(event.drop.file);
         if (cancelling) continue;
-        if (event.type == SDL_KEYDOWN && event.key.windowID == window && !event.key.repeat &&
-            (event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_RETURN ||
-             event.key.keysym.sym == SDLK_KP_ENTER || event.key.keysym.sym == SDLK_SPACE)) {
-            SDL_AtomicSet(&job.cancelled, 1);
+        if (event.type == SDL_KEYDOWN && event.key.windowID == window && !event.key.repeat) {
+            const SDL_Keycode key = event.key.keysym.sym;
+            if (key == SDLK_TAB) cancel_focused = 1;
+            if (key == SDLK_ESCAPE || (cancel_focused &&
+                (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)))
+                SDL_AtomicSet(&job.cancelled, 1);
         } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
                    event.button.windowID == window && event.button.button == SDL_BUTTON_LEFT) {
             const int hit = host_setup_progress_cancel_hit(event.button.x, event.button.y, dialog->height);

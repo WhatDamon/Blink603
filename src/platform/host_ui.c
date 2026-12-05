@@ -778,7 +778,7 @@ int host_setup_progress_cancel_hit(int x, int y, unsigned height)
 }
 
 void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
-                              unsigned percent, int cancelling)
+                              unsigned percent, int cancelling, int cancel_focused)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     const unsigned bar_width = HOST_SETUP_WIDTH - 2 * SETUP_LEFT;
@@ -796,7 +796,7 @@ void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setu
     }
     const unsigned action_y = setup_action_y(height);
     dialog_footer(p, action_y);
-    dialog_button(p, SETUP_START_X, action_y, 152, "Cancel", 0, !cancelling, !cancelling);
+    dialog_button(p, SETUP_START_X, action_y, 152, "Cancel", 0, cancel_focused && !cancelling, !cancelling);
 }
 
 void host_recovery_draw(host_ui_canvas canvas, const char *image,
