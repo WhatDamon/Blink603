@@ -44,6 +44,12 @@ static void wizard_step_focus(instance_wizard *wizard, const host_wizard_view *v
     wizard->focus = order[index];
 }
 
+static int wizard_stepper_action(int action)
+{
+    return action == HOST_SETUP_DISK || action == HOST_SETUP_MEMORY || action == HOST_SETUP_PROCESSOR ||
+           action == HOST_SETUP_GRAPHICS || action == HOST_SETUP_VOODOO || action == HOST_SETUP_SOUND;
+}
+
 static int run_instance_wizard(SDL_Window *owner, const char *root, char *instance_id,
                                int (*interrupted)(void))
 {
@@ -116,7 +122,9 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
         case HOST_WIZARD_BOOT:
             view.ready = boot_ready;
             view.status = !media_ready ? "Return to Media to review the selected image." :
-                !boot_selected ? "Select ROM or Direct Boot." : !boot_ready ? boot_error :
+                !boot_selected ? (check.media.requires_firmware || setup->display == BEBOX_DISPLAY_S3
+                    ? "Direct Boot is unavailable for this setup. Choose BeBox ROM."
+                    : "Direct Boot is available. Choose it or use BeBox ROM.") : !boot_ready ? boot_error :
                 setup->boot == BEBOX_BOOT_ROM ? "ROM files are ready. The ROM will look for a system at startup." :
                 "The built-in loader found readable boot files.";
             view.status_error = boot_selected && !boot_ready;
@@ -186,15 +194,14 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             }
             if (key == SDLK_TAB || key == SDLK_UP || key == SDLK_DOWN) {
                 wizard_step_focus(&wizard, &view, key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT)));
-            } else if (key == SDLK_LEFT || key == SDLK_RIGHT) {
+            } else if ((key == SDLK_LEFT || key == SDLK_RIGHT) && wizard_stepper_action(wizard.focus)) {
                 action = wizard.focus;
                 direction = key == SDLK_LEFT ? -1 : 1;
             } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
                 action = wizard.focus;
                 if ((field || !host_wizard_enabled(&view, action)) && key != SDLK_SPACE)
                     action = wizard.page == HOST_WIZARD_REVIEW ? HOST_SETUP_START_NOW : HOST_WIZARD_NEXT;
-                else if (action == HOST_SETUP_DISK || action == HOST_SETUP_MEMORY || action == HOST_SETUP_PROCESSOR ||
-                         action == HOST_SETUP_GRAPHICS || action == HOST_SETUP_VOODOO || action == HOST_SETUP_SOUND)
+                else if (wizard_stepper_action(action))
                     direction = 1;
             }
         }
@@ -264,7 +271,17 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
         case HOST_SETUP_START_NOW: {
             const int created = setup_create_instance(&dialog, root, wizard.name, setup, instance_id,
                                                        error, sizeof error, interrupted);
-            if (created == 0) { checked = 0; break; }
+            if (created == 0) {
+                checked = 0;
+                bebox_setup_media media;
+                char reason[sizeof error];
+                if (bebox_setup_inspect_media(setup, &media, reason, sizeof reason) != 0) {
+                    wizard_page(dialog.window, &wizard, HOST_WIZARD_MEDIA);
+                } else if (bebox_setup_check_boot(setup, &media, reason, sizeof reason) != 0) {
+                    wizard_page(dialog.window, &wizard, HOST_WIZARD_BOOT);
+                }
+                break;
+            }
             result = created == -3 ? 0 : created < 0 ? created :
                 action == HOST_SETUP_START_NOW ? SETUP_CREATED_AND_START : SETUP_CREATED;
             goto finished;

@@ -40,22 +40,32 @@ cmake --build --preset release
 
 ### Create an instance
 
-1. Open the instance manager and choose **New…**.
-2. Choose **Install from CD** for an ISO or CUE image. Blink603 creates a blank
-   virtual hard disk and mounts the disc from its current location. Choose
-   **Import system disk** to copy an existing system disk into the instance folder.
-   You can cancel the copy before the instance is added to the library.
-3. Edit the suggested name if needed. Choose **Create & Boot Installer** for a
-   disc or **Import & Start** for a system disk. **Create only** adds the
-   instance to the library for later. With an installation disc, install BeOS
-   onto the virtual hard disk from inside the guest.
+1. Choose **New…**, then select PowerPC BeBox or AT&T Hobbit and choose
+   whether to install BeOS or import a system disk.
+2. Select the installation media or system disk. Blink603 mounts PowerPC
+   ISO and CUE images read-only and copies imported system disks into
+   the instance.
+3. For PowerPC, choose **Use BeBox ROM** or **Direct Boot** and check the
+   hardware settings. ROM boot uses the folder containing `bootnub.rom`
+   and `bootmain.rom`. Preferences can prefill that folder. Direct Boot
+   requires a readable BeOS boot kernel and compatible hardware. For DR6,
+   the tested configuration uses BeBox 1.1d7 ROM with **S3 Vision864**.
+4. Review the name, boot method, and files, then choose **Create Only**
+   or **Create & Start**.
 
-If built-in boot cannot verify a readable PowerPC image, Blink603 can pass
-it to BeBox firmware at boot. Set the folder containing `bootnub.rom` and
-`bootmain.rom` in Preferences or select it under **Advanced settings**.
-For BeOS DR6, use BeBox 1.1d7 firmware and choose **S3 Vision864**.
-For a **Hobbit** instance, choose **Hobbit** under **Machine model** and
-supply a raw Hobbit system disk.
+For a Hobbit floppy installation, select the folder containing
+`installer.img` and `1of7.img` through `7of7.img`. Blink603 prepares a
+hard disk and copies the floppies into the instance. Start with the
+installer floppy. When it has prepared the hard disk, eject it using the
+floppy control and restart. Run `/Installer` at the Hobbit shell, then
+mount each numbered floppy from the instance folder as prompted.
+
+After an installation, shut down the guest and open **Boot Settings…**
+from its instance menu. Under **Boot Target…**, **Try Hard Disk** omits
+removable media for one launch. **Hard Disks Only** saves that target for
+future cold starts. Choose **All Drives** to use the saved installer
+association again. To repair a missing file, use **Settings…** for disk
+and media paths or **Boot Settings…** for the ROM.
 
 Click inside the guest display to capture the mouse. Release it with
 **Control + F12** on macOS or **Right Ctrl + F12** on Linux.

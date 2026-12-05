@@ -126,6 +126,21 @@ def run_checks(binary, work):
 
     (work / "name").write_text("Startup test\n")
 
+    # A hard-disk trial ejects the installation disc for one launch and
+    # preserves both the source association and the selected ROM.
+    (work / "installer.iso").write_bytes(bytes(2048))
+    boot_settings = settings + 'scsi0 = "mounted.img"\nscsi3 = "installer.iso"\n'
+    config.write_text(boot_settings)
+    run("-instance-disk-start", work, "-headless", "-seconds", "0")
+    check(configured_log.read_text(), r"^bebox: scsi3 = empty-cd$", r"^rom: using dump probe\.rom")
+    require(config.read_text() == boot_settings, "trial start changed the saved installation disc")
+    run("-instance", work, "-headless", "-seconds", "0")
+    check(configured_log.read_text(), r"^bebox: scsi3 = installer\.iso$")
+    config.write_text(boot_settings + "boot_disk_only = yes\n")
+    run("-instance", work, "-headless", "-seconds", "0")
+    check(configured_log.read_text(), r"^bebox: scsi3 = empty-cd$")
+    config.write_text(settings)
+
     def startup_report(*extra, expected_exit=0, headless=True, env=None):
         mode = ("-headless", "-seconds", "0") if headless else ("-nosplash",)
         receiver, sender = socket.socketpair(type=socket.SOCK_DGRAM)

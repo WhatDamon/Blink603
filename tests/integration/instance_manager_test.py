@@ -278,6 +278,12 @@ def exercise(binary, image, work, env, *, offline):
             click(win, 305, 217)
             return opened.is_file() and unquote(urlsplit(opened.read_text().strip()).path) == str(log)
         wait_for(open_details_log, "startup failure did not offer its run log in the instance details")
+        click(win, 427, 217)
+        boot_settings = window("Boot Settings")
+        key(boot_settings, "Right", "Return")
+        targets = window("Boot Target")
+        key(targets, "Right", "Return")
+        assert "boot_disk_only = yes" in config.read_text()
         return config.parent
 
     def verify_firmware_boot(win):

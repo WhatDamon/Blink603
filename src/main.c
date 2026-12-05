@@ -1908,7 +1908,9 @@ int main(int argc, char **argv)
         return plat_run_instance_manager(argv[0]) == 0 ? 0 : 2;
     if (argc == 2 && !strcmp(argv[1], "-local")) argc = 1;
     const int instance_resume = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_RESUME_ARG);
-    const int instance_cold_start = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_COLD_START_ARG);
+    const int instance_disk_start = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_DISK_START_ARG);
+    const int instance_cold_start = instance_disk_start ||
+        (argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_COLD_START_ARG));
     const int managed_instance = instance_resume || instance_cold_start ||
                                  (argc >= 3 && !strcmp(argv[1], "-instance"));
     g_managed_instance = managed_instance;
@@ -1991,6 +1993,7 @@ int main(int argc, char **argv)
     int rc = parse_args(argc, argv, &opt, &cfg);
     if (rc > 0) return 0;            /* -h */
     if (rc < 0) return 2;            /* bad option */
+    const int disk_only = !instance_resume && (instance_disk_start || cfg.boot_disk_only);
 
     if (default_missing && !opt.cdscan && !opt.cdextract && !opt.bfsls && opt.n_bfsget == 0) {
         if (bebox_cfg_create_default(cfg_path) == 0) {
@@ -2040,6 +2043,7 @@ int main(int argc, char **argv)
         return bebox_cmd_bfsget(opt.bfsget[0], opt.bfsget[1], opt.bfsget[2]);
     }
     if (opt.hobbit) {
+        if (disk_only) opt.floppy = NULL;
         if (instance_resume || opt.resume_path || opt.suspend) {
             fputs("hobbit: -resume and -suspend are unavailable for this machine\n", stderr);
             return 2;
@@ -2142,7 +2146,6 @@ int main(int argc, char **argv)
     const int explicit_resume = opt.resume_path != NULL;
     const int required_resume = instance_resume || explicit_resume;
     const char *resume_path = instance_resume || !explicit_resume ? default_snapshot_path : opt.resume_path;
-    const bebox_options startup_options = opt;
     native_state_info native_info;
     FILE *resume_file = NULL;
     if (instance_resume || (!instance_cold_start && !opt.noresume &&
@@ -2154,6 +2157,14 @@ int main(int argc, char **argv)
         if (!resume_file && required_resume) return instance_resume ? failure : 1;
     }
     int resume = resume_file != NULL;
+    const bebox_options startup_options = opt;
+    if (!resume && disk_only) {
+        opt.floppy = NULL;
+        opt.cdide = NULL;
+        for (unsigned i = 0; i < SCSI_MAX_ID; ++i)
+            if (opt.scsi[i] && bebox_path_is_cd(opt.scsi[i]))
+                opt.scsi[i] = BEBOX_EMPTY_SCSI_CD;
+    }
     if (resume) {
         for (unsigned i = 0; i < SCSI_MAX_ID; ++i) {
             const native_cd_info *cd = &native_info.cd[i];
@@ -2296,6 +2307,7 @@ cold_boot:
         FILE *f = fopen(opt.romdump, "rb");
         if (!f) {
             fprintf(stderr, "bebox: cannot open %s\n", opt.romdump);
+            bebox_report_startup("Could not open the BeBox ROM dump. Choose a ROM in Boot Settings.");
             machine_free(&m);
             goto cold_boot_failed;
         }
@@ -2304,6 +2316,7 @@ cold_boot:
         fclose(f);
         if (got == 0) {
             fprintf(stderr, "bebox: %s is empty\n", opt.romdump);
+            bebox_report_startup("The BeBox ROM dump is empty. Choose a ROM in Boot Settings.");
             free(buf);
             machine_free(&m);
             goto cold_boot_failed;
@@ -2336,6 +2349,7 @@ cold_boot:
         FILE *nf = fopen(nubpath, "rb");
         if (!nf) {
             fprintf(stderr, "cannot open %s\nbootnub.rom missing or wrong size\n", nubpath);
+            bebox_report_startup("Could not open bootnub.rom. Locate the ROM folder in Boot Settings.");
             machine_free(&m);
             goto cold_boot_failed;
         }
@@ -2345,6 +2359,7 @@ cold_boot:
         fclose(nf);
         if (ngot != sizeof nub || nub_extra) {
             fprintf(stderr, "bebox: bootnub.rom missing or wrong size\n");
+            bebox_report_startup("bootnub.rom must be 16 KiB. Choose a ROM in Boot Settings.");
             machine_free(&m);
             goto cold_boot_failed;
         }
@@ -2352,6 +2367,7 @@ cold_boot:
         FILE *mf = fopen(mainpath, "rb");
         if (!mf) {
             fprintf(stderr, "cannot open %s\n", mainpath);
+            bebox_report_startup("Could not open bootmain.rom. Locate the ROM folder in Boot Settings.");
             machine_free(&m);
             goto cold_boot_failed;
         }
@@ -2359,8 +2375,9 @@ cold_boot:
         const size_t main_size = fread(m.bus.rom + sizeof nub, 1, BEBUS_ROM_SIZE - sizeof nub, mf);
         const int bad_main = ferror(mf);
         fclose(mf);
-        if (bad_main) {
+        if (bad_main || !main_size) {
             fprintf(stderr, "cannot read %s\n", mainpath);
+            bebox_report_startup("Could not read bootmain.rom. Choose a ROM in Boot Settings.");
             machine_free(&m);
             goto cold_boot_failed;
         }
@@ -2379,11 +2396,12 @@ cold_boot:
     bebox_disk_reuse reuse = {retained_disks, sizeof retained_disks / sizeof retained_disks[0]};
     if (hardware_trial) m.startup_media = &reuse;
     int media_error = 0, media_in_use = 0;
+    const char *failed_media = NULL;
     if (!kept_scsi) {
         for (int i = 0; i < SCSI_MAX_ID; i++) {
             const int result = resume ? native_state_attach_scsi(&m, i, opt.scsi[i], &native_info)
                                       : machine_attach_scsi(&m, i, opt.scsi[i]);
-            if (result != 0) media_error = 1;
+            if (result != 0) { media_error = 1; failed_media = opt.scsi[i]; }
             if (result == MACHINE_MEDIA_IN_USE) media_in_use = 1;
         }
     }
@@ -2394,7 +2412,7 @@ cold_boot:
         const int result = i == 0 && opt.cdide && *opt.cdide
             ? machine_attach_ide_cd(&m, i, opt.cdide, (uint64_t)opt.cdoffset)
             : machine_attach_ide(&m, i, opt.hd[i]);
-        if (result != 0) media_error = 1;
+        if (result != 0) { media_error = 1; failed_media = i == 0 && opt.cdide ? opt.cdide : opt.hd[i]; }
         if (result == MACHINE_MEDIA_IN_USE) media_in_use = 1;
     }
     m.ide[0].slowide = m.ide[1].slowide = opt.slowide;
@@ -2422,6 +2440,15 @@ cold_boot:
     m.startup_media = NULL;
     if (media_in_use && !resume && !hardware_trial) {
         bebox_report_startup("A disk image is already in use by another mount.");
+        machine_free(&m);
+        goto cold_boot_failed;
+    }
+    if (!resume && managed_instance && !hardware_trial && failed_media) {
+        char detail[BEBOX_MANAGER_REPORT_CAPACITY];
+        const char *name = strrchr(failed_media, '/');
+        snprintf(detail, sizeof detail, "Could not open %s. Locate it in instance Settings.",
+                 name ? name + 1 : failed_media);
+        bebox_report_startup(detail);
         machine_free(&m);
         goto cold_boot_failed;
     }
@@ -2462,7 +2489,7 @@ cold_boot:
         if (boot_slot == media_count) {
             printf("hle: no BeOS volume with beos/system/kernel_joe on the disks\n");
             printf("hle: cannot boot\n");
-            const int recover_install = !hardware_trial && interactive_config_launch && cfg_path &&
+            const int recover_install = !managed_instance && !disk_only && !hardware_trial && interactive_config_launch && cfg_path &&
                 !opt.headless && !opt.noui &&
                 opt.seconds < 0 && bebox_disk_writable(&m.scsi_media[0]) &&
                 (!opt.scsi[3] || !strcmp(opt.scsi[3], BEBOX_EMPTY_SCSI_CD) || bebox_path_is_cd(opt.scsi[3]));

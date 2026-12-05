@@ -447,6 +447,34 @@ int bebox_setup_replace_install_cd(const char *config, const char *image,
     return 0;
 }
 
+int bebox_setup_save_boot(const char *config, bebox_boot_method method, const char *directory,
+                          char *error, size_t error_size)
+{
+    bebox_cfg current;
+    bebox_cfg_init(&current);
+    if (bebox_cfg_parse_file(&current, config) != 0 || current.hobbit ||
+        (method != BEBOX_BOOT_DIRECT && method != BEBOX_BOOT_ROM))
+        return failed(error, error_size, "Could not read the PowerPC boot settings.");
+    bebox_machine_setup setup = {.ram_mb = (unsigned)current.ram_mb, .boot = method,
+        .display = current.s3 ? BEBOX_DISPLAY_S3 : BEBOX_DISPLAY_CIRRUS};
+    if (strlen(directory) >= sizeof setup.firmware)
+        return failed(error, error_size, "The ROM folder path is too long.");
+    strcpy(setup.firmware, directory);
+    char firmware[sizeof setup.firmware], settings[sizeof setup.firmware + 64];
+    const bebox_setup_media media = {0};
+    if (check_boot(&setup, &media, firmware, error, error_size) != 0) return -1;
+    snprintf(settings, sizeof settings, "\nhle = %s\nrom = \"%s\"\nromdump = \"\"\n",
+             method == BEBOX_BOOT_DIRECT ? "yes" : "no", firmware);
+    if (save_config(config, settings) != 0)
+        return failed(error, error_size, "Could not save boot settings.");
+    return 0;
+}
+
+int bebox_setup_save_boot_target(const char *config, int disk_only)
+{
+    return save_config(config, disk_only ? "\nboot_disk_only = yes\n" : "\nboot_disk_only = no\n");
+}
+
 int bebox_setup_save_live_settings(const char *config, const bebox_live_settings *settings)
 {
     return bebox_setup_save_settings(config, NULL, settings);

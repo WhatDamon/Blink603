@@ -23,6 +23,9 @@ static const struct settings_box manager_more = {
 static const struct settings_box manager_startup_log = {
     MANAGER_DETAIL_X, 203, 114, MANAGER_BUTTON_HEIGHT
 };
+static const struct settings_box manager_startup_boot = {
+    MANAGER_DETAIL_X + 122, 203, 126, MANAGER_BUTTON_HEIGHT
+};
 static const struct settings_box manager_search = {12, MANAGER_SEARCH_Y, 206, 28};
 
 struct manager_menu_item {
@@ -39,7 +42,8 @@ static const struct manager_menu_item manager_app_items[] = {
 static const struct manager_menu_item manager_instance_items[] = {
     {HOST_MANAGER_RENAME, "Rename..."}, {HOST_MANAGER_FOLDER, "Open instance folder"},
     {HOST_MANAGER_ADD_CD, "Add CD drive"},
-    {HOST_MANAGER_DELETE, "Delete..."}, {HOST_MANAGER_OPEN_LOG, "Open run log"}, {0, NULL}
+    {HOST_MANAGER_DELETE, "Delete..."}, {HOST_MANAGER_OPEN_LOG, "Open run log"},
+    {HOST_MANAGER_BOOT_SETTINGS, "Boot Settings..."}, {0, NULL}
 };
 
 static const struct manager_menu_item *manager_menu_items(int menu)
@@ -67,6 +71,7 @@ int host_manager_menu_enabled(int action, int running, int has_instance, int can
     case HOST_MANAGER_PREFERENCES:
     case HOST_MANAGER_ABOUT: return 1;
     case HOST_MANAGER_RENAME:
+    case HOST_MANAGER_BOOT_SETTINGS:
     case HOST_MANAGER_DELETE: return has_instance && !running;
     case HOST_MANAGER_FOLDER:
     case HOST_MANAGER_OPEN_LOG: return has_instance;
@@ -158,6 +163,7 @@ int host_manager_hit(unsigned width, unsigned height, int x, int y, unsigned *ro
     if (settings_contains(manager_settings, x, y)) return HOST_MANAGER_SETTINGS;
     if (settings_contains(manager_more, x, y)) return HOST_MANAGER_INSTANCE_MENU;
     if (has_startup_issue && settings_contains(manager_startup_log, x, y)) return HOST_MANAGER_OPEN_LOG;
+    if (has_startup_issue && settings_contains(manager_startup_boot, x, y)) return HOST_MANAGER_BOOT_SETTINGS;
     if (settings_contains(manager_app_button(width), x, y)) return HOST_MANAGER_APP_MENU;
     if (settings_contains(manager_search, x, y)) return HOST_MANAGER_SEARCH;
     if (settings_contains(manager_library_button(height), x, y)) return HOST_MANAGER_LIBRARY_MENU;
@@ -314,7 +320,7 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
     if (!view->count) {
         heading(p, left, 59, view->total ? "No search results" : "Create an instance", dialog_ink);
         text(p, left, 94, view->total ? "Try a different instance name." :
-             "Use New to import a BeOS disk or boot an installation CD.", dialog_muted);
+             "Use New to install BeOS or import a system disk.", dialog_muted);
         return;
     }
 
@@ -376,6 +382,7 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
         heading(p, left, 106 + MANAGER_DETAIL_SHIFT, "Could not start", dialog_error);
         dialog_message(p, left, 130 + MANAGER_DETAIL_SHIFT, 2, view->startup_issue);
         manager_button(p, manager_startup_log, "Open run log", MANAGER_ICON_NONE, 0, 1);
+        manager_button(p, manager_startup_boot, "Boot Settings...", MANAGER_ICON_NONE, 0, enabled);
         return;
     }
     const bebox_hardware_settings *hardware = view->hardware;

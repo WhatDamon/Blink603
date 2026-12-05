@@ -183,7 +183,10 @@ void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view)
         break;
     case HOST_WIZARD_MEDIA:
         text(p, SETUP_LEFT, 81, floppies ? "Installation floppy folder" : install ? "Installation disc" : "System disk image", dialog_ink);
-        dialog_line(p, SETUP_LEFT, 151, view->status, view->status_error ? dialog_error : dialog_muted);
+        if (view->status_error)
+            dialog_message(p, SETUP_LEFT, 151, 2, view->status);
+        else
+            dialog_line(p, SETUP_LEFT, 151, view->status, dialog_muted);
         dialog_message(p, SETUP_LEFT, 183, 2, floppies ?
                        "Choose the folder with installer.img and disks 1of7.img through 7of7.img. Blink603 copies all eight images." :
                        install ? "The disc stays at its current location." :

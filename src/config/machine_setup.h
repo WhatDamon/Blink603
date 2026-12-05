@@ -64,6 +64,9 @@ int bebox_setup_apply_managed(const char *config, const bebox_machine_setup *set
 
 int bebox_setup_replace_install_cd(const char *config, const char *image,
                                    char *error, size_t error_size);
+int bebox_setup_save_boot(const char *config, bebox_boot_method method, const char *directory,
+                          char *error, size_t error_size);
+int bebox_setup_save_boot_target(const char *config, int disk_only);
 
 typedef struct bebox_live_settings {
     int fast, sound, volume;

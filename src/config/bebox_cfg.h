@@ -26,7 +26,7 @@ typedef struct {
     int   nosound;
     int   fast;
     int   voodoo, voodoo1tmu;
-    int   hle;
+    int   hle, boot_disk_only;
     int   bbvideo, s3;
     int   net, nat;
     int   log_set;       /* Whether log appeared in the configuration. */

@@ -27,7 +27,10 @@
 | --- | :---: | :---: | --- | --- |
 | November 1994 kernel | ✓ | ✓ | ✓ `newsh` | ✓ Browser |
 
-**Test setup.** macOS arm64, 16 MiB RAM, 120 MiB SCSI target. Format the target at ID 1 from an existing guest. Move the target to ID 0 for the installer floppy, then boot the target to run `/Installer` and load disks 1–7.
+**Test setup.** macOS arm64, 16 MiB RAM, 120 MiB SCSI target. With **Install
+from Floppies**, the wizard prepares the target at SCSI ID 0. Boot the
+installer floppy, eject it after it prepares the target, then boot from the
+hard disk, run `/Installer`, and load disks 1–7.
 
 ## Reproduce the checks
 

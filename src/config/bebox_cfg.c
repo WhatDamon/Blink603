@@ -40,6 +40,7 @@ static const opt_entry g_opts[] = {
     FLAG("voodoo",      voodoo),
     FLAG("voodoo1tmu",  voodoo1tmu),
     FLAG("hle",         hle),
+    FLAG("boot_disk_only", boot_disk_only),
     FLAG("603e",        cpu_603e),
     FLAG("bbvideo",     bbvideo),
     FLAG("s3",          s3),
