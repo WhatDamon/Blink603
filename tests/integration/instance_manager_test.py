@@ -253,6 +253,14 @@ def exercise(binary, image, work, env, *, offline):
         next_wizard_page(setup, 2)
         click(setup, 450, 121)
         next_wizard_page(setup, 3)
+        replacement = optical.with_name("replacement.iso")
+        shutil.copyfile(optical, replacement)
+        replacement.replace(optical)
+        click(setup, 370, 437)
+        assert window("New Blink603 - Media") == setup
+        assert not list(root.glob("instance-*")), "Setup published media that replaced the reviewed file"
+        next_wizard_page(setup, 2)
+        next_wizard_page(setup, 3)
         item = submit_setup(setup, 370, 437, lambda: next(iter(root.glob("instance-*/bebox.cfg")), None),
                             "switching back lost the selected disc")
         assert f'scsi3 = "{optical}"' in item.read_text()

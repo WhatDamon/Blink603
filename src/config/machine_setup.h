@@ -30,6 +30,7 @@ typedef struct {
 typedef struct {
     char volume[33];
     uint64_t size_bytes;
+    uint64_t fingerprint;
     int requires_firmware;
     int kernel_unreadable;
 } bebox_setup_media;
@@ -52,11 +53,15 @@ int bebox_setup_apply(const char *config, const bebox_machine_setup *setup,
                       char *error, size_t error_size);
 
 typedef enum { BEBOX_SETUP_PREPARING, BEBOX_SETUP_COPYING, BEBOX_SETUP_FINISHING } bebox_setup_phase;
-enum { BEBOX_SETUP_CANCELLED = 1, BEBOX_SETUP_NEEDS_FIRMWARE = -2 };
+enum {
+    BEBOX_SETUP_CANCELLED = 1, BEBOX_SETUP_NEEDS_FIRMWARE = -2,
+    BEBOX_SETUP_MEDIA_CHANGED = -4
+};
 typedef struct {
     /* Return nonzero to cancel before the instance is published. */
     int (*report)(void *context, bebox_setup_phase phase, uint64_t copied, uint64_t total);
     void *context;
+    const bebox_setup_media *reviewed_media;
 } bebox_setup_progress;
 
 int bebox_setup_apply_managed(const char *config, const bebox_machine_setup *setup,

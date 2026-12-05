@@ -1051,6 +1051,7 @@ static void setup_change(bebox_machine_setup *setup, unsigned row, int direction
 typedef struct {
     const char *root, *name;
     const bebox_machine_setup *setup;
+    const bebox_setup_media *reviewed_media;
     char *id, *error;
     size_t error_size;
     SDL_atomic_t cancelled, done, phase, percent;
@@ -1069,7 +1070,9 @@ static int setup_create_progress(void *context, bebox_setup_phase phase, uint64_
 static int setup_create_worker(void *context)
 {
     setup_create_job *job = context;
-    const bebox_setup_progress progress = {setup_create_progress, job};
+    const bebox_setup_progress progress = {
+        .report = setup_create_progress, .context = job, .reviewed_media = job->reviewed_media
+    };
     job->result = bebox_instance_create_progress(job->root, job->name, job->setup, &progress,
                                                  job->id, job->error, job->error_size);
     SDL_AtomicSet(&job->done, 1);
@@ -1078,11 +1081,12 @@ static int setup_create_worker(void *context)
 
 /* Return 1 for completion, 0 to return to setup, or -2 to close setup. */
 static int setup_create_instance(struct ui_dialog *dialog, const char *root, const char *name,
-                                 const bebox_machine_setup *setup, char *id, char *error,
+                                 const bebox_machine_setup *setup, const bebox_setup_media *reviewed_media,
+                                 char *id, char *error,
                                  size_t error_size, int (*interrupted)(void))
 {
     setup_create_job job = {.root = root, .name = name, .setup = setup, .id = id,
-                            .error = error, .error_size = error_size};
+                            .reviewed_media = reviewed_media, .error = error, .error_size = error_size};
     SDL_Thread *worker = SDL_CreateThread(setup_create_worker, "instance creation", &job);
     if (!worker) {
         snprintf(error, error_size, "Could not begin creating the instance.");
@@ -1126,6 +1130,7 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
     SDL_WaitThread(worker, NULL);
     if (close_result == -3) return job.result == 0 ? 1 : -3;
     if (close_result) return close_result;
+    if (job.result == BEBOX_SETUP_MEDIA_CHANGED) return job.result;
     return job.result == 0;
 }
 
@@ -1436,7 +1441,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             }
             if (!preview.ready) continue;
             error[0] = 0;
-            const int created = setup_create_instance(&dialog, instance_root, name, &setup,
+            const int created = setup_create_instance(&dialog, instance_root, name, &setup, NULL,
                                                        instance_id, error, sizeof error, interrupted);
             if (!created) {
                 checked = 0;

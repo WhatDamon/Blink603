@@ -24,6 +24,21 @@ static int failed(char *error, size_t size, const char *message)
     return -1;
 }
 
+/* Track file replacement and writes between media review and creation. */
+static uint64_t add_file_identity(uint64_t hash, const struct stat *info)
+{
+#if defined(__APPLE__)
+    const struct timespec modified = info->st_mtimespec, changed = info->st_ctimespec;
+#else
+    const struct timespec modified = info->st_mtim, changed = info->st_ctim;
+#endif
+    const uint64_t fields[] = {info->st_dev, info->st_ino, info->st_size, modified.tv_sec,
+                               modified.tv_nsec, changed.tv_sec, changed.tv_nsec};
+    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i)
+        hash = (hash ^ fields[i]) * UINT64_C(1099511628211);
+    return hash;
+}
+
 const char *bebox_hobbit_install_disk(unsigned index)
 {
     static const char *const names[BEBOX_HOBBIT_INSTALL_DISKS] = {
@@ -39,7 +54,8 @@ static int floppy_source(char path[PATH_MAX], const char *directory, unsigned in
     return n >= 0 && n < PATH_MAX;
 }
 
-static int inspect_floppies(const bebox_machine_setup *setup, char *error, size_t error_size)
+static int inspect_floppies(const bebox_machine_setup *setup, bebox_setup_media *media,
+                            char *error, size_t error_size)
 {
     if (!setup->hobbit)
         return failed(error, error_size, "Choose the Hobbit machine for a floppy installation.");
@@ -59,6 +75,8 @@ static int inspect_floppies(const bebox_machine_setup *setup, char *error, size_
             snprintf(error, error_size, "%s: %s", bebox_hobbit_install_disk(i), detail);
             return -1;
         }
+        media->fingerprint = add_file_identity(media->fingerprint, &info);
+        media->size_bytes += (uint64_t)info.st_size;
     }
     return 0;
 }
@@ -107,6 +125,7 @@ static int inspect_boot_image(const char *image, int hobbit, bebox_setup_media *
         return failed(error, error_size, hobbit ? "Choose a readable raw Hobbit disk image."
                                                 : "Choose a readable BeOS image file.");
     media->size_bytes = (uint64_t)info.st_size;
+    media->fingerprint = add_file_identity(media->fingerprint, &info);
     if (hobbit) return blink_hobbit_check_disk(image, error, error_size);
     bebox_disk disk;
     if (bebox_disk_open_read_only(&disk, image) != 0) {
@@ -124,6 +143,18 @@ static int inspect_boot_image(const char *image, int hobbit, bebox_setup_media *
         bebox_disk_read_at(&disk, 0, first_block, disk.block_size) != disk.block_size) {
         bebox_disk_close(&disk);
         return failed(error, error_size, "The image has no readable data blocks.");
+    }
+    if (disk.kind == BEBOX_MEDIA_CDROM) {
+        const unsigned files = bebox_disk_cd_file_count(&disk);
+        for (unsigned i = 0; i < (files ? files : 1); ++i) {
+            void *file = disk.fh;
+            if ((files && bebox_disk_cd_file_at(&disk, i, NULL, &file) != 0) ||
+                fstat(fileno(file), &info) != 0) {
+                bebox_disk_close(&disk);
+                return failed(error, error_size, "Could not inspect a backing file for this disc.");
+            }
+            media->fingerprint = add_file_identity(media->fingerprint, &info);
+        }
     }
     bfs_volume volume;
     bfs_inode kernel;
@@ -237,7 +268,7 @@ int bebox_setup_inspect_media(const bebox_machine_setup *setup, bebox_setup_medi
     *media = (bebox_setup_media){0};
     if (error_size) *error = 0;
     if (setup->source == BEBOX_SETUP_SOURCE_FLOPPIES)
-        return inspect_floppies(setup, error, error_size);
+        return inspect_floppies(setup, media, error, error_size);
     const char *image = setup->image;
     const int cd = bebox_path_is_cd(image);
     if (setup->hobbit && cd)
@@ -340,7 +371,14 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
 {
     char firmware[sizeof setup->firmware], firmware_setting[sizeof setup->firmware + 24] = "";
     bebox_setup_media media;
-    const int valid = check_setup(setup, &media, firmware, error, error_size);
+    int valid = bebox_setup_inspect_media(setup, &media, error, error_size);
+    if (valid != 0) return valid;
+    if (progress && progress->reviewed_media &&
+        progress->reviewed_media->fingerprint != media.fingerprint) {
+        failed(error, error_size, "The media changed after review. Check the selected files and continue again.");
+        return BEBOX_SETUP_MEDIA_CHANGED;
+    }
+    valid = check_boot(setup, &media, firmware, error, error_size);
     if (valid != 0) return valid;
     if (!setup->hobbit && setup->boot != BEBOX_BOOT_DEFAULT)
         snprintf(firmware_setting, sizeof firmware_setting, "hle = %s\nrom = \"%s\"\nromdump = \"\"\n",

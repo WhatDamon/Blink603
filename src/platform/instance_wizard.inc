@@ -269,8 +269,14 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
         }
         case HOST_SETUP_START:
         case HOST_SETUP_START_NOW: {
-            const int created = setup_create_instance(&dialog, root, wizard.name, setup, instance_id,
+            const int created = setup_create_instance(&dialog, root, wizard.name, setup, &check.media, instance_id,
                                                        error, sizeof error, interrupted);
+            if (created == BEBOX_SETUP_MEDIA_CHANGED) {
+                checked = 0;
+                wizard.editing_review = 0;
+                wizard_page(dialog.window, &wizard, HOST_WIZARD_MEDIA);
+                break;
+            }
             if (created == 0) {
                 checked = 0;
                 bebox_setup_media media;
