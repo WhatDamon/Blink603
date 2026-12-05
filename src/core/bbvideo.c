@@ -142,7 +142,7 @@ static void bbv_cmd_invert(bbvideo_dev *b, const bbvideo_mode *m,
 }
 
 /* Clip the shared interval, so a pixel retains the same source-to-destination offset. */
-static int bbv_blit_clip_axis(int *src, int *dst, int count, int limit)
+static int bbv_blit_clip_axis(int *src, int *dst, int64_t count, int limit)
 {
     int64_t first = 0;
     int64_t end = count;
@@ -163,13 +163,14 @@ static int bbv_blit_clip_axis(int *src, int *dst, int count, int limit)
 }
 
 static void bbv_cmd_blit(bbvideo_dev *b, const bbvideo_mode *m,
-                         int sx, int sy, int dx, int dy, int w, int h)
+                         int sx, int sy, int dx, int dy, int last_x, int last_y)
 {
     const int bpp = bbv_bytes_per_pixel(m->depth);
-    if (bpp == 0 || w <= 0 || h <= 0) return;
+    if (bpp == 0 || last_x < 0 || last_y < 0) return;
 
-    w = bbv_blit_clip_axis(&sx, &dx, w, (int)m->width);
-    h = bbv_blit_clip_axis(&sy, &dy, h, (int)m->height);
+    /* The command gives inclusive offsets. Zero covers one pixel on that axis. */
+    const int w = bbv_blit_clip_axis(&sx, &dx, (int64_t)last_x + 1, (int)m->width);
+    const int h = bbv_blit_clip_axis(&sy, &dy, (int64_t)last_y + 1, (int)m->height);
     if (!w || !h) return;
 
     /* Copy downward moves bottom-up before their destination overwrites a source row.

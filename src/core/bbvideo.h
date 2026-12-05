@@ -46,7 +46,7 @@ enum bbvideo_reg {
 
 enum bbvideo_cmd {
     BBV_CMD_FILL = 1,
-    BBV_CMD_BLIT,
+    BBV_CMD_BLIT, /* sx, sy, dx, dy, inclusive last x and y offsets */
     BBV_CMD_INVERT,
     BBV_CMD_LINE,
     BBV_CMD_CURSOR_SHAPE,

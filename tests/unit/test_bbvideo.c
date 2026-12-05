@@ -233,7 +233,7 @@ static void test_blit(void)
     int32_t fill[10] = { 10, 20, 10, 20, 0x0000ff00, 0, 0, 0, 0, 0 };
     command(&b, BBV_CMD_FILL, fill);
 
-    int32_t blit[10] = { 10, 20, 100, 200, 1, 1, 0, 0, 0, 0 };
+    int32_t blit[10] = { 10, 20, 100, 200, 0, 0, 0, 0, 0, 0 };
     command(&b, BBV_CMD_BLIT, blit);
 
     uint8_t *src = b.vram + m.pitch * 20 + 4 * 10;
@@ -251,9 +251,15 @@ static void test_blit_overlaps_and_clipping(void)
     bbvideo_dev b;
     if (setup(&b) != 0) { CHECK(0); return; }
 
-    /* The recorded Tracker blit plus other directions and clipped rectangles. */
+    /* Recorded Tracker blits and boundary cases. The last offsets are inclusive. */
     static const int32_t blits[][10] = {
         {97, 62, 106, 71, 340, 240},
+        {964, 183, 934, 153, 59, 259},
+        {526, 765, 526, 767, 340, 0},
+        {1023, 11, 1023, 10, 0, 1},
+        {1022, 767, 1023, 767, 0, 0},
+        {10, 10, 20, 20, -1, 1},
+        {10, 10, 20, 20, 1, -1},
         {106, 71, 97, 62, 340, 240},
         {97, 62, 106, 62, 340, 240},
         {106, 62, 97, 62, 340, 240},
@@ -281,10 +287,10 @@ static void test_blit_overlaps_and_clipping(void)
             pixels[j] = expected[j] = (uint32_t)j + 1;
 
         const int32_t *args = blits[i];
-        for (int row = 0; row < args[5]; ++row) {
+        for (int row = 0; row <= args[5]; ++row) {
             const int64_t sy = (int64_t)args[1] + row, dy = (int64_t)args[3] + row;
             if (sy < 0 || sy >= m.height || dy < 0 || dy >= m.height) continue;
-            for (int col = 0; col < args[4]; ++col) {
+            for (int col = 0; col <= args[4]; ++col) {
                 const int64_t sx = (int64_t)args[0] + col, dx = (int64_t)args[2] + col;
                 if (sx < 0 || sx >= m.width || dx < 0 || dx >= m.width) continue;
                 expected[dy * m.width + dx] = pixels[sy * m.width + sx];
