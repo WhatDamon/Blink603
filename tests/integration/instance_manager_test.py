@@ -212,6 +212,31 @@ def exercise(binary, image, work, env, *, offline):
             placeholder.rmdir()
         assert local_config.read_text() == "headless = yes\nseconds = 0\n"
 
+    def verify_connection_settings(win, instance):
+        click(win, 405, 107)
+        settings = window("Blink603 Instance Settings")
+        click(settings, 80, 142)  # Network
+        click(settings, 540, 86)  # NAT
+        click(settings, 550, 150)  # Port forwarding
+        click(settings, 595, 86)  # Add
+        click(settings, 390, 182)
+        type_text("2323")
+        click(settings, 390, 214)
+        type_text("23")
+        click(settings, 650, 420)  # Done
+        click(settings, 80, 177)  # Serial
+        click(settings, 550, 86)  # Port 1
+        click(settings, 663, 86)  # Listen
+        click(settings, 390, 182)
+        type_text("2324")
+        click(settings, 650, 420)  # Done
+        click(settings, 650, 420)  # Save both forms
+        config = instance / "bebox.cfg"
+        wait_for(lambda: 'serial1 = "tcp-listen:127.0.0.1:2324"' in config.read_text(),
+                 "Serial form did not save the numeric endpoint")
+        assert 'netforward = "tcp:2323:23"' in config.read_text()
+        assert "nat = yes" in config.read_text()
+
     def verify_failed_suspend_shutdown():
         probe = work / "suspend-probe"
         probe.mkdir()
@@ -330,6 +355,7 @@ def exercise(binary, image, work, env, *, offline):
             win = window("Blink603 Instances")
             default_named = create(win, None)
             assert (default_named / "name").read_text().strip() == "Setup test"
+            verify_connection_settings(win, default_named)
             shutil.rmtree(default_named)
             key(win, "Escape")
             assert proc.wait(timeout=5) == 0

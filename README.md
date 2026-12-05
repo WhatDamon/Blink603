@@ -60,20 +60,29 @@ installer floppy. When it has prepared the hard disk, eject it using the
 floppy control and restart. Run `/Installer` at the Hobbit shell, then
 mount each numbered floppy from the instance folder as prompted.
 
-After an installation, shut down the guest and open **Boot Settings…**
-from its instance menu. Under **Boot Target…**, **Try Hard Disk** omits
-removable media for one launch. **Hard Disks Only** saves that target for
-future cold starts. Choose **All Drives** to use the saved installer
-association again. To repair a missing file, use **Settings…** for disk
-and media paths or **Boot Settings…** for the ROM.
+After an installation, shut down the guest and open **Settings… → Boot**.
+**Try Hard Disk** omits removable media for one launch. Choose
+**Hard Disks Only** and save to make that the default for future cold
+starts. Choose **Configured Drives** to use the saved installer
+association again. Use **Storage & Media** to repair disk and disc paths
+and **Boot** to locate the ROM.
+
+In a running instance, use the machine menu to open **Instance settings**.
+Hardware changes are tried at the next cold start. If initialization
+fails, open the instance settings to fix the draft or use **Discard
+Pending Settings** in **Boot** to return to the saved configuration.
+Runtime changes can apply to the current session or be saved for the
+instance. Use **Network** for NAT or a TAP/UDP connection, and **Serial**
+to choose the backend for each port.
 
 Click inside the guest display to capture the mouse. Release it with
 **Control + F12** on macOS or **Right Ctrl + F12** on Linux.
 
 ## Instance Library
 
-Use **Library** in the manager’s status bar to view or change the library
-location. Blink603 uses these directories by default.
+Use **Preferences** to set the library location or the default BeBox ROM
+folder. The **Library** menu in the manager’s status bar also opens the
+library picker. Blink603 uses these directories by default.
 
 - **macOS** `~/Library/Application Support/Blink603/Instances`
 - **Linux** `$XDG_DATA_HOME/blink603/instances` or `~/.local/share/blink603/instances` when `XDG_DATA_HOME` is unset.

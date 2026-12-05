@@ -14,6 +14,15 @@ typedef struct plat_net_nat plat_net_nat;
  */
 int plat_net_nat_validate_forwards(const char *forwards);
 
+enum { PLAT_NET_MAX_FORWARDS = 32 };
+typedef struct {
+    char address[16];
+    unsigned host_port, guest_port;
+    int udp;
+} plat_net_forward;
+int plat_net_nat_read_forwards(const char *text, plat_net_forward rules[PLAT_NET_MAX_FORWARDS]);
+int plat_net_nat_write_forwards(char *text, size_t size, const plat_net_forward *rules, unsigned count);
+
 /*
  * Single-threaded Ethernet backend. Returns NULL and sets errno on failure.
  * A build without libslirp returns ENOTSUP for a valid forward list.

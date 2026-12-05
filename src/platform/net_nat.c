@@ -8,9 +8,10 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
-enum { NAT_MAX_FORWARDS = 32 };
+enum { NAT_MAX_FORWARDS = PLAT_NET_MAX_FORWARDS };
 
 struct nat_forward {
     struct in_addr bind;
@@ -104,6 +105,35 @@ int plat_net_nat_validate_forwards(const char *forwards)
 {
     struct nat_forward rules[NAT_MAX_FORWARDS];
     return parse_forwards(forwards, rules) < 0 ? -1 : 0;
+}
+
+int plat_net_nat_read_forwards(const char *text, plat_net_forward rules[PLAT_NET_MAX_FORWARDS])
+{
+    struct nat_forward parsed[NAT_MAX_FORWARDS];
+    const int count = parse_forwards(text, parsed);
+    for (int i = 0; i < count; ++i) {
+        rules[i] = (plat_net_forward){.host_port = parsed[i].host_port,
+            .guest_port = parsed[i].guest_port, .udp = parsed[i].udp};
+        if (!inet_ntop(AF_INET, &parsed[i].bind, rules[i].address, sizeof rules[i].address)) return -1;
+    }
+    return count;
+}
+
+int plat_net_nat_write_forwards(char *text, size_t size, const plat_net_forward *rules, unsigned count)
+{
+    if (!size || count > NAT_MAX_FORWARDS) return -1;
+    *text = 0;
+    size_t used = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const plat_net_forward *rule = &rules[i];
+        const int is_default = !*rule->address || strcmp(rule->address, "127.0.0.1") == 0;
+        const int n = snprintf(text + used, size - used, "%s%s:%s%s%u:%u",
+            i ? "," : "", rule->udp ? "udp" : "tcp", is_default ? "" : rule->address,
+            is_default ? "" : ":", rule->host_port, rule->guest_port);
+        if (n < 0 || (size_t)n >= size - used) return -1;
+        used += (size_t)n;
+    }
+    return plat_net_nat_validate_forwards(text);
 }
 
 #if defined(BEBOX_HAVE_SLIRP) && BEBOX_HAVE_SLIRP

@@ -227,17 +227,34 @@ static const struct hardware_row_spec disk_rows[] = {
     {"SCSI 5", HW_IMAGE, {.placeholder = "No disk image"}},
     {"SCSI 6", HW_IMAGE, {.placeholder = "No disk image"}},
 };
+static const char *const network_modes[] = {"Off", "NAT", "TAP / UDP"};
+static const char *const configure_connection[] = {"Configure..."};
+static const char *const change_rule[] = {"Previous", "Next", "Add", "Remove"};
+static const char *const protocols[] = {"TCP", "UDP"};
+static const char *const serial_modes[] = {"Inherit", "Off", "PTY", "File", "Device", "Listen", "Connect"};
 static const struct hardware_row_spec network_rows[] = {
-    {"NE2000 adapter", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
-    {"TAP or UDP endpoint", HW_TEXT, {.placeholder = "Default network backend"}},
-    {"User-mode NAT", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
-    {"Port forwarding", HW_TEXT, {.placeholder = "tcp:2323:23,udp:5353:53"}},
+    {"NE2000 network", HW_CHOICE, {.choices = {network_modes, 3}}},
+    {"TAP or UDP endpoint", HW_TEXT, {.placeholder = "Default backend"}},
+    {"Port forwarding", HW_CHOICE, {.choices = {configure_connection, 1}}},
 };
 static const struct hardware_row_spec serial_rows[] = {
-    {"Serial port 1", HW_TEXT, {.placeholder = "file:serial1.log, pty, device:PATH, or TCP"}},
-    {"Serial port 2", HW_TEXT, {.placeholder = "tcp-listen:127.0.0.1:2323"}},
-    {"Serial port 3", HW_TEXT, {.placeholder = "tcp-connect:127.0.0.1:2323"}},
-    {"Serial port 4", HW_TEXT, {.placeholder = "pty or off"}},
+    {"Serial port 1", HW_CHOICE, {.choices = {configure_connection, 1}}},
+    {"Serial port 2", HW_CHOICE, {.choices = {configure_connection, 1}}},
+    {"Serial port 3", HW_CHOICE, {.choices = {configure_connection, 1}}},
+    {"Serial port 4", HW_CHOICE, {.choices = {configure_connection, 1}}},
+};
+static const struct hardware_row_spec forward_rows[] = {
+    {"Rule", HW_CHOICE, {.choices = {change_rule, 4}}},
+    {"Protocol", HW_CHOICE, {.choices = {protocols, 2}}},
+    {"Bind address", HW_TEXT, {.placeholder = "127.0.0.1"}},
+    {"Host port", HW_TEXT, {.placeholder = "1 through 65535"}},
+    {"Guest port", HW_TEXT, {.placeholder = "1 through 65535"}},
+};
+static const struct hardware_row_spec serial_form_rows[] = {
+    {"Backend", HW_CHOICE, {.choices = {serial_modes, PLAT_SERIAL_MODES}}},
+    {"File or device path", HW_TEXT, {.placeholder = "Enter path"}},
+    {"IPv4 address", HW_TEXT, {.placeholder = "127.0.0.1"}},
+    {"TCP port", HW_TEXT, {.placeholder = "1 through 65535"}},
 };
 static const struct hardware_row_spec input_rows[] = {
     {"Game ports", HW_TEXT, {.placeholder = "SDL device indices, e.g. 0,1,-,-"}},
@@ -245,7 +262,7 @@ static const struct hardware_row_spec input_rows[] = {
 static const struct hardware_row_spec advanced_rows[HOST_ADV_ROWS] = {
     [HOST_ADV_CDIDE] = {"IDE CD image", HW_IMAGE, {.placeholder = "No CD image"}},
     [HOST_ADV_CDOFFSET] = {"CD image offset", HW_STEPPER, {.placeholder = NULL}},
-    [HOST_ADV_SHARE] = {"Shared folder", HW_TEXT, {.placeholder = "Type or paste a folder path"}},
+    [HOST_ADV_SHARE] = {"Shared folder", HW_IMAGE, {.placeholder = "No shared folder"}},
     [HOST_ADV_SHAREFREE] = {"Shared disk space", HW_STEPPER, {.placeholder = NULL}},
     [HOST_ADV_SLOWIDE] = {"Slow IDE timing", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
     [HOST_ADV_STOPONPANIC] = {"Stop on guest panic", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
@@ -262,7 +279,7 @@ static const struct {
     const char *title;
     const struct hardware_row_spec *rows;
     unsigned count;
-} hardware_pages[HOST_HARDWARE_PAGES] = {
+} hardware_pages[HOST_HARDWARE_SERIAL_FORM + 1] = {
     [HOST_HARDWARE_MACHINE] = {"Machine",
                                machine_rows, sizeof machine_rows / sizeof machine_rows[0]},
     [HOST_HARDWARE_DISKS] = {"Storage & Media",
@@ -275,11 +292,13 @@ static const struct {
                                 advanced_rows, HOST_ADV_ROWS},
     [HOST_HARDWARE_RUNTIME] = {"Runtime", runtime_rows, sizeof runtime_rows / sizeof runtime_rows[0]},
     [HOST_HARDWARE_BOOT] = {"Boot", boot_rows, sizeof boot_rows / sizeof boot_rows[0]},
+    [HOST_HARDWARE_FORWARD_FORM] = {"NAT Port Forwarding", forward_rows, sizeof forward_rows / sizeof forward_rows[0]},
+    [HOST_HARDWARE_SERIAL_FORM] = {"Serial Backend", serial_form_rows, sizeof serial_form_rows / sizeof serial_form_rows[0]},
 };
 
 unsigned host_hardware_rows(host_hardware_page page)
 {
-    return (unsigned)page < HOST_HARDWARE_PAGES ? hardware_pages[page].count : 0;
+    return (unsigned)page <= HOST_HARDWARE_SERIAL_FORM ? hardware_pages[page].count : 0;
 }
 
 static unsigned hardware_footer_position(host_hardware_page page)
@@ -525,16 +544,26 @@ static void hardware_navigation(struct panel p, host_hardware_page page, host_se
 void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
-                        int pending, int save_runtime)
+                        int pending, int save_runtime, const host_connection_form *connection)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_HARDWARE_WIDTH,
                             host_hardware_height(page), canvas.scale};
     const unsigned rows = host_hardware_rows(page);
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     if (!rows) return;
-    hardware_navigation(p, page, mode);
+    hardware_navigation(p, page == HOST_HARDWARE_FORWARD_FORM ? HOST_HARDWARE_NETWORK :
+                         page == HOST_HARDWARE_SERIAL_FORM ? HOST_HARDWARE_SERIAL : page, mode);
     heading(p, HW_CONTENT_X, 20, hardware_pages[page].title, dialog_ink);
-    text(p, HW_CONTENT_X, 43, settings->hobbit ? "AT&T Hobbit" : "PowerPC BeBox", dialog_muted);
+    char subtitle[64] = "";
+    if (page == HOST_HARDWARE_FORWARD_FORM) {
+        if (connection->count)
+            snprintf(subtitle, sizeof subtitle, "Rule %u of %u", connection->index + 1, connection->count);
+        else
+            snprintf(subtitle, sizeof subtitle, "No forwarding rules.");
+    }
+    else if (page == HOST_HARDWARE_SERIAL_FORM)
+        snprintf(subtitle, sizeof subtitle, "Serial port %u", connection->index + 1);
+    text(p, HW_CONTENT_X, 43, *subtitle ? subtitle : settings->hobbit ? "AT&T Hobbit" : "PowerPC BeBox", dialog_muted);
 
     char memory[16], offset[40], free_space[32], volume[12];
     snprintf(memory, sizeof memory, "%u MB", settings->ram_mb);
@@ -544,6 +573,13 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
 
     for (unsigned i = 0; i < rows; ++i) {
         if (!host_hardware_row_visible(page, i, mode, pending)) continue;
+        if (page == HOST_HARDWARE_NETWORK &&
+            ((i == HOST_NET_ENDPOINT && (!settings->net || settings->nat)) ||
+             (i == HOST_NET_FORWARDS && !settings->nat))) continue;
+        if (page == HOST_HARDWARE_SERIAL_FORM && i &&
+            (i == 1 ? connection->type != PLAT_SERIAL_FILE && connection->type != PLAT_SERIAL_DEVICE :
+             connection->type < PLAT_SERIAL_TCP_LISTEN)) continue;
+        if (page == HOST_HARDWARE_FORWARD_FORM && i && !connection->count) continue;
         const struct hardware_row_spec *row = &hardware_pages[page].rows[i];
         const struct settings_box box = hardware_value_box(i);
         const int focused = i == selected;
@@ -561,7 +597,8 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         switch (page) {
         case HOST_HARDWARE_BOOT:
             if (i == HOST_BOOT_METHOD) choice = settings->boot == BEBOX_BOOT_ROM;
-            if (i == HOST_BOOT_ROM_SOURCE) value = *settings->romdump ? settings->romdump : settings->rom;
+            if (i == HOST_BOOT_ROM_SOURCE)
+                value = *settings->romdump && !focused ? settings->romdump : settings->rom;
             if (i == HOST_BOOT_TARGET) choice = settings->boot_disk_only;
             break;
         case HOST_HARDWARE_MACHINE: {
@@ -578,13 +615,23 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
             value = i < 2 ? settings->hd[i] : settings->scsi[i - 2];
             break;
         case HOST_HARDWARE_NETWORK:
-            if (i == 0) choice = settings->net != 0;
-            if (i == 1) value = settings->tap;
-            if (i == 2) choice = settings->nat != 0;
-            if (i == 3) value = settings->netforward;
+            if (i == HOST_NET_MODE) choice = settings->nat ? HOST_NET_NAT :
+                                            settings->net ? HOST_NET_BRIDGE : HOST_NET_OFF;
+            if (i == HOST_NET_ENDPOINT) value = settings->tap;
             break;
         case HOST_HARDWARE_SERIAL:
-            value = settings->serial_port[i];
+            break;
+        case HOST_HARDWARE_FORWARD_FORM:
+            if (i == 1) choice = connection->type;
+            if (i == 2) value = connection->address;
+            if (i == 3) value = connection->port;
+            if (i == 4) value = connection->guest;
+            break;
+        case HOST_HARDWARE_SERIAL_FORM:
+            if (i == 0) choice = connection->type;
+            if (i == 1) value = connection->path;
+            if (i == 2) value = connection->address;
+            if (i == 3) value = connection->port;
             break;
         case HOST_HARDWARE_INPUT:
             value = settings->joystick;
@@ -619,7 +666,17 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         switch (row->control) {
         case HW_CHOICE:
             settings_segments(p, box, row->data.choices.labels, hardware_choice_count(page, i, mode),
-                              choice, focused);
+                              (page == HOST_HARDWARE_FORWARD_FORM && i == 0) ||
+                              page == HOST_HARDWARE_SERIAL ||
+                              (page == HOST_HARDWARE_NETWORK && i == HOST_NET_FORWARDS) ? UINT32_MAX : choice, focused);
+            if (page == HOST_HARDWARE_SERIAL) {
+                plat_serial_fields serial;
+                const char *status = plat_serial_read_fields(settings->serial_port[i], &serial) == 0 ?
+                                     serial_modes[serial.mode] : "Invalid configuration";
+                struct panel label = p;
+                label.width = box.x - 8;
+                text(label, HW_CONTENT_X + 101, settings_text_y(box), status, dialog_muted);
+            }
             break;
         case HW_STEPPER:
             hardware_stepper(p, box, value, focused);
@@ -635,6 +692,7 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
     settings_footer(p, hardware_footer_position(page));
     settings_button(p, cancel, "Cancel", 0, selected == rows + 1);
     settings_button(p, hardware_button_box(page, 1),
+                    page >= HOST_HARDWARE_PAGES ? "Done" :
                     mode == HOST_SETTINGS_RUNNING ? "Apply and restart" :
                     mode == HOST_SETTINGS_SESSION ? (page == HOST_HARDWARE_RUNTIME ? "Apply" : "Save for Cold Start") :
                     "Save", 1, selected == rows);

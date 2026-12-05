@@ -206,7 +206,8 @@ enum { HOST_HARDWARE_WIDTH = 760 };
 typedef enum {
     HOST_HARDWARE_MACHINE, HOST_HARDWARE_DISKS, HOST_HARDWARE_NETWORK,
     HOST_HARDWARE_SERIAL, HOST_HARDWARE_INPUT, HOST_HARDWARE_ADVANCED,
-    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_BOOT, HOST_HARDWARE_PAGES
+    HOST_HARDWARE_RUNTIME, HOST_HARDWARE_BOOT, HOST_HARDWARE_PAGES,
+    HOST_HARDWARE_FORWARD_FORM = HOST_HARDWARE_PAGES, HOST_HARDWARE_SERIAL_FORM
 } host_hardware_page;
 typedef enum {
     HOST_SETTINGS_RUNNING, HOST_SETTINGS_STOPPED, HOST_SETTINGS_SUSPENDED, HOST_SETTINGS_SESSION
@@ -216,6 +217,12 @@ enum {
 };
 enum { HOST_CPU_603, HOST_CPU_603E, HOST_CPU_HOBBIT, HOST_CPU_COUNT };
 enum { HOST_BOOT_METHOD, HOST_BOOT_ROM_SOURCE, HOST_BOOT_TARGET, HOST_BOOT_TRY, HOST_BOOT_DISCARD };
+enum { HOST_NET_MODE, HOST_NET_ENDPOINT, HOST_NET_FORWARDS };
+enum { HOST_NET_OFF, HOST_NET_NAT, HOST_NET_BRIDGE };
+typedef struct {
+    unsigned index, count, type;
+    char address[16], port[6], guest[6], path[1024];
+} host_connection_form;
 enum { HOST_RUNTIME_SCOPE = HOST_LIVE_VOLUME + 1 };
 enum {
     HOST_ADV_CDIDE, HOST_ADV_CDOFFSET, HOST_ADV_SHARE, HOST_ADV_SHAREFREE,
@@ -236,7 +243,7 @@ size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const 
 void host_hardware_draw(host_ui_canvas canvas, const struct bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
-                        int pending, int save_runtime);
+                        int pending, int save_runtime, const host_connection_form *connection);
 
 enum { HOST_CD_WIDTH = 480, HOST_CD_HEIGHT = 221, HOST_OFFER_WIDTH = 480, HOST_OFFER_HEIGHT = 164 };
 enum {

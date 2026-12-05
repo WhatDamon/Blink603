@@ -1598,19 +1598,12 @@ static void change_hardware_setting(bebox_hardware_settings *settings, host_sett
                                     host_hardware_page page, unsigned row, int direction, int coarse, int choice)
 {
     (void)mode;
-    if (page == HOST_HARDWARE_NETWORK && row == 0) {
-        settings->net = hardware_binary_choice(settings->net, direction, choice);
-        if (!settings->net) {
-            settings->tap[0] = '\0';
-            settings->nat = 0;
-        }
-    }
-    if (page == HOST_HARDWARE_NETWORK && row == 2) {
-        settings->nat = hardware_binary_choice(settings->nat, direction, choice);
-        if (settings->nat) {
-            settings->net = 1;
-            settings->tap[0] = '\0';
-        }
+    if (page == HOST_HARDWARE_NETWORK && row == HOST_NET_MODE) {
+        const int current = settings->nat ? HOST_NET_NAT : settings->net ? HOST_NET_BRIDGE : HOST_NET_OFF;
+        const int next = choice >= 0 ? choice : (current + (direction < 0 ? 2 : 1)) % 3;
+        settings->net = next != HOST_NET_OFF;
+        settings->nat = next == HOST_NET_NAT;
+        if (next != HOST_NET_BRIDGE) settings->tap[0] = 0;
     }
     if (page == HOST_HARDWARE_ADVANCED) {
         switch (row) {
@@ -1662,17 +1655,9 @@ static char *hardware_text_field(bebox_hardware_settings *settings, host_hardwar
         *capacity = sizeof settings->rom;
         return settings->rom;
     }
-    if (page == HOST_HARDWARE_NETWORK && row == 1) {
+    if (page == HOST_HARDWARE_NETWORK && row == HOST_NET_ENDPOINT && settings->net && !settings->nat) {
         *capacity = sizeof settings->tap;
         return settings->tap;
-    }
-    if (page == HOST_HARDWARE_NETWORK && row == 3) {
-        *capacity = sizeof settings->netforward;
-        return settings->netforward;
-    }
-    if (page == HOST_HARDWARE_SERIAL && row < 4) {
-        *capacity = sizeof settings->serial_port[row];
-        return settings->serial_port[row];
     }
     if (page == HOST_HARDWARE_INPUT && row == 0) {
         *capacity = sizeof settings->joystick;
@@ -1743,6 +1728,8 @@ static void change_instance_settings(bebox_hardware_settings *hardware, bebox_li
     }
 }
 
+#include "connection_settings.inc"
+
 static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *settings,
                                  bebox_live_settings *runtime, host_settings_mode mode,
                                  host_hardware_page initial_page, const char *directory, const char *config,
@@ -1757,6 +1744,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     const int pending = config && bebox_setup_pending_path(config, pending_path, sizeof pending_path) == 0 &&
         access(pending_path, F_OK) == 0;
     int save_runtime = 0;
+    connection_settings connection = {0};
 
     const int width = HOST_HARDWARE_WIDTH;
     host_hardware_page page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : initial_page;
@@ -1795,7 +1783,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                                                         width, dialog.height, scale);
                 if (!canvas.pixels) break;
                 host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error,
-                                   pending, save_runtime);
+                                   pending, save_runtime, &connection.fields);
                 if (ui_dialog_present(&dialog) != 0) break;
             } else if (ui_dialog_present_cached(&dialog) != 0) {
                 break;
@@ -1827,22 +1815,32 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             continue;
         }
 
+        const int form = page >= HOST_HARDWARE_PAGES;
         const unsigned rows = host_hardware_rows(page);
         const unsigned focus_count = rows + 2;
         size_t capacity = 0;
-        char *field = hardware_text_field(&candidate, page, selected, &capacity);
+        char *field = form ? connection_field(&connection, page, selected, &capacity) :
+                            hardware_text_field(&candidate, page, selected, &capacity);
         char edit_error[96] = "";
         int activate = 0;
         int moved_focus = 0;
-        int browse = 0;
+        int browse = 0, connection_action = -1;
         if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
             const SDL_Keycode key = event.key.keysym.sym;
             const unsigned mods = event.key.keysym.mod;
             pressed_page = pressed_row = pressed_choice = -1;
-            if (key == SDLK_ESCAPE) { result = 0; break; }
+            if (key == SDLK_ESCAPE) {
+                if (!form) { result = 0; break; }
+                page = connection_parent(page);
+                selected = 0;
+                edit = (host_path_edit){0};
+                error = "";
+                redraw = 1;
+                continue;
+            }
             redraw = 1;
             if (key == SDLK_TAB && (mods & KMOD_CTRL)) {
-                if (mode != HOST_SETTINGS_SUSPENDED) {
+                if (mode != HOST_SETTINGS_SUSPENDED && !form) {
                     const unsigned step = (mods & KMOD_SHIFT) ? page_count - 1 : 1;
                     page = (host_hardware_page)((page + step) % page_count);
                     selected = 0;
@@ -1852,13 +1850,16 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 const int backwards = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
                 do {
                     selected = (selected + (backwards ? focus_count - 1 : 1)) % focus_count;
-                } while (!host_hardware_row_enabled(page, selected, candidate.hobbit) ||
-                         !host_hardware_row_visible(page, selected, mode, pending));
+                } while (!settings_row_available(&candidate, &connection, page, selected, mode, pending));
                 moved_focus = 1;
             } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
                 if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY)) activate = 1;
                 else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                     save_runtime = !save_runtime;
+                else if (page == HOST_HARDWARE_SERIAL || (page == HOST_HARDWARE_NETWORK && selected == HOST_NET_FORWARDS))
+                    connection_action = 0;
+                else if (form && !field)
+                    connection_action = page == HOST_HARDWARE_FORWARD_FORM && selected == 0 ? 2 : 1;
                 else if (field) { selected++; moved_focus = 1; }
                 else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, 0,
                                                (mods & KMOD_SHIFT) != 0, -1);
@@ -1870,11 +1871,14 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             } else if (selected < rows && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
                 if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                     save_runtime = key == SDLK_RIGHT;
+                else if (form)
+                    connection_action = key == SDLK_RIGHT ? 1 : 0;
                 else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected,
                                          key == SDLK_RIGHT ? 1 : -1, (mods & KMOD_SHIFT) != 0, -1);
             }
         } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id && field) {
             media_path_insert(field, capacity, &edit, event.text.text, 0, edit_error, sizeof edit_error);
+            if (!edit_error[0] && page == HOST_HARDWARE_BOOT) candidate.romdump[0] = 0;
             error = "";
             redraw = 1;
         } else if (event.type == SDL_DROPFILE || event.type == SDL_DROPTEXT) {
@@ -1882,10 +1886,11 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         } else if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
                    event.button.windowID == id &&
                    event.button.button == SDL_BUTTON_LEFT) {
-            const int tab = host_hardware_tab_hit(event.button.x, event.button.y, mode);
+            const int tab = form ? -1 : host_hardware_tab_hit(event.button.x, event.button.y, mode);
             int choice;
-            const int hit = host_hardware_control_hit(page, mode, candidate.hobbit, pending,
+            int hit = host_hardware_control_hit(page, mode, candidate.hobbit, pending,
                                                       event.button.x, event.button.y, &choice);
+            if (hit >= 0 && !settings_row_available(&candidate, &connection, page, hit, mode, pending)) hit = -1;
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed_page = tab;
                 pressed_row = hit;
@@ -1899,12 +1904,16 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 redraw = 1;
             } else if (hit >= 0 && hit == pressed_row && choice == pressed_choice) {
                 redraw = 1;
-                if (selected != (unsigned)hit)
-                    edit = hardware_path_focus(&candidate, page, (unsigned)hit);
+                if (selected != (unsigned)hit) {
+                    const char *next_field = form ? connection_field(&connection, page, (unsigned)hit, &capacity) : NULL;
+                    edit = form ? (host_path_edit){.caret = next_field ? strlen(next_field) : 0} :
+                                  hardware_path_focus(&candidate, page, (unsigned)hit);
+                }
                 selected = (unsigned)hit;
                 error = "";
                 activate = selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY);
-                field = hardware_text_field(&candidate, page, selected, &capacity);
+                field = form ? connection_field(&connection, page, selected, &capacity) :
+                               hardware_text_field(&candidate, page, selected, &capacity);
                 if (field) {
                     if (choice == 2) {
                         browse = 1;
@@ -1919,17 +1928,43 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 } else if (!activate && choice >= 0) {
                     if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
                         save_runtime = choice != 0;
+                    else if (form || page == HOST_HARDWARE_SERIAL ||
+                             (page == HOST_HARDWARE_NETWORK && selected == HOST_NET_FORWARDS))
+                        connection_action = choice;
                     else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, choice ? 1 : -1,
                                              (SDL_GetModState() & KMOD_SHIFT) != 0, choice);
                 }
             }
             pressed_page = pressed_row = pressed_choice = -1;
         }
+        if (connection_action >= 0) {
+            if (!form) {
+                const unsigned index = selected;
+                page = page == HOST_HARDWARE_NETWORK ? HOST_HARDWARE_FORWARD_FORM : HOST_HARDWARE_SERIAL_FORM;
+                error = connection_open(&connection, &candidate, page, index);
+                selected = 0;
+            } else if (page == HOST_HARDWARE_FORWARD_FORM && selected == 0) {
+                error = connection_change_rule(&connection, connection_action);
+            } else {
+                if (event.type == SDL_KEYDOWN && page == HOST_HARDWARE_SERIAL_FORM) {
+                    const int previous = event.key.keysym.sym == SDLK_LEFT;
+                    connection.fields.type = (connection.fields.type + PLAT_SERIAL_MODES +
+                                              (previous ? -1 : 1)) % PLAT_SERIAL_MODES;
+                } else {
+                    connection.fields.type = (unsigned)connection_action;
+                }
+                error = "";
+            }
+            if (!error) error = "";
+            redraw = 1;
+            continue;
+        }
         if (edit_error[0]) error = "The value is too long or contains a line break.";
         if (moved_focus) {
-            while (!host_hardware_row_enabled(page, selected, candidate.hobbit) ||
-                   !host_hardware_row_visible(page, selected, mode, pending)) ++selected;
-            edit = hardware_path_focus(&candidate, page, selected);
+            while (!settings_row_available(&candidate, &connection, page, selected, mode, pending)) ++selected;
+            const char *next_field = form ? connection_field(&connection, page, selected, &capacity) : NULL;
+            edit = form ? (host_path_edit){.caret = next_field ? strlen(next_field) : 0} :
+                          hardware_path_focus(&candidate, page, selected);
             error = "";
         }
         if (browse) {
@@ -1966,6 +2001,23 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             continue;
         }
         if (activate) {
+            if (form) {
+                if (selected == rows) {
+                    const char *problem = connection_save(&connection, &candidate, page);
+                    if (problem) {
+                        error = problem;
+                        redraw = 1;
+                        continue;
+                    }
+                }
+                const unsigned index = connection.fields.index;
+                page = connection_parent(page);
+                selected = page == HOST_HARDWARE_SERIAL ? index : HOST_NET_FORWARDS;
+                edit = (host_path_edit){0};
+                error = "";
+                redraw = 1;
+                continue;
+            }
             if (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_DISCARD) {
                 if (!pending) continue;
                 if (bebox_setup_finish_pending(config, 0) != 0) {
@@ -1994,7 +2046,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     continue;
                 }
                 if (plat_net_nat_validate_forwards(candidate.netforward) != 0) {
-                    error = "Port rules must use tcp:HOST:GUEST or udp:HOST:GUEST.";
+                    page = HOST_HARDWARE_NETWORK;
+                    selected = HOST_NET_FORWARDS;
+                    error = "Open Port forwarding to replace invalid rules.";
                     continue;
                 }
                 if (plat_joystick_validate(candidate.joystick) != 0) {
@@ -2005,7 +2059,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 while (serial_slot < 4 && plat_serial_validate(candidate.serial_port[serial_slot]) == 0)
                     ++serial_slot;
                 if (serial_slot < 4) {
-                    error = "Check the Serial tab for an invalid backend.";
+                    page = HOST_HARDWARE_SERIAL;
+                    selected = serial_slot;
+                    error = "Choose a valid backend for this serial port.";
                     continue;
                 }
                 if (mode != HOST_SETTINGS_SUSPENDED &&

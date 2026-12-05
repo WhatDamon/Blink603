@@ -113,6 +113,50 @@ int plat_serial_validate(const char *spec)
     return parse_spec(spec, &parsed);
 }
 
+int plat_serial_read_fields(const char *spec, plat_serial_fields *fields)
+{
+    struct serial_spec parsed = {0};
+    if (parse_spec(spec, &parsed) != 0) return -1;
+    memset(fields, 0, sizeof *fields);
+    static const plat_serial_mode modes[] = {
+        [SERIAL_INACTIVE] = PLAT_SERIAL_OFF, [SERIAL_FILE] = PLAT_SERIAL_FILE,
+        [SERIAL_PTY] = PLAT_SERIAL_PTY, [SERIAL_DEVICE] = PLAT_SERIAL_DEVICE,
+        [SERIAL_TCP_LISTEN] = PLAT_SERIAL_TCP_LISTEN, [SERIAL_TCP_CONNECT] = PLAT_SERIAL_TCP_CONNECT
+    };
+    fields->mode = *spec ? modes[parsed.kind] : PLAT_SERIAL_INHERIT;
+    if (parsed.path) {
+        const int n = snprintf(fields->path, sizeof fields->path, "%s", parsed.path);
+        if (n < 0 || (size_t)n >= sizeof fields->path) return -1;
+    } else if (fields->mode >= PLAT_SERIAL_TCP_LISTEN) {
+        if (!inet_ntop(AF_INET, &parsed.address.sin_addr, fields->address, sizeof fields->address)) return -1;
+        fields->port = ntohs(parsed.address.sin_port);
+    }
+    return 0;
+}
+
+int plat_serial_write_fields(char *spec, size_t size, const plat_serial_fields *fields)
+{
+    static const char *const prefixes[] = {"", "off", "pty", "file:", "device:", "tcp-listen:", "tcp-connect:"};
+    if ((unsigned)fields->mode >= PLAT_SERIAL_MODES) return -1;
+    const char *prefix = prefixes[fields->mode];
+    int n;
+    switch (fields->mode) {
+    case PLAT_SERIAL_FILE:
+    case PLAT_SERIAL_DEVICE:
+        if (strpbrk(fields->path, "\r\n")) return -1;
+        n = snprintf(spec, size, "%s%s", prefix, fields->path);
+        break;
+    case PLAT_SERIAL_TCP_LISTEN:
+    case PLAT_SERIAL_TCP_CONNECT:
+        n = snprintf(spec, size, "%s%s:%u", prefix, fields->address, fields->port);
+        break;
+    default:
+        n = snprintf(spec, size, "%s", prefix);
+        break;
+    }
+    return n >= 0 && (size_t)n < size ? plat_serial_validate(spec) : -1;
+}
+
 static int set_nonblocking_cloexec(int fd)
 {
     int flags = fcntl(fd, F_GETFL);

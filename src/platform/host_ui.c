@@ -1,6 +1,7 @@
 #include "host_ui.h"
 #include "plat.h"
 #include "disk/disk.h"
+#include "platform/serial_backend.h"
 
 #include <inttypes.h>
 #include <string.h>
