@@ -1,6 +1,7 @@
 """Check optional Guest Tools packaging without third-party driver files."""
 
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -54,10 +55,42 @@ def test_bbvideo_only(cli, work):
                             text=True, timeout=15)
     assert "--bbvideo-only" in result.stdout
     assert "--setup-binary" in result.stdout
+    assert "--diagnostics-binary" in result.stdout
     result = subprocess.run([sys.executable, str(cli), str(work / "missing.iso"),
                              str(work / "output.iso"), "--bbvideo-only", "--cirrus", "patch.sh"],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode != 0 and "--cirrus" in result.stderr, result.stderr
+
+
+def test_guest_app_payload(cli, work):
+    spec = importlib.util.spec_from_file_location("build_guest_cd", cli)
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+
+    media = work / "apps"
+    media.mkdir()
+    binary = work / "Diagnostics"
+    signature = b"application/x-vnd.Blink603-Diagnostics"
+    builder.add_guest_app(media, "diagnostics", "DIAGNOSE", None, signature)
+    assert (media / "DIAGNOSE.CPP").is_file()
+    assert (media / "DIAGNOSE.MAK").is_file()
+    assert not (media / "DIAGNOSE").exists()
+
+    binary.write_bytes(b"Joy!peffpwpc" + signature)
+    builder.add_guest_app(media, "diagnostics", "DIAGNOSE", binary, signature)
+    installed = media / "DIAGNOSE"
+    assert installed.read_bytes() == binary.read_bytes()
+    assert installed.stat().st_mode & 0o111 == 0o111
+
+    for invalid in (b"Joy!peffpwpc" + b"wrong signature", b"Joy!peffm68k" + signature):
+        binary.write_bytes(invalid)
+        try:
+            builder.add_guest_app(media, "diagnostics", "DIAGNOSE", binary, signature)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted an incompatible guest application")
+    assert installed.read_bytes() == b"Joy!peffpwpc" + signature
 
 
 def test_bbvideo_install(root, work):
@@ -131,5 +164,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="blink603-tools-package-") as temp:
         work = Path(temp)
         test_stage(cmake, root, work)
-        test_bbvideo_only(root / "tools" / "guest" / "build_cd.py", work)
+        cli = root / "tools" / "guest" / "build_cd.py"
+        test_bbvideo_only(cli, work)
+        test_guest_app_payload(cli, work)
         test_bbvideo_install(root, work)

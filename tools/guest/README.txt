@@ -25,5 +25,9 @@ Voodoo tests on R4.5.2 and R5.0.3 showed black frames.
 
     sh /BLINK603_TOOLS/INSTALL.SH voodoo
 
+Open DIAGNOSE on a disc built with the Diagnostics application to see the
+BeOS release, current display mode, driver file status and mounted share
+status. Run DIAGNOSE --print to show the same report in Terminal.
+
 The bbvideo sources and optional TOOLS.TGZ come from the upstream BeBox Tools ISO.
 https://www.bebox-emu.fr/en/download.html

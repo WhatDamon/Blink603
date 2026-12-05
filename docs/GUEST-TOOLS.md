@@ -49,6 +49,15 @@ from 640×480 to 1600×1200 at 60 Hz. The add-on supports preset sizes only.
 - **Voodoo** loaded on R4.5.2 and R5.0.3 Professional, but captured frames
   were black. Guest Tools support on **DR6 and DR8** remains unverified.
 
+## Diagnose the guest
+
+Double-click **DIAGNOSE** on the mounted tools disc. The report shows the
+BeOS release, current display dimensions and color depth, the presence of
+the bbvideo and Voodoo driver files, and whether the `BEBOXSHARE` FAT volume
+is mounted. Driver entries report file presence. The display mode is read
+from the running desktop. To print the same report in Terminal, run
+`/BLINK603_TOOLS/DIAGNOSE --print`.
+
 ## Build the CD
 
 Download `bebox-tools.iso` from the **For BeOS** section of the
@@ -72,6 +81,10 @@ To include the graphical installer, copy `SETUP.CPP` and `SETUP.MAK` to a
 writable directory in BeOS R4.5.2. Rename them to `setup.cpp` and `Makefile`,
 then run `make` with the PowerPC development tools. Pass the resulting
 `obj.ppc/Setup` to the builder with `--setup-binary`.
+
+To build Diagnostics the same way, copy `DIAGNOSE.CPP` and `DIAGNOSE.MAK`
+to a writable directory as `diagnostics.cpp` and `Makefile`. Pass
+`obj.ppc/Diagnostics` to the builder with `--diagnostics-binary`.
 
 Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
 Cirrus patch for manual use. The builder preserves the upstream archive and

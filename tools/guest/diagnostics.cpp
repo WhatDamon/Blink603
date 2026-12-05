@@ -1,0 +1,89 @@
+// Read-only report for BeOS PowerPC.
+#include <Alert.h>
+#include <Application.h>
+#include <Screen.h>
+#include <Volume.h>
+#include <VolumeRoster.h>
+#include <fs_info.h>
+#include <sys/stat.h>
+
+#include <stdio.h>
+#include <string.h>
+
+static const char* DriverState(const char* path)
+{
+    struct stat file;
+    return stat(path, &file) == 0 && S_ISREG(file.st_mode) ? "Present" : "Missing";
+}
+
+static const char* ColorDepth(color_space space)
+{
+    switch (space) {
+    case B_GRAY1: return "1-bit grayscale";
+    case B_GRAY8: return "8-bit grayscale";
+    case B_CMAP8: return "8-bit indexed";
+    case B_RGB15: case B_RGB15_BIG: case B_RGBA15: case B_RGBA15_BIG: return "15-bit RGB";
+    case B_RGB16: case B_RGB16_BIG: return "16-bit RGB";
+    case B_RGB24: case B_RGB24_BIG: return "24-bit RGB";
+    case B_RGB32: case B_RGB32_BIG: case B_RGBA32: case B_RGBA32_BIG: return "32-bit RGB";
+    default: return "Unknown color depth";
+    }
+}
+
+static bool SharedDiskMounted()
+{
+    BVolumeRoster roster;
+    BVolume volume;
+    while (roster.GetNextVolume(&volume) == B_OK) {
+        fs_info info;
+        if (fs_stat_dev(volume.Device(), &info) == 0 &&
+            strcmp(info.fsh_name, "dos") == 0 && strcasecmp(info.volume_name, "BEBOXSHARE") == 0)
+            return true;
+    }
+    return false;
+}
+
+int main(int argc, char** argv)
+{
+    const bool print = argc == 2 && strcmp(argv[1], "--print") == 0;
+    if (argc > 1 && !print) {
+        fprintf(stderr, "Usage: DIAGNOSE [--print]\n");
+        return 1;
+    }
+
+    BApplication app("application/x-vnd.Blink603-Diagnostics");
+    char release[128] = "Unavailable";
+    FILE* uname = popen("/bin/uname -srm", "r");
+    if (uname) {
+        char version[sizeof release];
+        if (fgets(version, sizeof version, uname)) {
+            version[strcspn(version, "\r\n")] = 0;
+            if (*version) strcpy(release, version);
+        }
+        pclose(uname);
+    }
+
+    BScreen screen;
+    char display[100] = "Unavailable";
+    if (screen.IsValid()) {
+        const BRect frame = screen.Frame();
+        sprintf(display, "%ld x %ld, %s", (long)(frame.Width() + 1),
+                (long)(frame.Height() + 1), ColorDepth(screen.ColorSpace()));
+    }
+
+    char report[600];
+    sprintf(report, "Blink603 Guest Diagnostics\n\n"
+                    "Operating system: %s\n"
+                    "Display mode: %s\n"
+                    "bbvideo add-on file: %s\n"
+                    "Voodoo driver file: %s\n"
+                    "BEBOXSHARE volume: %s",
+            release, display,
+            DriverState("/boot/home/config/add-ons/app_server/bbvideo"),
+            DriverState("/boot/home/config/add-ons/kernel/drivers/bin/thdfx"),
+            SharedDiskMounted() ? "Mounted" : "Not mounted");
+
+    if (print) puts(report);
+    else (new BAlert("Blink603 Guest Diagnostics", report, "Close"))->Go();
+    return 0;
+}
