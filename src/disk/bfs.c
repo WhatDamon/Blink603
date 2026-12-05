@@ -508,6 +508,18 @@ int bfs_resolve(bfs_volume *vol, const char *path, int64_t *out_inode)
     return BFS_OK;
 }
 
+int bfs_check_file_data(bfs_volume *vol, const bfs_inode *ino)
+{
+    uint8_t buffer[65536];
+    for (uint64_t offset = 0; offset < ino->size; offset += sizeof buffer) {
+        const uint64_t remaining = ino->size - offset;
+        const size_t length = remaining < sizeof buffer ? (size_t)remaining : sizeof buffer;
+        const int result = read_stream(vol, ino, offset, buffer, length);
+        if (result != BFS_OK) return result;
+    }
+    return BFS_OK;
+}
+
 int bfs_read_file(bfs_volume *vol, const bfs_inode *ino, void *buf,
                   uint32_t buf_len, uint32_t *got)
 {

@@ -118,6 +118,7 @@ enum bfs_status {
 int bfs_open(bfs_volume *vol, bebox_disk *disk, int64_t volume_offset);
 int bfs_open_volume(bfs_volume *vol, bebox_disk *disk, unsigned index);
 int bfs_find_boot(bfs_volume *vol, bebox_disk *disk, bfs_inode *kernel);
+int bfs_check_file_data(bfs_volume *vol, const bfs_inode *ino);
 /* Visit directory entries in leaf order. Return 1 if the visitor stops,
  * 0 after the last leaf or -1 for an unreadable tree. */
 typedef int (*bfs_entry_visitor)(void *context, const bfs_entry *entry);

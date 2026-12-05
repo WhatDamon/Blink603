@@ -88,12 +88,12 @@ static int inspect_boot_image(const char *image, int hobbit, bebox_setup_media *
     }
     bfs_volume volume;
     bfs_inode kernel;
-    const int bootable = bfs_find_boot(&volume, &disk, &kernel) == BFS_OK;
+    const int found_kernel = bfs_find_boot(&volume, &disk, &kernel) == BFS_OK;
+    media->kernel_unreadable = found_kernel && bfs_check_file_data(&volume, &kernel) != BFS_OK;
     bebox_disk_close(&disk);
-    if (bootable)
+    if (found_kernel)
         snprintf(media->volume, sizeof media->volume, "%s", volume.sb.name);
-    else
-        media->requires_firmware = 1;
+    media->requires_firmware = !found_kernel || media->kernel_unreadable;
     return 0;
 }
 
@@ -192,12 +192,11 @@ unsigned bebox_hardware_step_ram(int hobbit, unsigned ram_mb, int direction)
     return 32;
 }
 
-static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *media,
-                       char firmware[sizeof setup->firmware], char *error, size_t error_size)
+int bebox_setup_inspect_media(const bebox_machine_setup *setup, bebox_setup_media *media,
+                              char *error, size_t error_size)
 {
     *media = (bebox_setup_media){0};
     if (error_size) *error = 0;
-    *firmware = 0;
     const char *image = setup->image;
     const int cd = bebox_path_is_cd(image);
     if (setup->hobbit && cd)
@@ -208,17 +207,36 @@ static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *medi
         return failed(error, error_size, "Choose a system disk image to import.");
     const int valid = inspect_boot_image(image, setup->hobbit, media, error, error_size);
     if (valid != 0) return valid;
-    if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
-        return failed(error, error_size, "Choose a supported memory size.");
     if (cd && (setup->disk_mb < 512 || setup->disk_mb > 8192))
         return failed(error, error_size, "Choose a disk size from 512 MB to 8 GB.");
+    return 0;
+}
 
+static int check_boot(const bebox_machine_setup *setup, const bebox_setup_media *media,
+                      char firmware[sizeof setup->firmware], char *error, size_t error_size)
+{
+    *firmware = 0;
+    if (error_size) *error = 0;
+    if (!bebox_hardware_ram_valid(setup->hobbit, setup->ram_mb))
+        return failed(error, error_size, "Choose a supported memory size.");
+    if (setup->hobbit) return 0;
     const bebox_display_adapter display = setup->hobbit ? BEBOX_DISPLAY_CIRRUS : setup->display;
     const unsigned voodoo = setup->hobbit ? 0 : setup->voodoo_tmu_count;
     if ((unsigned)display >= BEBOX_DISPLAY_COUNT || voodoo >= BEBOX_VOODOO_MODE_COUNT)
         return failed(error, error_size, "Choose a supported display adapter and Voodoo mode.");
 
-    if (media->requires_firmware || display == BEBOX_DISPLAY_S3) {
+    if (setup->boot == BEBOX_BOOT_DIRECT) {
+        if (display == BEBOX_DISPLAY_S3)
+            return failed(error, error_size, "S3 Vision864 needs BeBox ROM. Choose ROM or change the display adapter.");
+        if (media->requires_firmware) {
+            failed(error, error_size, media->kernel_unreadable
+                ? "The built-in loader cannot read the BeOS kernel."
+                : "The built-in loader could not find a BeOS boot kernel.");
+            return BEBOX_SETUP_NEEDS_FIRMWARE;
+        }
+        return 0;
+    }
+    if (setup->boot == BEBOX_BOOT_ROM || media->requires_firmware || display == BEBOX_DISPLAY_S3) {
         if (media->requires_firmware && !*setup->firmware) {
             failed(error, error_size, "Built-in boot could not verify this image. Choose BeBox firmware.");
             return BEBOX_SETUP_NEEDS_FIRMWARE;
@@ -230,6 +248,21 @@ static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *medi
             return media->requires_firmware ? BEBOX_SETUP_NEEDS_FIRMWARE : -1;
     }
     return 0;
+}
+
+int bebox_setup_check_boot(const bebox_machine_setup *setup, const bebox_setup_media *media,
+                           char *error, size_t error_size)
+{
+    char firmware[sizeof setup->firmware];
+    return check_boot(setup, media, firmware, error, error_size);
+}
+
+static int check_setup(const bebox_machine_setup *setup, bebox_setup_media *media,
+                       char firmware[sizeof setup->firmware], char *error, size_t error_size)
+{
+    const int inspected = bebox_setup_inspect_media(setup, media, error, error_size);
+    if (inspected != 0) return inspected;
+    return check_boot(setup, media, firmware, error, error_size);
 }
 
 int bebox_setup_check(const bebox_machine_setup *setup, bebox_setup_media *media,
@@ -246,7 +279,10 @@ static int apply_setup(const char *config, const bebox_machine_setup *setup, int
     bebox_setup_media media;
     const int valid = check_setup(setup, &media, firmware, error, error_size);
     if (valid != 0) return valid;
-    if (*firmware)
+    if (!setup->hobbit && setup->boot != BEBOX_BOOT_DEFAULT)
+        snprintf(firmware_setting, sizeof firmware_setting, "hle = %s\nrom = \"%s\"\nromdump = \"\"\n",
+                 setup->boot == BEBOX_BOOT_DIRECT ? "yes" : "no", firmware);
+    else if (*firmware)
         snprintf(firmware_setting, sizeof firmware_setting, "rom = \"%s\"\n", firmware);
     const char *image = setup->image;
     const int cd = bebox_path_is_cd(image);

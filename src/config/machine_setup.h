@@ -10,6 +10,7 @@ typedef enum {
 
 enum { BEBOX_VOODOO_MODE_COUNT = 3 };
 typedef enum { BEBOX_SETUP_SOURCE_AUTO, BEBOX_SETUP_SOURCE_CD, BEBOX_SETUP_SOURCE_DISK } bebox_setup_source;
+typedef enum { BEBOX_BOOT_DEFAULT, BEBOX_BOOT_DIRECT, BEBOX_BOOT_ROM } bebox_boot_method;
 
 typedef struct {
     char image[1024], firmware[1024];
@@ -17,13 +18,20 @@ typedef struct {
     int cpu_603e, hobbit, nosound;
     bebox_display_adapter display;
     bebox_setup_source source;
+    bebox_boot_method boot;
 } bebox_machine_setup;
 
 typedef struct {
     char volume[33];
     uint64_t size_bytes;
     int requires_firmware;
+    int kernel_unreadable;
 } bebox_setup_media;
+
+int bebox_setup_inspect_media(const bebox_machine_setup *setup, bebox_setup_media *media,
+                              char *error, size_t error_size);
+int bebox_setup_check_boot(const bebox_machine_setup *setup, const bebox_setup_media *media,
+                           char *error, size_t error_size);
 
 /* Inspect boot media and firmware without creating or modifying any files. */
 int bebox_setup_check(const bebox_machine_setup *setup, bebox_setup_media *media,

@@ -315,6 +315,21 @@ int main(int argc, char **argv)
     CHECK(stat(managed_disk, &after) == 0 && after.st_size == 512 * 1024 * 1024 &&
           after.st_blocks < 2048 && after.st_ino != disk.st_ino);
 
+    /* The same readable BeOS media can boot either way with the default display. */
+    setup.display = BEBOX_DISPLAY_CIRRUS;
+    setup.boot = BEBOX_BOOT_ROM;
+    CHECK(bebox_setup_apply("existing.cfg", &setup, error, sizeof error) != 0); /* target disk exists */
+    strcpy(setup.image, "existing.img");
+    CHECK(bebox_setup_apply("existing.cfg", &setup, error, sizeof error) == 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "existing.cfg") == 0 && !cfg.hle && !strcmp(cfg.rom, firmware_path));
+    setup.boot = BEBOX_BOOT_DIRECT;
+    CHECK(bebox_setup_apply("existing.cfg", &setup, error, sizeof error) == 0);
+    bebox_cfg_init(&cfg);
+    CHECK(bebox_cfg_parse_file(&cfg, "existing.cfg") == 0 && cfg.hle && !*cfg.rom);
+    setup.display = BEBOX_DISPLAY_S3;
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) != 0);
+
     /* Firmware can inspect a readable disc whose filesystem Blink603 does not know. */
     const unsigned char unknown_media[4096] = "Unknown filesystem";
     FILE *unknown = fopen("firmware-only.iso", "wb");
@@ -323,6 +338,10 @@ int main(int argc, char **argv)
 
     strcpy(setup.image, "firmware-only.iso");
     setup.display = BEBOX_DISPLAY_CIRRUS;
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) == BEBOX_SETUP_NEEDS_FIRMWARE);
+    setup.boot = BEBOX_BOOT_ROM;
+    CHECK(bebox_setup_check(&setup, &media, error, sizeof error) == 0 && media.requires_firmware);
+    setup.boot = BEBOX_BOOT_DEFAULT;
     setup.firmware[0] = 0;
     CHECK(bebox_setup_check(&setup, &media, error, sizeof error) == BEBOX_SETUP_NEEDS_FIRMWARE);
     CHECK(media.requires_firmware && !*media.volume && strstr(error, "firmware") != NULL);
