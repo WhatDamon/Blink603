@@ -82,9 +82,10 @@ void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host
 void plat_input_set_host_action(void *user, void (*handler)(void *, host_ui_action));
 
 enum { HOST_SETUP_WIDTH = 640, HOST_SETUP_HEIGHT = 392, HOST_RECOVERY_HEIGHT = 164,
-       HOST_SETUP_MANAGED_HEIGHT = 326, HOST_SETUP_ADVANCED_HEIGHT = 481 };
+       HOST_SETUP_MANAGED_HEIGHT = 398, HOST_SETUP_ADVANCED_HEIGHT = 553 };
 enum {
-    HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_INSTALL, HOST_SETUP_IMPORT, HOST_SETUP_DISK,
+    HOST_SETUP_IMAGE, HOST_SETUP_BROWSE, HOST_SETUP_INSTALL, HOST_SETUP_IMPORT, HOST_SETUP_NAME,
+    HOST_SETUP_DISK,
     HOST_SETUP_MEMORY, HOST_SETUP_PROCESSOR, HOST_SETUP_ADVANCED, HOST_SETUP_GRAPHICS, HOST_SETUP_VOODOO, HOST_SETUP_SOUND, HOST_SETUP_FIRMWARE,
     HOST_SETUP_CANCEL, HOST_SETUP_START, HOST_SETUP_ROWS
 };
@@ -94,8 +95,9 @@ typedef struct {
     int all_selected;
 } host_path_edit;
 size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
-void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
-                     unsigned selected, host_path_edit edit, const char *error, int managed, int advanced);
+void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, const char *name,
+                     unsigned selected, host_path_edit edit, host_path_edit name_edit,
+                     const char *error, int advanced);
 void host_setup_draw_progress(host_ui_canvas canvas, unsigned height, bebox_setup_phase phase,
                               unsigned percent, int cancelling, int cancel_focused);
 int host_setup_progress_cancel_hit(int x, int y, unsigned height);

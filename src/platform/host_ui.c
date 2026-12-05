@@ -539,14 +539,11 @@ size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width,
     return offset;
 }
 
-static void dialog_path(struct panel p, unsigned y, const char *path, const char *placeholder,
-                        host_path_edit edit, int focused, int browse_focused)
+static void dialog_text_field(struct panel p, unsigned y, unsigned right, const char *path,
+                              const char *placeholder, host_path_edit edit, int focused)
 {
-    const unsigned browse_x = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
-    const unsigned right = browse_x - DIALOG_BROWSE_GAP;
     const unsigned x = SETUP_LEFT + DIALOG_PATH_PAD;
     const unsigned room = right - x - DIALOG_PATH_PAD;
-    dialog_button(p, browse_x, y, DIALOG_BROWSE_WIDTH, "Browse...", 0, browse_focused, 1);
     dialog_box(p, SETUP_LEFT, y, right - SETUP_LEFT, DIALOG_PATH_HEIGHT,
                focused ? dialog_accent : dialog_border, dialog_bg);
     if (!*path && !focused) {
@@ -569,6 +566,14 @@ static void dialog_path(struct panel p, unsigned y, const char *path, const char
         rectangle(p, x + path_span_width(path, start, edit.caret), y + 7, 1, 18, dialog_accent);
     if (!*path)
         text(p, x + 4, y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2, placeholder, dialog_muted);
+}
+
+static void dialog_path(struct panel p, unsigned y, const char *path, const char *placeholder,
+                        host_path_edit edit, int focused, int browse_focused)
+{
+    const unsigned browse_x = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH;
+    dialog_text_field(p, y, browse_x - DIALOG_BROWSE_GAP, path, placeholder, edit, focused);
+    dialog_button(p, browse_x, y, DIALOG_BROWSE_WIDTH, "Browse...", 0, browse_focused, 1);
 }
 
 static int dialog_path_hit(int x, int y, int width, int top, int path, int browse)
@@ -595,8 +600,9 @@ static const char *const voodoo_modes[BEBOX_VOODOO_MODE_COUNT] = {"Off", "1 TMU"
 
 enum {
     MANAGED_SOURCE_Y = 20, MANAGED_INSTALL_WIDTH = 158, MANAGED_IMPORT_X = 180,
-    MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 104, MANAGED_ROWS_Y = 124,
-    MANAGED_ADVANCED_Y = 225, MANAGED_GRAPHICS_Y = 263, MANAGED_FIRMWARE_Y = 367
+    MANAGED_PATH_Y = 65, MANAGED_HELP_Y = 104, MANAGED_NAME_Y = 140,
+    MANAGED_ROWS_Y = 196, MANAGED_ADVANCED_Y = 297, MANAGED_GRAPHICS_Y = 335,
+    MANAGED_FIRMWARE_Y = 439
 };
 
 static unsigned setup_height(int managed, int advanced)
@@ -612,7 +618,8 @@ static unsigned setup_action_y(unsigned height)
 int host_setup_row_enabled(unsigned row, const bebox_machine_setup *setup, int managed, int advanced)
 {
     if (row == HOST_SETUP_INSTALL) return managed && !setup->hobbit;
-    if (row == HOST_SETUP_IMPORT || row == HOST_SETUP_ADVANCED) return managed;
+    if (row == HOST_SETUP_IMPORT || row == HOST_SETUP_ADVANCED || row == HOST_SETUP_NAME)
+        return managed;
     if (managed && !advanced && row >= HOST_SETUP_GRAPHICS && row <= HOST_SETUP_FIRMWARE) return 0;
     if (managed && row == HOST_SETUP_DISK)
         return !setup->hobbit && (setup->source == BEBOX_SETUP_SOURCE_CD ||
@@ -635,6 +642,9 @@ int host_setup_hit(int x, int y, int *direction, int managed, int advanced)
     if (dialog_hit(x, y, SETUP_START_X, action_y, 152, DIALOG_BUTTON_HEIGHT))
         return HOST_SETUP_START;
     if (managed) {
+        if (dialog_hit(x, y, SETUP_LEFT, MANAGED_NAME_Y,
+                       width - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP, DIALOG_PATH_HEIGHT))
+            return HOST_SETUP_NAME;
         if (dialog_hit(x, y, SETUP_LEFT, MANAGED_SOURCE_Y, MANAGED_INSTALL_WIDTH, DIALOG_BUTTON_HEIGHT))
             return HOST_SETUP_INSTALL;
         if (dialog_hit(x, y, MANAGED_IMPORT_X, MANAGED_SOURCE_Y, 165, DIALOG_BUTTON_HEIGHT))
@@ -676,9 +686,11 @@ int host_recovery_hit(int x, int y)
     return -1;
 }
 
-void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
-                     unsigned selected, host_path_edit edit, const char *error, int managed, int advanced)
+void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup, const char *name,
+                     unsigned selected, host_path_edit edit, host_path_edit name_edit,
+                     const char *error, int advanced)
 {
+    const int managed = name != NULL;
     const unsigned height = setup_height(managed, advanced);
     const struct panel p = {canvas.pixels, canvas.stride, HOST_SETUP_WIDTH, height, canvas.scale};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
@@ -706,6 +718,10 @@ void host_setup_draw(host_ui_canvas canvas, const bebox_machine_setup *setup,
             ? "Copies the system disk into this instance."
             : "Choose a source or enter the path to an image.";
         text(p, SETUP_LEFT, MANAGED_HELP_Y, help, dialog_muted);
+        text(p, SETUP_LEFT, MANAGED_NAME_Y - 18, "Instance name", dialog_ink);
+        const unsigned right = p.width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP;
+        dialog_text_field(p, MANAGED_NAME_Y, right, name, "From selected image",
+                          name_edit, selected == HOST_SETUP_NAME);
     }
 
     char disk[32], memory[32];

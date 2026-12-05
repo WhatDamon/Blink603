@@ -166,10 +166,10 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
     return ui_modal_close(&dialog, result);
 }
 
-static int manager_name_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAME_SIZE], const char *directory)
+static int manager_rename_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAME_SIZE], const char *directory)
 {
     struct ui_dialog dialog;
-    if (!ui_modal_open(&dialog, owner, directory ? "Rename Instance" : "New Instance",
+    if (!ui_modal_open(&dialog, owner, "Rename Instance",
                        HOST_MANAGER_NAME_WIDTH, HOST_MANAGER_NAME_HEIGHT)) return -1;
     const Uint32 id = SDL_GetWindowID(dialog.window);
     const SDL_bool text_was_active = SDL_IsTextInputActive();
@@ -228,7 +228,7 @@ static int manager_name_dialog(SDL_Window *owner, char name[BEBOX_INSTANCE_NAME_
         if (!submit) continue;
         if (!bebox_instance_valid_name(name))
             snprintf(message, sizeof message, "Enter an instance name.");
-        else if (directory && bebox_instance_rename(directory, name) != 0)
+        else if (bebox_instance_rename(directory, name) != 0)
             snprintf(message, sizeof message, "Could not rename the instance.");
         else { result = 1; break; }
         redraw = 1;
@@ -864,27 +864,25 @@ int plat_run_instance_manager(const char *executable)
         } else if ((command == HOST_MANAGER_NEW || command == HOST_MANAGER_RENAME) && !child &&
             (command == HOST_MANAGER_NEW || count)) {
             const int rename = command == HOST_MANAGER_RENAME;
-            char name[BEBOX_INSTANCE_NAME_SIZE] = "", directory[PATH_MAX];
             if (searching) SDL_StopTextInput();
             searching = 0;
             if (rename) {
+                char name[BEBOX_INSTANCE_NAME_SIZE], directory[PATH_MAX];
                 snprintf(name, sizeof name, "%s", shown[selected]->name);
                 if (bebox_instance_path(directory, sizeof directory, root, shown[selected]->id) != 0) {
                     snprintf(message, sizeof message, "Could not locate the instance.");
                     continue;
                 }
-            }
-            const int named = manager_name_dialog(window, name, rename ? directory : NULL);
-            if (named == -2) { result = 0; break; }
-            if (named <= 0) {
-                if (named < 0) snprintf(message, sizeof message, "Could not open the instance name dialog.");
-                continue;
-            }
-            if (rename) {
+                const int named = manager_rename_dialog(window, name, directory);
+                if (named == -2) { result = 0; break; }
+                if (named <= 0) {
+                    if (named < 0) snprintf(message, sizeof message, "Could not open the instance name dialog.");
+                    continue;
+                }
                 memcpy(wanted, shown[selected]->id, sizeof wanted);
                 snprintf(message, sizeof message, "Instance renamed.");
             } else {
-                const int created = run_setup(window, NULL, NULL, 0, root, name, wanted, manager_interrupted);
+                const int created = run_setup(window, NULL, NULL, 0, root, wanted, manager_interrupted);
                 if (created == -2) { result = 0; break; }
                 if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
                 else if (created > 0) {

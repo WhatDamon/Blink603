@@ -103,24 +103,24 @@ def exercise(binary, image, work, env, *, offline):
             finally:
                 stop_child(proc)
 
-    def create(win, name, extra_keys=()):
+    def create(win, name, *, accelerated=False):
         key(win, "ctrl+n")
-        naming = window("New Instance")
-        assert window("Blink603 Instances") == win
-        key(win, "Return")
-        assert window("New Instance") == naming
-        xdo("windowfocus", naming)
-        type_text(name)
-        key(naming, "Return")
         setup = window("New Blink603")
-        assert str(win) in xdo("search", "--onlyvisible", "--name", "^Blink603 Instances$",
-                                check=False).splitlines(), "Setup hid the manager"
+        assert window("Blink603 Instances") == win, "Setup hid the manager"
         xdo("windowfocus", setup)
         type_text(image)
-        if extra_keys:
-            click(setup, 95, 236)  # Advanced settings
-            click(setup, 65, 77)  # Boot image
-        key(setup, *extra_keys, "Return")
+        if name is None:
+            name = image.stem
+        else:
+            click(setup, 110, 156)
+            key(setup, "ctrl+a")
+            type_text(name)
+        if accelerated:
+            click(setup, 95, 310)
+            click(setup, 588, 243)  # 603e
+            click(setup, 588, 349)  # bbvideo
+            click(setup, 588, 381)  # 1 TMU
+        key(setup, "Return")
         instance = wait_for(lambda: next((d for d in root.glob("instance-*")
                                           if (d / "name").exists() and
                                           (d / "name").read_text().strip() == name), None), name)
@@ -130,10 +130,6 @@ def exercise(binary, image, work, env, *, offline):
     def verify_nested_close(win, proc):
         def browse_new_instance():
             key(win, "ctrl+n")
-            naming = window("New Instance")
-            xdo("windowfocus", naming)
-            type_text("Cancelled setup")
-            key(naming, "Return")
             setup = window("New Blink603")
             key(setup, "Tab", "Return")
             window("Choose an image")
@@ -210,6 +206,13 @@ def exercise(binary, image, work, env, *, offline):
 
     if offline:
         verify_failed_suspend_shutdown()
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            default_named = create(win, None)
+            assert (default_named / "name").read_text().strip() == image.stem
+            shutil.rmtree(default_named)
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
         with manager() as proc:
             win = window("Blink603 Instances")
             first = create(win, "BeOS A")
@@ -302,7 +305,7 @@ def exercise(binary, image, work, env, *, offline):
         wait_for(lambda: xdo("getwindowfocus", check=False) == win,
                  "About did not return focus to the manager")
         first = create(win, "BeOS A")
-        second = create(win, "BeOS B", ("Tab", "Tab", "Tab", "Tab", "Right", "Tab", "Tab", "Tab", "Right", "Tab", "Right"))
+        second = create(win, "BeOS B", accelerated=True)
         disk_a, disk_b = first / "beos.img", second / "beos.img"
         assert not os.path.samefile(disk_a, image)
         assert not os.path.samefile(disk_a, disk_b)
@@ -596,17 +599,17 @@ def exercise(binary, image, work, env, *, offline):
         installer = work / "installer.iso"
         installer.symlink_to(image)
         key(win, "ctrl+n")
-        naming = window("New Instance")
-        xdo("windowfocus", naming)
-        type_text("S3 setup")
-        key(naming, "Return")
         setup = window("New Blink603")
         xdo("windowfocus", setup)
         click(setup, 100, 35)  # Install from optical media
         type_text(installer)
-        click(setup, 95, 236)  # Advanced settings
-        click(setup, 65, 77)  # Boot image
-        key(setup, *("Tab",) * 8, "Left", "Tab", "Left", "Return")
+        click(setup, 110, 156)
+        key(setup, "ctrl+a")
+        type_text("S3 setup")
+        click(setup, 95, 310)  # Advanced settings
+        click(setup, 367, 349)  # Display adapter
+        click(setup, 367, 381)  # 2 TMUs
+        key(setup, "Return")
         created = wait_for(lambda: next((d for d in root.glob("instance-*")
                                          if (d / "name").is_file() and
                                          (d / "name").read_text().strip() == "S3 setup"), None),

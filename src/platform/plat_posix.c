@@ -1127,8 +1127,29 @@ static int setup_create_instance(struct ui_dialog *dialog, const char *root, con
     return job.result == 0;
 }
 
+static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_edit *edit,
+                               const char *image)
+{
+    const char *filename = strrchr(image, '/');
+    filename = filename ? filename + 1 : image;
+    const char *suffix = strrchr(filename, '.');
+    size_t length = suffix && suffix != filename ? (size_t)(suffix - filename) : strlen(filename);
+    if (length >= BEBOX_INSTANCE_NAME_SIZE) {
+        length = BEBOX_INSTANCE_NAME_SIZE - 1;
+        while (length && ((unsigned char)filename[length] & 0xc0) == 0x80) --length;
+    }
+    char suggested[BEBOX_INSTANCE_NAME_SIZE];
+    memcpy(suggested, filename, length);
+    suggested[length] = 0;
+    if (!bebox_instance_valid_name(suggested)) snprintf(suggested, sizeof suggested, "%s", *image ? "Untitled BeBox" : "");
+    if (strcmp(name, suggested)) {
+        strcpy(name, suggested);
+        *edit = (host_path_edit){strlen(name), 0};
+    }
+}
+
 static int run_setup(SDL_Window *owner, const char *config_path, char *replacement, size_t replacement_size,
-                     const char *instance_root, const char *instance_name, char *instance_id,
+                     const char *instance_root, char *instance_id,
                      int (*interrupted)(void))
 {
     const int recovery = replacement != NULL;
@@ -1144,7 +1165,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
     if (!text_was_active) SDL_StartTextInput();
     bebox_machine_setup setup = {.disk_mb = 512, .ram_mb = 32};
-    host_path_edit edit = {0};
+    host_path_edit edit = {0}, name_edit = {0};
+    char name[BEBOX_INSTANCE_NAME_SIZE] = "";
+    int custom_name = 0;
     char error[128] = "";
     if (recovery) {
         media_path_insert(setup.image, sizeof setup.image, &edit, replacement, 1, error, sizeof error);
@@ -1177,8 +1200,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         }
         host_ui_canvas canvas = ui_dialog_begin(&dialog);
         if (!canvas.pixels) { result = -1; break; }
+        if (managed && !custom_name) setup_suggest_name(name, &name_edit, setup.image);
         if (recovery) host_recovery_draw(canvas, setup.image, selected, edit, error);
-        else host_setup_draw(canvas, &setup, selected, edit, error, managed, advanced);
+        else host_setup_draw(canvas, &setup, managed ? name : NULL, selected, edit, name_edit, error, advanced);
         if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
         SDL_Event event;
         const int next = ui_modal_wait(&dialog, &event, interrupted);
@@ -1196,6 +1220,9 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
         } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id && selected == 0) {
             media_path_insert(setup.image, sizeof setup.image, &edit, event.text.text, 0,
                               error, sizeof error);
+        } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id && selected == HOST_SETUP_NAME) {
+            media_path_insert(name, sizeof name, &name_edit, event.text.text, 0, error, sizeof error);
+            custom_name = 1;
         } else if (event.type == SDL_WINDOWEVENT && event.window.windowID == id &&
                    event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
             pressed = -1;
@@ -1224,11 +1251,22 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             } else if (selected == 0) {
                 edit.caret = host_path_caret_at(setup.image, edit, HOST_SETUP_WIDTH, event.button.x);
                 edit.all_selected = 0;
+            } else if (selected == HOST_SETUP_NAME) {
+                name_edit.caret = host_path_caret_at(name, name_edit, HOST_SETUP_WIDTH, event.button.x);
+                name_edit.all_selected = 0;
             }
         } else if (event.type == SDL_KEYDOWN && event.key.windowID == id) {
             const SDL_Keycode key = event.key.keysym.sym;
             const unsigned mods = event.key.keysym.mod;
             if (key == SDLK_ESCAPE) break;
+            if (selected == HOST_SETUP_NAME) {
+                char previous[sizeof name];
+                strcpy(previous, name);
+                if (media_path_key(name, sizeof name, &name_edit, key, mods, error, sizeof error)) {
+                    if (strcmp(name, previous)) custom_name = 1;
+                    continue;
+                }
+            }
             if (selected == 0 &&
                 media_path_key(setup.image, sizeof setup.image, &edit, key, mods, error, sizeof error))
                 continue;
@@ -1297,9 +1335,14 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 continue;
             memcpy(replacement, setup.image, length);
         } else if (instance_root) {
+            if (!bebox_instance_valid_name(name)) {
+                snprintf(error, sizeof error, "Enter an instance name.");
+                selected = HOST_SETUP_NAME;
+                continue;
+            }
             error[0] = 0;
             int dr6_requires_s3 = 0;
-            const int created = setup_create_instance(&dialog, instance_root, instance_name, &setup,
+            const int created = setup_create_instance(&dialog, instance_root, name, &setup,
                                                        instance_id, error, sizeof error, interrupted,
                                                        &dr6_requires_s3);
             if (!created) {
@@ -1324,7 +1367,7 @@ int plat_run_setup(const char *config_path)
 {
 #if defined(BEBOX_HAVE_SDL2)
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return -1;
-    const int result = run_setup(NULL, config_path, NULL, 0, NULL, NULL, NULL, NULL);
+    const int result = run_setup(NULL, config_path, NULL, 0, NULL, NULL, NULL);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return result;
 #else
@@ -1336,7 +1379,7 @@ int plat_recover_install_cd(const char *config_path, char *image, size_t image_s
 {
 #if defined(BEBOX_HAVE_SDL2)
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return -1;
-    const int result = run_setup(g_video.win, config_path, image, image_size, NULL, NULL, NULL, NULL);
+    const int result = run_setup(g_video.win, config_path, image, image_size, NULL, NULL, NULL);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return result;
 #else

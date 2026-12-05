@@ -40,12 +40,13 @@ cmake --build --preset release
 
 ### Create an instance
 
-1. Open the instance manager and choose **New…**. Give the instance a name.
+1. Open the instance manager and choose **New…**.
 2. Choose **Install from CD** for an ISO or CUE image. Blink603 creates a blank
    virtual hard disk and mounts the disc from its current location. Choose
    **Import system disk** to copy an existing system disk into the instance folder.
    You can cancel the copy before the instance is added to the library.
-3. Choose **Create instance**, select the new instance, and click **Start**.
+3. Edit the suggested instance name if needed. Choose **Create instance**,
+   select the new instance, and click **Start**.
    If you started from an installation disc, install BeOS onto the virtual
    hard disk from inside the guest.
 
