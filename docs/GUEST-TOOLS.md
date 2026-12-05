@@ -36,12 +36,34 @@ Blink603 keeps the exact disc in the instance's `guest-tools/` directory
 when you insert it through **Install Guest Tools**. If that copy is missing when
 you resume, the instance manager can locate and restore the original ISO.
 
+## Clipboard Service
+
+On an installed BeOS R4.5.2 PowerPC instance, open **SETUP → Clipboard
+Service** and choose **Start Now** or **Start with BeOS**. Both start the
+service immediately. **Start Now** also removes its startup entry if you
+previously enabled automatic startup. You can start it later by opening
+`/boot/home/config/blink603-tools/Bridge`.
+
+In the instance's machine menu, choose **Send Text to BeOS…** to type or
+paste a line of text. Wait for the confirmation, then paste in BeOS. For
+automatic exchange, choose **Enable Clipboard Sync** in the same menu. It
+starts disabled and is saved per instance. Automatic exchange applies to
+new clipboard text while that instance's guest window has keyboard focus.
+The service transfers UTF-8 plain text up to 8 KiB.
+
+The host endpoint uses serial port 2 when it has no assigned backend.
+**Guest Clipboard Unavailable** indicates that the host endpoint could
+not be enabled. **Guest Clipboard Offline** indicates that BeOS has yet to
+connect. Use an instance with serial port 2 available when installing the
+service.
+
 ## Disc layout
 
 `SETUP`, `DIAGNOSE`, and `README.TXT` are at the root of the disc. The
 two applications are included when built for the disc. `SCRIPTS/` contains
 the Terminal installer, `DRIVERS/` contains the included driver payloads
-grouped by adapter, and `SOURCE/` contains source and build files grouped
+grouped by adapter, `SERVICES/` contains the optional clipboard service,
+and `SOURCE/` contains source and build files grouped
 by component.
 
 ## Display modes and compatibility
@@ -95,6 +117,12 @@ To build Diagnostics the same way, copy `SOURCE/DIAGNOSE/DIAGNOSE.CPP` and
 `SOURCE/DIAGNOSE/DIAGNOSE.MAK` to a writable directory as `diagnostics.cpp`
 and `Makefile`. Pass `obj.ppc/Diagnostics` to the builder with
 `--diagnostics-binary`.
+
+To include Clipboard Service, copy the files from `SOURCE/BRIDGE/` into a
+writable directory in BeOS. Rename them to `bridge.cpp`, `Makefile`,
+`guest_link.cpp` and `guest_link.h`, respectively for `BRIDGE.CPP`,
+`BRIDGE.MAK`, `LINK.CPP` and `LINK.H`. Run `make` and pass
+`obj.ppc/Bridge` to the builder with `--bridge-binary`.
 
 Use `--cirrus cirrus4mb.sh` to include a local copy of the optional R4.5.2
 Cirrus patch in `DRIVERS/CIRRUS/` for manual use. The builder preserves the

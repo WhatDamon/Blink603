@@ -31,6 +31,10 @@ Open DIAGNOSE on a disc built with the Diagnostics application to see the
 BeOS release, current display mode, driver file status and mounted share
 status. Run DIAGNOSE --print to show the same report in Terminal.
 
+On discs with SERVICES/BRIDGE, choose Clipboard Service in SETUP.
+In the Blink603 machine menu, use Send Text to BeOS or enable
+Clipboard Sync for the current instance.
+
 SOURCE contains the source and build files grouped by component.
 
 The bbvideo source and optional Voodoo archive come from the upstream

@@ -95,6 +95,42 @@ def test_guest_app_payload(cli, work):
     assert installed.read_bytes() == b"Joy!peffpwpc" + signature
 
 
+def test_bridge_install(root, work):
+    disc = work / "bridge disc"
+    script = disc / "SCRIPTS" / "INSTALL.SH"
+    script.parent.mkdir(parents=True)
+    config = work / "bridge-config"
+    startup = config / "boot" / "UserBootscript"
+    startup.parent.mkdir(parents=True)
+    startup.write_bytes(b"# user commands\necho existing\n")
+    bridge = disc / "SERVICES" / "BRIDGE;1"
+    bridge.parent.mkdir()
+    bridge.write_bytes(b"synthetic guest application")
+    installer = (root / "tools" / "guest" / "install.sh").read_text()
+    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"'))
+    env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config))
+
+    def run(*args):
+        result = subprocess.run(["sh", str(script), "bridge", *args],
+                                capture_output=True, text=True, timeout=10, env=env)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    assert run("--status").strip() == "missing"
+    run("--autostart")
+    installed = config / "blink603-tools" / "Bridge"
+    assert installed.read_bytes() == bridge.read_bytes()
+    assert installed.stat().st_mode & 0o111
+    assert startup.read_bytes().startswith(b"# user commands\necho existing\n")
+    assert startup.read_text().count("# BEGIN Blink603 Clipboard Service") == 1
+    run("--autostart")
+    assert startup.read_text().count("# BEGIN Blink603 Clipboard Service") == 1
+    assert run("--status").strip() == "autostart"
+    run("--manual")
+    assert run("--status").strip() == "installed"
+    assert startup.read_bytes() == b"# user commands\necho existing\n"
+
+
 def test_bbvideo_install(root, work):
     config = work / "guest config"
     disc = work / "Guest Tools"
@@ -173,3 +209,4 @@ if __name__ == "__main__":
         test_bbvideo_only(cli, work)
         test_guest_app_payload(cli, work)
         test_bbvideo_install(root, work)
+        test_bridge_install(root, work)

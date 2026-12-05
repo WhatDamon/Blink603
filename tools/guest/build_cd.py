@@ -35,7 +35,7 @@ def add_bbvideo_sources(payload, media, work):
         shutil.copyfile(source / name, destination / disc_name)
 
 
-def add_guest_app(media, source_name, disc_name, binary, *required_strings):
+def add_guest_app(media, source_name, disc_name, binary, *required_strings, subdir=None):
     destination = media / "SOURCE" / disc_name
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / f"{source_name}.cpp", destination / f"{disc_name}.CPP")
@@ -45,13 +45,14 @@ def add_guest_app(media, source_name, disc_name, binary, *required_strings):
     program = binary.read_bytes()
     if not program.startswith(b"Joy!peffpwpc") or any(value not in program for value in required_strings):
         raise ValueError(f"Expected a BeOS PowerPC {disc_name} application built from {disc_name}.CPP.")
-    path = media / disc_name
+    path = (media / subdir if subdir else media) / disc_name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(program)
     path.chmod(0o755)
 
 
 def build_cd(source, output, cirrus, bbvideo_binary=None, *,
-             bbvideo_only=False, setup_binary=None, diagnostics_binary=None):
+             bbvideo_only=False, setup_binary=None, diagnostics_binary=None, bridge_binary=None):
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     with source.open("rb") as stream:
@@ -80,6 +81,11 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *,
         add_guest_app(media, "setup", "SETUP", setup_binary,
                       b"application/x-vnd.Blink603-Setup", b"SCRIPTS/INSTALL.SH")
         add_guest_app(media, "diagnostics", "DIAGNOSE", diagnostics_binary, b"application/x-vnd.Blink603-Diagnostics")
+        add_guest_app(media, "bridge", "BRIDGE", bridge_binary,
+                      b"application/x-vnd.Blink603-Bridge", subdir="SERVICES")
+        bridge_source = media / "SOURCE" / "BRIDGE"
+        shutil.copyfile(HERE.parent.parent / "src" / "guest_link.c", bridge_source / "LINK.CPP")
+        shutil.copyfile(HERE.parent.parent / "src" / "guest_link.h", bridge_source / "LINK.H")
         if cirrus:
             destination = drivers / "CIRRUS"
             destination.mkdir(parents=True)
@@ -112,6 +118,7 @@ def main():
     parser.add_argument("--bbvideo-binary", type=Path, help="optional bbvideo add-on built on BeOS R4.5.2")
     parser.add_argument("--setup-binary", type=Path, help="optional Setup application built on BeOS PowerPC")
     parser.add_argument("--diagnostics-binary", type=Path, help="optional Diagnostics application built on BeOS PowerPC")
+    parser.add_argument("--bridge-binary", type=Path, help="optional clipboard service built on BeOS PowerPC")
     parser.add_argument("--bbvideo-only", action="store_true", help="build a CD containing only bbvideo tools")
     args = parser.parse_args()
     if args.bbvideo_only and args.cirrus:
@@ -119,7 +126,7 @@ def main():
     try:
         build_cd(args.source.resolve(), args.output.absolute(), args.cirrus, args.bbvideo_binary,
                  bbvideo_only=args.bbvideo_only, setup_binary=args.setup_binary,
-                 diagnostics_binary=args.diagnostics_binary)
+                 diagnostics_binary=args.diagnostics_binary, bridge_binary=args.bridge_binary)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
 

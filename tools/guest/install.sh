@@ -9,8 +9,12 @@ case "$#:${1:-}:${2:-}" in
         member=bebox-tools/bbvideo
         if [ "$#" = 2 ]; then action=${2#--}; fi
         ;;
+    2:bridge:--status|2:bridge:--manual|2:bridge:--autostart)
+        component=bridge
+        action=${2#--}
+        ;;
     1:voodoo:) component=voodoo; member=bebox-tools/3dfx-beos-ppc-1.0 ;;
-    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo" >&2; exit 1 ;;
+    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo | bridge --status/--manual/--autostart" >&2; exit 1 ;;
 esac
 
 media=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,6 +42,22 @@ fi
 config=/boot/home/config
 root=$config/blink603-tools
 target=$config/add-ons/app_server/bbvideo
+
+bridge_target=$root/Bridge
+bridge_startup=$config/boot/UserBootscript
+bridge_begin='# BEGIN Blink603 Clipboard Service'
+bridge_end='# END Blink603 Clipboard Service'
+
+if [ "$component" = bridge ] && [ "$action" = status ]; then
+    if ! find_cd_file SERVICES/BRIDGE >/dev/null; then echo unavailable
+    elif [ ! -f "$bridge_target" ]; then echo missing
+    elif [ -f "$bridge_startup" ] &&
+         awk -v marker="$bridge_begin" '$0 == marker { found=1 } END { exit !found }' "$bridge_startup"; then
+        echo autostart
+    else echo installed
+    fi
+    exit 0
+fi
 
 previous_bbvideo()
 {
@@ -80,6 +100,52 @@ cleanup()
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
+
+if [ "$component" = bridge ]; then
+    if ! binary=$(find_cd_file SERVICES/BRIDGE); then
+        echo "This Guest Tools CD does not contain the clipboard service." >&2
+        exit 1
+    fi
+    for path in "$bridge_target" "$bridge_startup"; do
+        if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+            echo "An existing file blocks installation: $path" >&2
+            exit 1
+        fi
+    done
+    cp "$binary" "$lock/Bridge"
+    chmod 755 "$lock/Bridge"
+    if command -v addattr >/dev/null 2>&1; then
+        addattr -t int BEOS:APP_FLAGS 4 "$lock/Bridge"
+    fi
+    if [ -f "$bridge_startup" ]; then
+        awk -v begin="$bridge_begin" -v end="$bridge_end" '
+            $0 == begin { if (in_block) bad=1; in_block=1; next }
+            $0 == end { if (!in_block) bad=1; in_block=0; next }
+            !in_block { print }
+            END { if (in_block || bad) exit 1 }
+        ' "$bridge_startup" > "$lock/UserBootscript"
+    else
+        : > "$lock/UserBootscript"
+    fi
+    if [ "$action" = autostart ]; then
+        printf '%s\n' "$bridge_begin" \
+            '"/boot/home/config/blink603-tools/Bridge" </dev/null >/dev/null 2>&1 &' \
+            "$bridge_end" >> "$lock/UserBootscript"
+    fi
+    mkdir -p "$config/boot"
+    mv -f "$lock/Bridge" "$bridge_target"
+    if [ "$action" = autostart ] || [ -f "$bridge_startup" ]; then
+        mv -f "$lock/UserBootscript" "$bridge_startup"
+    fi
+    succeeded=yes
+    "$bridge_target" </dev/null >/dev/null 2>&1 &
+    if [ "$action" = autostart ]; then
+        echo "Clipboard service installed. It also starts when BeOS boots."
+    else
+        echo "Clipboard service installed. Open Bridge in /boot/home/config/blink603-tools to start it again."
+    fi
+    exit 0
+fi
 
 if [ "$action" = rollback ]; then
     previous_bbvideo

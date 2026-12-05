@@ -84,6 +84,23 @@ int main()
         return 1;
     }
     char message[1024];
+    if (RunInstaller(command, " bridge --status", message, sizeof message) &&
+        strcmp(message, "unavailable\n") != 0) {
+        const int component = Alert("Choose a Guest Tools component.", "Cancel", "bbvideo", "Clipboard Service");
+        if (component <= 0) return 0;
+        if (component == 2) {
+            const char* description = strcmp(message, "autostart\n") == 0
+                ? "Clipboard Service is installed and starts with BeOS. Choose how it should start."
+                : "Clipboard Service connects BeOS to the Blink603 clipboard through serial port 2.";
+            const int startup = Alert(description, "Cancel", "Start Now", "Start with BeOS");
+            if (startup <= 0) return 0;
+            const bool ok = RunInstaller(command, startup == 1 ? " bridge --manual" : " bridge --autostart",
+                                         message, sizeof message);
+            Alert(*message ? message : "Could not install Clipboard Service.", "Close", 0, 0,
+                  ok ? B_INFO_ALERT : B_STOP_ALERT);
+            return ok ? 0 : 1;
+        }
+    }
     if (!RunInstaller(command, " bbvideo --status", message, sizeof message)) {
         Alert(*message ? message : "Could not read bbvideo installation status.", "Close", 0, 0, B_STOP_ALERT);
         return 1;
