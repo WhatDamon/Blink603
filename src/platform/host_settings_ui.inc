@@ -201,11 +201,14 @@ static const char *const processors[HOST_CPU_COUNT] = {
 static const char *const boot_methods[] = {"Direct Boot", "BeBox ROM"};
 static const char *const boot_targets[] = {"Configured Drives", "Hard Disks Only"};
 static const char *const boot_trial[] = {"Try Hard Disk"};
+static const char *const boot_discard[] = {"Discard Pending Settings"};
+static const char *const runtime_scope[] = {"This Session", "This Instance"};
 static const struct hardware_row_spec boot_rows[] = {
     {"Boot method", HW_CHOICE, {.choices = {boot_methods, 2}}},
     {"ROM source", HW_IMAGE, {.placeholder = "Select the BeBox ROM folder"}},
     {"Default boot target", HW_CHOICE, {.choices = {boot_targets, 2}}},
     {"One-time boot", HW_CHOICE, {.choices = {boot_trial, 1}}},
+    {"Next cold start", HW_CHOICE, {.choices = {boot_discard, 1}}},
 };
 static const struct hardware_row_spec machine_rows[HOST_MACHINE_ROWS] = {
     [HOST_MACHINE_RAM] = {"Memory", HW_STEPPER, {.placeholder = NULL}},
@@ -252,6 +255,7 @@ static const struct hardware_row_spec runtime_rows[] = {
     {"Emulation speed", HW_CHOICE, {.choices = {runtime_speeds, 2}}},
     {"Sound output", HW_CHOICE, {.choices = {hardware_on_off, 2}}},
     {"Volume", HW_STEPPER, {.placeholder = NULL}},
+    {"Apply runtime to", HW_CHOICE, {.choices = {runtime_scope, 2}}},
 };
 
 static const struct {
@@ -341,6 +345,20 @@ int host_hardware_row_enabled(host_hardware_page page, unsigned row, int hobbit)
     if (page == HOST_HARDWARE_MACHINE)
         return row != HOST_MACHINE_CPU && row != HOST_MACHINE_DISPLAY && row != HOST_MACHINE_VOODOO;
     if (page == HOST_HARDWARE_BOOT) return row >= HOST_BOOT_TARGET;
+    if (page == HOST_HARDWARE_RUNTIME) return row != HOST_LIVE_SOUND && row != HOST_LIVE_VOLUME;
+    if (page == HOST_HARDWARE_DISKS) return row >= 2;
+    if (page == HOST_HARDWARE_NETWORK || page == HOST_HARDWARE_INPUT) return row >= host_hardware_rows(page);
+    if (page == HOST_HARDWARE_SERIAL) return row < 2 || row >= host_hardware_rows(page);
+    if (page == HOST_HARDWARE_ADVANCED)
+        return row == HOST_ADV_FLOPPY || row >= host_hardware_rows(page);
+    return 1;
+}
+
+int host_hardware_row_visible(host_hardware_page page, unsigned row, host_settings_mode mode, int pending)
+{
+    if (page == HOST_HARDWARE_BOOT && row == HOST_BOOT_DISCARD) return pending;
+    if (page == HOST_HARDWARE_BOOT && row == HOST_BOOT_TRY) return mode == HOST_SETTINGS_STOPPED;
+    if (page == HOST_HARDWARE_RUNTIME && row == HOST_RUNTIME_SCOPE) return mode == HOST_SETTINGS_SESSION;
     return 1;
 }
 
@@ -355,7 +373,7 @@ static unsigned hardware_choice_count(host_hardware_page page, unsigned row, hos
 /* For a row, choice is a segment index, 0/1 for a stepper's minus/plus,
  * or 1 for Clear and 2 for Browse. A value of -1 just focuses the row. */
 int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, int hobbit,
-                              int x, int y, int *choice)
+                              int pending, int x, int y, int *choice)
 {
     *choice = -1;
     const unsigned rows = host_hardware_rows(page);
@@ -365,7 +383,8 @@ int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, 
 
     for (unsigned i = 0; i < rows; ++i) {
         const struct settings_box box = hardware_value_box(i);
-        if (!settings_contains(box, x, y) || !host_hardware_row_enabled(page, i, hobbit)) continue;
+        if (!settings_contains(box, x, y) || !host_hardware_row_enabled(page, i, hobbit) ||
+            !host_hardware_row_visible(page, i, mode, pending)) continue;
         const struct hardware_row_spec *row = &hardware_pages[page].rows[i];
         switch (row->control) {
         case HW_CHOICE: {
@@ -505,7 +524,8 @@ static void hardware_navigation(struct panel p, host_hardware_page page, host_se
 
 void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
-                        host_hardware_page page, unsigned selected, host_path_edit edit, const char *error)
+                        host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
+                        int pending, int save_runtime)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_HARDWARE_WIDTH,
                             host_hardware_height(page), canvas.scale};
@@ -523,6 +543,7 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
     if (runtime) snprintf(volume, sizeof volume, "%d%%", runtime->volume);
 
     for (unsigned i = 0; i < rows; ++i) {
+        if (!host_hardware_row_visible(page, i, mode, pending)) continue;
         const struct hardware_row_spec *row = &hardware_pages[page].rows[i];
         const struct settings_box box = hardware_value_box(i);
         const int focused = i == selected;
@@ -571,7 +592,8 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
         case HOST_HARDWARE_RUNTIME:
             if (i == HOST_LIVE_SPEED) choice = runtime->fast != 0;
             else if (i == HOST_LIVE_SOUND) choice = runtime->sound != 0;
-            else value = volume;
+            else if (i == HOST_LIVE_VOLUME) value = volume;
+            else choice = save_runtime != 0;
             break;
         case HOST_HARDWARE_ADVANCED: {
             const char *const values[HOST_ADV_ROWS] = {
@@ -613,14 +635,17 @@ void host_hardware_draw(host_ui_canvas canvas, const bebox_hardware_settings *se
     settings_footer(p, hardware_footer_position(page));
     settings_button(p, cancel, "Cancel", 0, selected == rows + 1);
     settings_button(p, hardware_button_box(page, 1),
-                    mode == HOST_SETTINGS_RUNNING ? "Apply and restart" : "Save", 1, selected == rows);
+                    mode == HOST_SETTINGS_RUNNING ? "Apply and restart" :
+                    mode == HOST_SETTINGS_SESSION ? (page == HOST_HARDWARE_RUNTIME ? "Apply" : "Save for Cold Start") :
+                    "Save", 1, selected == rows);
     if (error && *error) {
         struct panel copy = p;
         copy.width = HW_RIGHT;
         text(copy, HW_CONTENT_X, hardware_footer_position(page) - 23, error, dialog_error);
     } else if (mode == HOST_SETTINGS_SUSPENDED) {
         text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware is locked while suspended.", dialog_muted);
-    } else if (mode == HOST_SETTINGS_RUNNING && page == HOST_HARDWARE_MACHINE) {
-        text(p, HW_CONTENT_X, settings_text_y(cancel), "Hardware changes take effect on restart.", dialog_muted);
+    } else if (mode == HOST_SETTINGS_SESSION && page != HOST_HARDWARE_RUNTIME) {
+        text(p, HW_CONTENT_X, hardware_footer_position(page) - 23,
+             "Hardware changes apply the next time you start from power off.", dialog_muted);
     }
 }

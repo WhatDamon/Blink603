@@ -141,6 +141,18 @@ def run_checks(binary, work):
     check(configured_log.read_text(), r"^bebox: scsi3 = empty-cd$")
     config.write_text(settings)
 
+    pending = work / "bebox.cfg.pending"
+    pending.write_text("ram = 48\nscsi0 = missing.img\n")
+    run("-instance", work, "-headless", "-seconds", "0", expect_failure=True)
+    require(config.read_text() == settings and pending.is_file(),
+            "failed cold start changed the working configuration or discarded the draft")
+    pending.write_text("ram = 48\n")
+    run("-instance", work, "-headless", "-seconds", "0")
+    check(configured_log.read_text(), r"^bebox: machine ready: 48 MB RAM", r"settings: pending hardware applied")
+    require("ram = 48" in config.read_text() and not pending.exists(),
+            "successful cold start did not adopt the draft")
+    config.write_text(settings)
+
     def startup_report(*extra, expected_exit=0, headless=True, env=None):
         mode = ("-headless", "-seconds", "0") if headless else ("-nosplash",)
         receiver, sender = socket.socketpair(type=socket.SOCK_DGRAM)

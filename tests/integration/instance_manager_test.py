@@ -414,7 +414,7 @@ def exercise(binary, image, work, env, *, offline):
         assert window("Blink603 Preferences") == preferences
         click(picker, 510, 370)
         assert window("Blink603 Preferences") == preferences
-        click(preferences, 537, 146)
+        click(preferences, 537, 212)
         wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
                                  "^Blink603 Preferences$", check=False),
                  "invalid folder could not be discarded")
@@ -425,7 +425,7 @@ def exercise(binary, image, work, env, *, offline):
         picker = window("Choose BeBox Firmware Folder")
         key(picker, "Home", "Return")
         click(picker, 510, 370)
-        click(preferences, 537, 146)
+        click(preferences, 537, 212)
         wait_for(rom_preference.is_file, "firmware preference was not saved")
         assert rom_preference.read_text() == f"{firmware.resolve()}\n"
 
@@ -771,13 +771,13 @@ def exercise(binary, image, work, env, *, offline):
 
         key(win, "ctrl+comma")
         preferences = window("Blink603 Preferences")
-        click(preferences, 60, 146)
+        click(preferences, 60, 212)
         key(preferences, "Escape")
         assert rom_preference.read_text() == f"{firmware.resolve()}\n"
         key(win, "ctrl+comma")
         preferences = window("Blink603 Preferences")
-        click(preferences, 60, 146)
-        click(preferences, 537, 146)
+        click(preferences, 60, 212)
+        click(preferences, 537, 212)
         wait_for(lambda: not rom_preference.exists(), "firmware preference was not cleared")
         assert f'rom = "{firmware.resolve()}"\n' in (created / "bebox.cfg").read_text()
 

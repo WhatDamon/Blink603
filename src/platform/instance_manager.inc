@@ -76,7 +76,7 @@ static int manager_confirm_delete(SDL_Window *window, const char *name)
                         sizeof buttons / sizeof buttons[0], manager_interrupted);
 }
 
-static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
+static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int allow_library)
 {
     static int open;
     if (open) return 0;
@@ -87,6 +87,12 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
     char directory[sizeof ((bebox_machine_setup *)0)->firmware], error[128] = "";
     if (bebox_app_load_rom_directory(directory, sizeof directory) < 0)
         snprintf(error, sizeof error, "Could not read the saved ROM folder.");
+    char library[PATH_MAX] = "";
+    bebox_instances_root(library, sizeof library);
+    char initial_library[PATH_MAX];
+    strcpy(initial_library, library);
+    const char *override = getenv("BEBOX_INSTANCES_DIR");
+    const int library_editable = allow_library && (!override || !*override);
     int focused = HOST_PREFERENCES_BROWSE, pressed = 0, redraw = 1, result = 0;
     const Uint32 id = SDL_GetWindowID(dialog.window);
 
@@ -94,7 +100,7 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
         if (redraw) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
             if (!canvas.pixels) { result = -1; break; }
-            host_preferences_draw(canvas, directory, focused, error);
+            host_preferences_draw(canvas, directory, library, library_editable, focused, error);
             if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
             redraw = 0;
         }
@@ -111,10 +117,11 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
                 const int reverse = (event.key.keysym.mod & KMOD_SHIFT) != 0;
                 do {
                     if (reverse) focused = focused == HOST_PREFERENCES_BROWSE
-                        ? HOST_PREFERENCES_SAVE : focused - 1;
-                    else focused = focused == HOST_PREFERENCES_SAVE
+                        ? HOST_PREFERENCES_LIBRARY : focused - 1;
+                    else focused = focused == HOST_PREFERENCES_LIBRARY
                         ? HOST_PREFERENCES_BROWSE : focused + 1;
-                } while (focused == HOST_PREFERENCES_CLEAR && !*directory);
+                } while ((focused == HOST_PREFERENCES_CLEAR && !*directory) ||
+                         (focused == HOST_PREFERENCES_LIBRARY && !library_editable));
                 redraw = 1;
             } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
                 action = focused;
@@ -138,7 +145,8 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
 
         if (!action) continue;
         if (action == HOST_PREFERENCES_CANCEL) break;
-        if (action == HOST_PREFERENCES_CLEAR && !*directory) continue;
+        if ((action == HOST_PREFERENCES_CLEAR && !*directory) ||
+            (action == HOST_PREFERENCES_LIBRARY && !library_editable)) continue;
         focused = action;
         error[0] = 0;
         if (action == HOST_PREFERENCES_BROWSE) {
@@ -150,12 +158,29 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void))
                 bebox_setup_resolve_firmware(chosen, directory, sizeof directory, error, sizeof error);
             else if (picked < 0)
                 snprintf(error, sizeof error, "Could not open the folder picker.");
+        } else if (action == HOST_PREFERENCES_LIBRARY) {
+            const int picked = run_file_picker(dialog.window, library, FILE_PICK_LIBRARY,
+                                               library, sizeof library, interrupted);
+            if (picked == -2) { result = -2; break; }
+            if (picked < 0) snprintf(error, sizeof error, "Could not open the library picker.");
         } else if (action == HOST_PREFERENCES_CLEAR) {
             directory[0] = 0;
             focused = HOST_PREFERENCES_SAVE;
         } else if (action == HOST_PREFERENCES_SAVE) {
             if (!*directory || bebox_setup_resolve_firmware(directory, directory, sizeof directory,
                                                              error, sizeof error) == 0) {
+                if (strcmp(library, initial_library)) {
+                    bebox_instance *listed = NULL;
+                    size_t count = 0;
+                    if (bebox_instances_list(library, &listed, &count) != 0 ||
+                        bebox_instances_save_root(library) != 0) {
+                        free(listed);
+                        snprintf(error, sizeof error, "Could not open or save the selected library.");
+                        redraw = 1;
+                        continue;
+                    }
+                    free(listed);
+                }
                 if (bebox_app_save_rom_directory(directory) == 0) { result = 1; break; }
                 snprintf(error, sizeof error, "Could not save the ROM folder.");
             }
@@ -357,16 +382,20 @@ static int manager_settings(SDL_Window *owner, const char *directory, host_hardw
     bebox_hardware_settings hardware;
     bebox_live_settings runtime;
     int result = -1;
+    const int suspended = bebox_instance_has_checkpoint(directory);
     if (!file_picker_join(config, sizeof config, directory, "bebox.cfg") ||
-        bebox_setup_load_settings(config, &hardware, &runtime) != 0) {
+        ((suspended || bebox_setup_load_draft(config, &hardware, &runtime) != 0) &&
+         bebox_setup_load_settings(config, &hardware, &runtime) != 0)) {
         snprintf(message, size, "Could not read the instance configuration.");
     } else {
-        const host_settings_mode mode = bebox_instance_has_checkpoint(directory)
+        const host_settings_mode mode = suspended
             ? HOST_SETTINGS_SUSPENDED : HOST_SETTINGS_STOPPED;
         result = run_instance_settings(owner, &hardware, &runtime, mode, page, directory, config,
                                        manager_interrupted);
         if (result == 1)
             snprintf(message, size, "Settings saved.");
+        else if (result == 3)
+            snprintf(message, size, "Pending settings discarded. Start with the saved configuration.");
         else if (result == -1)
             snprintf(message, size, "Could not open the instance settings.");
         else
@@ -855,12 +884,22 @@ int plat_run_instance_manager(const char *executable)
             redraw = 1;
         } else if (command == HOST_MANAGER_PREFERENCES) {
             menu = 0;
-            const int saved = ui_run_preferences(window, manager_interrupted);
+            const int saved = ui_run_preferences(window, manager_interrupted, !child);
             if (saved == -2 && !child) { result = 0; break; }
             if (saved < 0)
                 snprintf(message, sizeof message, "Could not open preferences.");
-            else if (saved > 0)
+            else if (saved > 0) {
+                char selected_root[PATH_MAX];
+                if (!child && bebox_instances_root(selected_root, sizeof selected_root) == BEBOX_LIBRARY_READY &&
+                    strcmp(root, selected_root) && bebox_instances_list(selected_root, &items, &total) == 0) {
+                    strcpy(root, selected_root);
+                    selected = offset = 0;
+                    query[0] = 0;
+                    search_edit = (host_path_edit){0};
+                    refilter = details_stale = 1;
+                }
                 snprintf(message, sizeof message, "Preferences saved.");
+            }
             redraw = 1;
         } else if (command == HOST_MANAGER_LIBRARY_MENU || command == HOST_MANAGER_APP_MENU ||
                    (command == HOST_MANAGER_INSTANCE_MENU && *instance_path)) {

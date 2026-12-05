@@ -81,37 +81,45 @@ static int inspect_floppies(const bebox_machine_setup *setup, bebox_setup_media 
     return 0;
 }
 
-static int save_config(const char *path, const char *settings)
+static int append_file(FILE *output, FILE *input)
 {
-    FILE *previous = fopen(path, "rb");
-    if (!previous) return -1;
+    char data[4096];
+    size_t n;
+    while ((n = fread(data, 1, sizeof data, input)) != 0)
+        if (fwrite(data, 1, n, output) != n) return 0;
+    return !ferror(input);
+}
+
+static int write_config(const char *path, FILE *previous, FILE *pending, const char *settings)
+{
     char temp[4096];
     const int length = snprintf(temp, sizeof temp, "%s.XXXXXX", path);
     struct stat info;
     if (length < 0 || (size_t)length >= sizeof temp ||
-        fstat(fileno(previous), &info) != 0 || !S_ISREG(info.st_mode)) {
-        fclose(previous);
+        (previous && (fstat(fileno(previous), &info) != 0 || !S_ISREG(info.st_mode))))
         return -1;
-    }
     int fd = mkstemp(temp);
     FILE *output = fd < 0 ? NULL : fdopen(fd, "wb");
     if (!output) {
         if (fd >= 0) { close(fd); unlink(temp); }
-        fclose(previous);
         return -1;
     }
-    char data[4096];
-    size_t n;
-    int ok = fchmod(fd, info.st_mode & 0777) == 0;
-    while (ok && (n = fread(data, 1, sizeof data, previous)) != 0)
-        ok = fwrite(data, 1, n, output) == n;
-    if (ferror(previous)) ok = 0;
-    fclose(previous);
+    int ok = !previous || (fchmod(fd, info.st_mode & 0777) == 0 && append_file(output, previous));
+    if (ok && pending) ok = append_file(output, pending);
     if (ok) ok = fputs(settings, output) != EOF && fflush(output) == 0 && fsync(fd) == 0;
     if (fclose(output) != 0) ok = 0;
     if (ok && rename(temp, path) == 0) return 0;
     unlink(temp);
     return -1;
+}
+
+static int save_config(const char *path, const char *settings)
+{
+    FILE *previous = fopen(path, "rb");
+    if (!previous) return -1;
+    const int result = write_config(path, previous, NULL, settings);
+    fclose(previous);
+    return result;
 }
 
 static int inspect_boot_image(const char *image, int hobbit, bebox_setup_media *media,
@@ -643,12 +651,13 @@ int bebox_setup_save_hardware_settings(const char *config, const bebox_hardware_
     return bebox_setup_save_settings(config, settings, NULL);
 }
 
-int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardware,
-                              bebox_live_settings *runtime)
+static int load_settings(const char *config, const char *pending, bebox_hardware_settings *hardware,
+                          bebox_live_settings *runtime)
 {
     bebox_cfg cfg;
     bebox_cfg_init(&cfg);
     if (bebox_cfg_parse_file(&cfg, config) != 0) return -1;
+    if (pending && bebox_cfg_parse_file(&cfg, pending) != 0 && cfg.err_kind != BEBEX_CFG_ERR_MISSING) return -1;
     *hardware = (bebox_hardware_settings){
         .ram_mb = (unsigned)cfg.ram_mb, .cpu_603e = cfg.cpu_603e,
         .hobbit = cfg.hobbit,
@@ -675,4 +684,48 @@ int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardw
     *runtime = (bebox_live_settings){.fast = cfg.fast, .sound = !cfg.nosound,
                                     .volume = cfg.volume < 0 ? 0 : cfg.volume > 100 ? 100 : cfg.volume};
     return 0;
+}
+
+int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardware,
+                              bebox_live_settings *runtime)
+{
+    return load_settings(config, NULL, hardware, runtime);
+}
+
+int bebox_setup_pending_path(const char *config, char *path, size_t size)
+{
+    const int length = snprintf(path, size, "%s.pending", config);
+    return length < 0 || (size_t)length >= size ? -1 : 0;
+}
+
+int bebox_setup_load_draft(const char *config, bebox_hardware_settings *hardware,
+                          bebox_live_settings *runtime)
+{
+    char pending[PATH_MAX];
+    if (bebox_setup_pending_path(config, pending, sizeof pending) != 0) return -1;
+    return load_settings(config, pending, hardware, runtime);
+}
+
+int bebox_setup_stage_settings(const char *config, const bebox_hardware_settings *hardware)
+{
+    char pending[PATH_MAX], options[sizeof *hardware + 1024];
+    if (bebox_setup_pending_path(config, pending, sizeof pending) != 0 ||
+        format_hardware_settings(options, sizeof options, hardware) < 0) return -1;
+    return write_config(pending, NULL, NULL, options);
+}
+
+int bebox_setup_finish_pending(const char *config, int keep_changes)
+{
+    char path[PATH_MAX];
+    if (bebox_setup_pending_path(config, path, sizeof path) != 0) return -1;
+    if (keep_changes) {
+        FILE *previous = fopen(config, "rb");
+        if (!previous) return -1;
+        FILE *pending = fopen(path, "rb");
+        const int result = pending ? write_config(config, previous, pending, "") : -1;
+        if (pending) fclose(pending);
+        fclose(previous);
+        if (result != 0) return -1;
+    }
+    return unlink(path);
 }

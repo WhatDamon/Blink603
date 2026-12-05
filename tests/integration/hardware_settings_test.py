@@ -158,8 +158,8 @@ def verify(binary, image, work):
                 hardware = open_hardware(guest)
                 xdotool("key", "--delay", "100", "ctrl+Tab", "Down", "Down", "ctrl+a")
                 xdotool("type", "--", "missing.img")
-                wait_for(lambda: window_dimensions(hardware) == (600, 342), "Disk tab did not fit its rows")
-                click(hardware, 510, 320)
+                wait_for(lambda: window_dimensions(hardware) == (760, 442), "Disk tab did not fit its rows")
+                click(hardware, 650, 420)
                 info = window("Hardware settings")
                 xdotool("windowfocus", info)
                 xdotool("key", "Return")
@@ -169,15 +169,15 @@ def verify(binary, image, work):
 
                 hardware = open_hardware(guest)
                 xdotool("key", "Right")
-                click(hardware, 380, 111)  # bbvideo is the middle display option.
-                click(hardware, 400, 139)
+                click(hardware, 550, 150)  # bbvideo is the middle display option.
+                click(hardware, 550, 182)
                 xdotool("key", "--delay", "100", "ctrl+shift+Tab", "Down", "Down")
                 xdotool("type", "--", "shared")
                 xdotool("key", "--delay", "100", "Down", "shift+Right", "Down", "Right")
-                advanced_height = 286
-                wait_for(lambda: window_dimensions(hardware) == (600, advanced_height),
+                advanced_height = 442
+                wait_for(lambda: window_dimensions(hardware) == (760, advanced_height),
                          "Advanced tab did not fit its seven rows")
-                click(hardware, 510, advanced_height - 22)
+                click(hardware, 650, advanced_height - 22)
                 ready(1, 48)
                 assert window("Blink603") == guest
                 configured = config.read_text()

@@ -750,7 +750,9 @@ static void bebox_host_action(void *user, host_ui_action action)
     case HOST_UI_SETTINGS:
         if (g_live_enabled) {
             plat_audio_pause(1);
-            int result = plat_run_live_settings(g_live_config, &g_live, bebox_interrupted);
+            int result = g_managed_instance && g_live_config
+                ? plat_run_session_settings(g_live_config, &g_live, 1, bebox_interrupted)
+                : plat_run_live_settings(g_live_config, &g_live, bebox_interrupted);
             if (result == 1) {
                 g_audio_volume = g_live.volume;
                 bebox_set_host_audio(m);
@@ -766,8 +768,14 @@ static void bebox_host_action(void *user, host_ui_action action)
         if (g_live_enabled) {
             plat_audio_pause(1);
             g_hardware_pending = g_hardware;
-            const int result = plat_run_hardware_settings(&g_hardware_pending, bebox_interrupted);
-            if (result == 1) {
+            const int deferred = g_managed_instance && g_live_config;
+            const int result = deferred
+                ? plat_run_session_settings(g_live_config, &g_live, 0, bebox_interrupted)
+                : plat_run_hardware_settings(&g_hardware_pending, bebox_interrupted);
+            if (result == 1 && deferred) {
+                g_audio_volume = g_live.volume;
+                bebox_set_host_audio(m);
+            } else if (result == 1) {
                 g_hardware_restart = 1;
                 m->restart_requested = 1;
                 m->stop = 1;
@@ -1965,6 +1973,7 @@ int main(int argc, char **argv)
     const char *cfg_path = "bebox.cfg";
     int explicit_config = 0;
     int default_missing = 0;
+    int try_pending = 0;
 
     /* The last -config or -noconfig wins. */
     for (int i = 1; i < argc; i++) {
@@ -1987,6 +1996,21 @@ int main(int argc, char **argv)
             bebox_report_startup(msg);
             if (cfg.err_kind == BEBEX_CFG_ERR_UNKNOWN_OPTION) usage();
             return 2;
+        }
+    }
+    if (managed_instance && cfg_path && !instance_resume &&
+        (instance_cold_start || !bebox_instance_has_checkpoint("."))) {
+        char pending[PATH_MAX];
+        if (bebox_setup_pending_path(cfg_path, pending, sizeof pending) == 0) {
+            bebox_cfg draft = cfg;
+            if (bebox_cfg_parse_file(&draft, pending) == 0) {
+                cfg = draft;
+                try_pending = 1;
+            } else if (draft.err_kind != BEBEX_CFG_ERR_MISSING) {
+                fprintf(stderr, "settings: could not read the changes for the next cold start\n");
+                bebox_report_startup("Could not read the pending settings. Open instance Settings to recover.");
+                return 1;
+            }
         }
     }
 
@@ -2066,6 +2090,7 @@ int main(int argc, char **argv)
             .scsi = {opt.scsi[0], opt.scsi[1], opt.scsi[2], opt.scsi[3],
                      opt.scsi[4], opt.scsi[5], opt.scsi[6]},
             .floppy = opt.floppy, .kernel = opt.hobbit_kernel,
+            .config = managed_instance ? cfg_path : NULL, .try_pending = try_pending,
             .serial = opt.serial, .serial_port = {opt.serial_port[0], opt.serial_port[1]},
             .shot = opt.shot, .seconds = opt.seconds, .headless = opt.headless,
             .noui = opt.noui, .fast = opt.fast, .interrupted = bebox_interrupted,
@@ -2907,6 +2932,18 @@ cold_boot:
         fclose(resume_file);
         resume_file = NULL;
         printf("state: resumed native checkpoint %s\n", resume_path);
+    }
+    if (try_pending) {
+        if (bebox_setup_finish_pending(cfg_path, 1) != 0) {
+            bebox_report_startup("Could not save the trial configuration. The previous settings are available.");
+            plat_audio_close();
+            if (serial_fp) fclose(serial_fp);
+            machine_free(&m);
+            share_free(&shv);
+            goto cold_boot_failed;
+        }
+        try_pending = 0;
+        puts("settings: pending hardware applied");
     }
     bebox_report_startup(NULL);
     int saved_checkpoint = 0;

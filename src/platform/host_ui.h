@@ -169,12 +169,14 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
                        const host_manager_view *view);
 void host_manager_draw_name(host_ui_canvas canvas, const char *name,
                             host_path_edit edit, const char *message);
-enum { HOST_PREFERENCES_WIDTH = 600, HOST_PREFERENCES_HEIGHT = 188 };
+enum { HOST_PREFERENCES_WIDTH = 600, HOST_PREFERENCES_HEIGHT = 256 };
 enum {
-    HOST_PREFERENCES_BROWSE = 1, HOST_PREFERENCES_CLEAR, HOST_PREFERENCES_CANCEL, HOST_PREFERENCES_SAVE
+    HOST_PREFERENCES_BROWSE = 1, HOST_PREFERENCES_CLEAR, HOST_PREFERENCES_CANCEL, HOST_PREFERENCES_SAVE,
+    HOST_PREFERENCES_LIBRARY
 };
 int host_preferences_hit(int x, int y);
-void host_preferences_draw(host_ui_canvas canvas, const char *directory, int focused, const char *error);
+void host_preferences_draw(host_ui_canvas canvas, const char *directory, const char *library,
+                           int library_editable, int focused, const char *error);
 enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
        HOST_ABOUT_ICON_Y = 24, HOST_ABOUT_ICON_SIZE = 64 };
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);
@@ -207,13 +209,14 @@ typedef enum {
     HOST_HARDWARE_RUNTIME, HOST_HARDWARE_BOOT, HOST_HARDWARE_PAGES
 } host_hardware_page;
 typedef enum {
-    HOST_SETTINGS_RUNNING, HOST_SETTINGS_STOPPED, HOST_SETTINGS_SUSPENDED
+    HOST_SETTINGS_RUNNING, HOST_SETTINGS_STOPPED, HOST_SETTINGS_SUSPENDED, HOST_SETTINGS_SESSION
 } host_settings_mode;
 enum {
     HOST_MACHINE_RAM, HOST_MACHINE_CPU, HOST_MACHINE_DISPLAY, HOST_MACHINE_VOODOO, HOST_MACHINE_ROWS
 };
 enum { HOST_CPU_603, HOST_CPU_603E, HOST_CPU_HOBBIT, HOST_CPU_COUNT };
-enum { HOST_BOOT_METHOD, HOST_BOOT_ROM_SOURCE, HOST_BOOT_TARGET, HOST_BOOT_TRY };
+enum { HOST_BOOT_METHOD, HOST_BOOT_ROM_SOURCE, HOST_BOOT_TARGET, HOST_BOOT_TRY, HOST_BOOT_DISCARD };
+enum { HOST_RUNTIME_SCOPE = HOST_LIVE_VOLUME + 1 };
 enum {
     HOST_ADV_CDIDE, HOST_ADV_CDOFFSET, HOST_ADV_SHARE, HOST_ADV_SHAREFREE,
     HOST_ADV_SLOWIDE, HOST_ADV_STOPONPANIC, HOST_ADV_FLOPPY, HOST_ADV_ROWS
@@ -224,14 +227,16 @@ unsigned host_hardware_rows(host_hardware_page page);
 unsigned host_hardware_height(host_hardware_page page);
 int host_hardware_tab_hit(int x, int y, host_settings_mode mode);
 int host_hardware_row_enabled(host_hardware_page page, unsigned row, int hobbit);
+int host_hardware_row_visible(host_hardware_page page, unsigned row, host_settings_mode mode, int pending);
 int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, int hobbit,
-                              int x, int y, int *choice);
+                              int pending, int x, int y, int *choice);
 int host_hardware_field_has_browser(host_hardware_page page, unsigned row);
 size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const char *value,
                                   host_path_edit edit, int x);
 void host_hardware_draw(host_ui_canvas canvas, const struct bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
-                        host_hardware_page page, unsigned selected, host_path_edit edit, const char *error);
+                        host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,
+                        int pending, int save_runtime);
 
 enum { HOST_CD_WIDTH = 480, HOST_CD_HEIGHT = 221, HOST_OFFER_WIDTH = 480, HOST_OFFER_HEIGHT = 164 };
 enum {

@@ -222,7 +222,7 @@ static SDL_Window *about_window;
 static const char dialog_cache_key[] = "blink603.dialog-cache";
 static void repaint_dialog_owner(SDL_Window *window);
 static int ui_run_about(SDL_Window *owner, int (*interrupted)(void));
-static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void));
+static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int allow_library);
 
 static void ui_modal_focus(SDL_Window *window)
 {
@@ -284,7 +284,7 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
     const int action = ui_app_menu_action(event);
     if (action) {
         if (action == UI_MENU_ABOUT) ui_run_about(dialog->window, interrupted);
-        else if (action == UI_MENU_PREFERENCES) ui_run_preferences(dialog->window, interrupted);
+        else if (action == UI_MENU_PREFERENCES) ui_run_preferences(dialog->window, interrupted, 0);
         return UI_DIALOG_IDLE;
     }
     if (event->type == SDL_QUIT) {
@@ -1753,6 +1753,10 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     bebox_hardware_settings candidate = *settings;
     if (mode != HOST_SETTINGS_SUSPENDED && !hardware_settings_in_range(&candidate)) return -1;
     bebox_live_settings candidate_runtime = runtime ? *runtime : (bebox_live_settings){0};
+    char pending_path[PATH_MAX];
+    const int pending = config && bebox_setup_pending_path(config, pending_path, sizeof pending_path) == 0 &&
+        access(pending_path, F_OK) == 0;
+    int save_runtime = 0;
 
     const int width = HOST_HARDWARE_WIDTH;
     host_hardware_page page = mode == HOST_SETTINGS_SUSPENDED ? HOST_HARDWARE_RUNTIME : initial_page;
@@ -1790,7 +1794,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 host_ui_canvas canvas = ui_raster_begin(&dialog.raster, dialog.renderer,
                                                         width, dialog.height, scale);
                 if (!canvas.pixels) break;
-                host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error);
+                host_hardware_draw(canvas, &candidate, &candidate_runtime, mode, page, selected, edit, error,
+                                   pending, save_runtime);
                 if (ui_dialog_present(&dialog) != 0) break;
             } else if (ui_dialog_present_cached(&dialog) != 0) {
                 break;
@@ -1847,10 +1852,13 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 const int backwards = key == SDLK_UP || (key == SDLK_TAB && (mods & KMOD_SHIFT));
                 do {
                     selected = (selected + (backwards ? focus_count - 1 : 1)) % focus_count;
-                } while (!host_hardware_row_enabled(page, selected, candidate.hobbit));
+                } while (!host_hardware_row_enabled(page, selected, candidate.hobbit) ||
+                         !host_hardware_row_visible(page, selected, mode, pending));
                 moved_focus = 1;
             } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-                if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY)) activate = 1;
+                if (selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY)) activate = 1;
+                else if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
+                    save_runtime = !save_runtime;
                 else if (field) { selected++; moved_focus = 1; }
                 else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, 0,
                                                (mods & KMOD_SHIFT) != 0, -1);
@@ -1860,7 +1868,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 else if (media_path_key(field, capacity, &edit, key, mods, edit_error, sizeof edit_error))
                     error = "";
             } else if (selected < rows && (key == SDLK_LEFT || key == SDLK_RIGHT)) {
-                change_instance_settings(&candidate, &candidate_runtime, mode, page, selected,
+                if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
+                    save_runtime = key == SDLK_RIGHT;
+                else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected,
                                          key == SDLK_RIGHT ? 1 : -1, (mods & KMOD_SHIFT) != 0, -1);
             }
         } else if (event.type == SDL_TEXTINPUT && event.text.windowID == id && field) {
@@ -1874,7 +1884,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                    event.button.button == SDL_BUTTON_LEFT) {
             const int tab = host_hardware_tab_hit(event.button.x, event.button.y, mode);
             int choice;
-            const int hit = host_hardware_control_hit(page, mode, candidate.hobbit,
+            const int hit = host_hardware_control_hit(page, mode, candidate.hobbit, pending,
                                                       event.button.x, event.button.y, &choice);
             if (event.type == SDL_MOUSEBUTTONDOWN) {
                 pressed_page = tab;
@@ -1893,7 +1903,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                     edit = hardware_path_focus(&candidate, page, (unsigned)hit);
                 selected = (unsigned)hit;
                 error = "";
-                activate = selected >= rows || (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY);
+                activate = selected >= rows || (page == HOST_HARDWARE_BOOT && selected >= HOST_BOOT_TRY);
                 field = hardware_text_field(&candidate, page, selected, &capacity);
                 if (field) {
                     if (choice == 2) {
@@ -1907,7 +1917,9 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         edit.all_selected = 0;
                     }
                 } else if (!activate && choice >= 0) {
-                    change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, choice ? 1 : -1,
+                    if (page == HOST_HARDWARE_RUNTIME && selected == HOST_RUNTIME_SCOPE)
+                        save_runtime = choice != 0;
+                    else change_instance_settings(&candidate, &candidate_runtime, mode, page, selected, choice ? 1 : -1,
                                              (SDL_GetModState() & KMOD_SHIFT) != 0, choice);
                 }
             }
@@ -1915,6 +1927,8 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
         }
         if (edit_error[0]) error = "The value is too long or contains a line break.";
         if (moved_focus) {
+            while (!host_hardware_row_enabled(page, selected, candidate.hobbit) ||
+                   !host_hardware_row_visible(page, selected, mode, pending)) ++selected;
             edit = hardware_path_focus(&candidate, page, selected);
             error = "";
         }
@@ -1952,8 +1966,28 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             continue;
         }
         if (activate) {
+            if (page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_DISCARD) {
+                if (!pending) continue;
+                if (bebox_setup_finish_pending(config, 0) != 0) {
+                    error = "Could not remove pending settings.";
+                    continue;
+                }
+                result = 3;
+                break;
+            }
             const int trial = page == HOST_HARDWARE_BOOT && selected == HOST_BOOT_TRY;
+            if (trial && mode == HOST_SETTINGS_SESSION) continue;
             if (selected == rows || trial) {
+                if (mode == HOST_SETTINGS_SESSION && page == HOST_HARDWARE_RUNTIME &&
+                    !memcmp(settings, &candidate, sizeof candidate)) {
+                    if (save_runtime && bebox_setup_save_live_settings(config, &candidate_runtime) != 0) {
+                        error = "Could not save runtime settings.";
+                        continue;
+                    }
+                    *runtime = candidate_runtime;
+                    result = 1;
+                    break;
+                }
                 if (candidate.nat || candidate.tap[0]) candidate.net = 1;
                 if (candidate.nat && candidate.tap[0]) {
                     error = "Clear the TAP/UDP endpoint when using NAT.";
@@ -1976,7 +2010,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 }
                 if (mode != HOST_SETTINGS_SUSPENDED &&
                     bebox_setup_validate_hardware_boot(&candidate, directory, boot_error, sizeof boot_error) != 0) {
-                    if (mode == HOST_SETTINGS_STOPPED) {
+                    if (mode != HOST_SETTINGS_RUNNING) {
                         page = HOST_HARDWARE_BOOT;
                         selected = HOST_BOOT_METHOD;
                     }
@@ -1985,6 +2019,28 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 }
                 if (directory && mode != HOST_SETTINGS_SUSPENDED)
                     bebox_instance_relativize_settings(directory, &candidate);
+                if (mode == HOST_SETTINGS_SESSION || (mode == HOST_SETTINGS_STOPPED && pending)) {
+                    if (bebox_setup_stage_settings(config, &candidate) != 0) {
+                        error = "Could not save settings for the next cold start.";
+                        continue;
+                    }
+                    if (mode == HOST_SETTINGS_SESSION || (runtime &&
+                        bebox_setup_save_live_settings(config, &candidate_runtime) == 0)) {
+                        result = trial ? 2 : mode == HOST_SETTINGS_SESSION ? 3 : 1;
+                        if (mode == HOST_SETTINGS_SESSION && page == HOST_HARDWARE_RUNTIME) {
+                            if (save_runtime && bebox_setup_save_live_settings(config, &candidate_runtime) != 0) {
+                                error = "Hardware saved. Could not save runtime settings.";
+                                continue;
+                            }
+                            if (candidate.hobbit) candidate_runtime.sound = 0;
+                            *runtime = candidate_runtime;
+                            result = 1;
+                        }
+                        break;
+                    }
+                    error = "Could not save runtime settings.";
+                    continue;
+                }
                 if (config && bebox_setup_save_settings(config,
                         mode == HOST_SETTINGS_SUSPENDED ? NULL : &candidate, &candidate_runtime) != 0) {
                     error = "Could not save instance settings.";
@@ -2010,6 +2066,23 @@ int plat_run_hardware_settings(bebox_hardware_settings *settings, int (*interrup
 #if defined(BEBOX_HAVE_SDL2)
     return run_instance_settings(g_video.win, settings, NULL, HOST_SETTINGS_RUNNING,
                                  HOST_HARDWARE_MACHINE, g_managed_instance ? "." : NULL, NULL, interrupted);
+#else
+    return -1;
+#endif
+}
+
+int plat_run_session_settings(const char *config, bebox_live_settings *runtime,
+                              int show_runtime, int (*interrupted)(void))
+{
+#if defined(BEBOX_HAVE_SDL2)
+    if (!config || !g_video.win) return -1;
+    bebox_hardware_settings draft;
+    bebox_live_settings configured;
+    if (bebox_setup_load_draft(config, &draft, &configured) != 0 &&
+        bebox_setup_load_settings(config, &draft, &configured) != 0) return -1;
+    return run_instance_settings(g_video.win, &draft, runtime, HOST_SETTINGS_SESSION,
+                                 show_runtime ? HOST_HARDWARE_RUNTIME : HOST_HARDWARE_MACHINE,
+                                 g_managed_instance ? "." : NULL, config, interrupted);
 #else
     return -1;
 #endif
@@ -2741,7 +2814,7 @@ int plat_input_poll(void)
             release_mouse_capture();
             g_video.menu_open = 0;
             int result = 0;
-            if (action == UI_MENU_PREFERENCES) result = ui_run_preferences(g_video.win, NULL);
+            if (action == UI_MENU_PREFERENCES) result = ui_run_preferences(g_video.win, NULL, 0);
             else if (g_host_action) g_host_action(g_host_action_user, HOST_UI_ABOUT);
             else result = plat_video_about(NULL);
             if (result == -2) {

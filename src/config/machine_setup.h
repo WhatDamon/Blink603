@@ -104,6 +104,11 @@ unsigned bebox_hardware_step_ram(int hobbit, unsigned ram_mb, int direction);
 int bebox_setup_save_hardware_settings(const char *config, const bebox_hardware_settings *settings);
 int bebox_setup_load_settings(const char *config, bebox_hardware_settings *hardware,
                               bebox_live_settings *runtime);
+int bebox_setup_pending_path(const char *config, char *path, size_t size);
+int bebox_setup_load_draft(const char *config, bebox_hardware_settings *hardware,
+                          bebox_live_settings *runtime);
+int bebox_setup_stage_settings(const char *config, const bebox_hardware_settings *hardware);
+int bebox_setup_finish_pending(const char *config, int keep_changes);
 /* Either group can be omitted. Both groups are saved in a single transaction. */
 int bebox_setup_save_settings(const char *config, const bebox_hardware_settings *hardware,
                               const bebox_live_settings *runtime);

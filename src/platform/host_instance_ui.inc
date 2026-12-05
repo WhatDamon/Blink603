@@ -519,19 +519,21 @@ void host_manager_draw_name(host_ui_canvas canvas, const char *name,
 
 static const struct settings_box preference_buttons[] = {
     [HOST_PREFERENCES_BROWSE] = {478, 43, 104, 28},
-    [HOST_PREFERENCES_CLEAR] = {18, 132, 86, 28},
-    [HOST_PREFERENCES_CANCEL] = {388, 132, 90, 28},
-    [HOST_PREFERENCES_SAVE] = {488, 132, 94, 28},
+    [HOST_PREFERENCES_CLEAR] = {18, 198, 86, 28},
+    [HOST_PREFERENCES_CANCEL] = {388, 198, 90, 28},
+    [HOST_PREFERENCES_SAVE] = {488, 198, 94, 28},
+    [HOST_PREFERENCES_LIBRARY] = {478, 145, 104, 28},
 };
 
 int host_preferences_hit(int x, int y)
 {
-    for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_SAVE; ++action)
+    for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_LIBRARY; ++action)
         if (settings_contains(preference_buttons[action], x, y)) return action;
     return 0;
 }
 
-void host_preferences_draw(host_ui_canvas canvas, const char *directory, int focused, const char *error)
+void host_preferences_draw(host_ui_canvas canvas, const char *directory, const char *library,
+                           int library_editable, int focused, const char *error)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_PREFERENCES_WIDTH,
                             HOST_PREFERENCES_HEIGHT, canvas.scale};
@@ -543,18 +545,23 @@ void host_preferences_draw(host_ui_canvas canvas, const char *directory, int foc
     path.width = 460;
     if (*directory) manager_path_text(path, 26, 50, directory);
     else text(path, 26, 50, "No folder selected", dialog_muted);
-    text(p, 18, 82, "Used as the default firmware folder when creating an S3 instance.", dialog_muted);
-    if (*error) manager_short_text(p, 18, 103, error, dialog_error);
-    dialog_footer(p, 132);
+    text(p, 18, 82, "Prefills the ROM folder when creating an instance.", dialog_muted);
+    text(p, 18, 120, "Instance library", dialog_ink);
+    dialog_box(p, 18, 145, 450, 28, dialog_border, dialog_surface);
+    manager_path_text(path, 26, 152, library);
+    if (*error) manager_short_text(p, 18, 101, error, dialog_error);
+    dialog_footer(p, 198);
     static const char *const labels[] = {
         [HOST_PREFERENCES_BROWSE] = "Browse...",
         [HOST_PREFERENCES_CLEAR] = "Clear",
         [HOST_PREFERENCES_CANCEL] = "Cancel",
         [HOST_PREFERENCES_SAVE] = "Save",
+        [HOST_PREFERENCES_LIBRARY] = "Choose...",
     };
-    for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_SAVE; ++action) {
+    for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_LIBRARY; ++action) {
         const struct settings_box box = preference_buttons[action];
         dialog_button(p, box.x, box.y, box.w, labels[action], action == HOST_PREFERENCES_SAVE,
-                      focused == action, action != HOST_PREFERENCES_CLEAR || *directory);
+                      focused == action, action == HOST_PREFERENCES_LIBRARY ? library_editable :
+                      action != HOST_PREFERENCES_CLEAR || *directory);
     }
 }

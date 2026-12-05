@@ -126,6 +126,18 @@ static void hobbit_host_action(void *user, host_ui_action action)
     case HOST_UI_PAUSE:
         host->paused = !host->paused;
         break;
+    case HOST_UI_SETTINGS:
+    case HOST_UI_HARDWARE: {
+        bebox_live_settings runtime = {.fast = host->fast};
+        const int result = plat_run_session_settings(host->options->config, &runtime,
+            action == HOST_UI_SETTINGS, host->options->interrupted);
+        if (result == 1) host->fast = runtime.fast;
+        if (result == -2) host->stop = 1;
+        break;
+    }
+    case HOST_UI_SPEED:
+        host->fast = !host->fast;
+        break;
     case HOST_UI_RESET:
         host->restart = 1;
         break;
@@ -200,7 +212,7 @@ static int present_hobbit(hobbit_host *host)
     plat_video_unlock();
     if (chrome) {
         host_ui_status status = {.hobbit = 1, .display = "Hobbit", .width = w, .height = h,
-                                 .bpp = 8, .settings_enabled = 1, .paused = host->paused,
+                                 .bpp = 8, .settings_enabled = host->options->config != NULL, .paused = host->paused,
                                  .fast = host->fast};
         status.activity[HOST_ACTIVITY_FLOPPY] = *host->floppy ? HOST_ACTIVITY_IDLE : HOST_ACTIVITY_ABSENT;
         for (unsigned i = 0; i < 7; ++i)
@@ -263,6 +275,10 @@ int hobbit_run(const hobbit_run_options *opt)
     }
     if (!opt->headless && (present_hobbit(&host) != 0 || !plat_video_window_ready())) {
         snprintf(error, sizeof error, "Cannot open the Hobbit display. Use -headless for a windowless run.");
+        goto done;
+    }
+    if (opt->try_pending && bebox_setup_finish_pending(opt->config, 1) != 0) {
+        snprintf(error, sizeof error, "Could not save the trial configuration. Open instance Settings.");
         goto done;
     }
     opt->report_startup(NULL);

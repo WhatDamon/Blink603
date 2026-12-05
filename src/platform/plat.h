@@ -59,6 +59,8 @@ struct bebox_hardware_settings;
  * -1 on failure, or -2 on interruption or parent close, leaving settings unchanged. */
 int plat_run_hardware_settings(struct bebox_hardware_settings *settings,
                                int (*interrupted)(void));
+int plat_run_session_settings(const char *config, struct bebox_live_settings *runtime,
+                              int show_runtime, int (*interrupted)(void));
 
 typedef struct {
     unsigned id;

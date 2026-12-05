@@ -191,7 +191,9 @@ int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
     if (s->hobbit) {
         return action == HOST_UI_POWER || action == HOST_UI_PAUSE ||
                action == HOST_UI_RESET || action == HOST_UI_FLOPPY ||
-               action == HOST_UI_SCREENSHOT || action == HOST_UI_FULLSCREEN;
+               action == HOST_UI_SCREENSHOT || action == HOST_UI_FULLSCREEN ||
+               (s->settings_enabled && (action == HOST_UI_MENU || action == HOST_UI_SETTINGS ||
+                 action == HOST_UI_HARDWARE || action == HOST_UI_SPEED));
     }
     if (s->powered_off) return action == HOST_UI_POWER || action == HOST_UI_FULLSCREEN;
     if (action == HOST_UI_PAUSE || action == HOST_UI_SUSPEND || action == HOST_UI_FULLSCREEN) return 1;
@@ -213,8 +215,8 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_SCREENSHOT: return "Take screenshot";
     case HOST_UI_FULLSCREEN: return s->fullscreen ? "Exit full screen" : "Full screen";
     case HOST_UI_MENU: return "Machine menu";
-    case HOST_UI_SETTINGS: return "Quick settings...";
-    case HOST_UI_HARDWARE: return "Hardware settings...";
+    case HOST_UI_SETTINGS: return "Runtime settings...";
+    case HOST_UI_HARDWARE: return "Instance settings...";
     case HOST_UI_SPEED: return "Unlimited speed";
     case HOST_UI_MUTE: return "Mute";
     case HOST_UI_SUSPEND: return "Suspend";
