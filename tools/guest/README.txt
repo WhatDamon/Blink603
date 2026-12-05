@@ -2,8 +2,9 @@ Blink603 Guest Tools
 ====================
 
 In BeOS PowerPC, mount BLINK603_TOOLS from the desktop's Mount menu.
-Double-click SETUP to install or update bbvideo, or restore the previous
-driver. If Setup was omitted from your build, use BeOS Terminal.
+Open SETUP > Display and choose bbvideo or Voodoo. In the bbvideo flow,
+you can install, update, or restore the previous driver. Full discs
+include Voodoo. If Setup was omitted, use BeOS Terminal.
 
     sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo
 

@@ -85,22 +85,35 @@ int main()
         return 1;
     }
     char message[1024];
-    if (RunInstaller(command, " bridge --status", message, sizeof message) &&
-        strcmp(message, "unavailable\n") != 0) {
-        const int component = Alert("Choose a component.", "Cancel", "bbvideo", "Guest Daemon");
-        if (component <= 0) return 0;
-        if (component == 2) {
-            const char* description = strcmp(message, "autostart\n") == 0
-                ? "The daemon already starts with BeOS."
-                : "Choose when to start the guest daemon.";
-            const int startup = Alert(description, "Cancel", "Start Now", "At Startup");
-            if (startup <= 0) return 0;
-            const bool ok = RunInstaller(command, startup == 1 ? " bridge --manual" : " bridge --autostart",
-                                         message, sizeof message);
-            Alert(*message ? message : "Could not install the guest daemon.", "Close", 0, 0,
-                  ok ? B_INFO_ALERT : B_STOP_ALERT);
-            return ok ? 0 : 1;
-        }
+    const bool hasDaemon = RunInstaller(command, " bridge --status", message, sizeof message) &&
+        strcmp(message, "unavailable\n") != 0;
+    const int component = Alert("Choose a component.", "Cancel", "Display",
+                                hasDaemon ? "Guest Daemon" : 0);
+    if (component <= 0) return 0;
+    if (component == 2) {
+        const char* description = strcmp(message, "autostart\n") == 0
+            ? "The daemon already starts with BeOS."
+            : "Choose when to start the guest daemon.";
+        const int startup = Alert(description, "Cancel", "Start Now", "At Startup");
+        if (startup <= 0) return 0;
+        const bool ok = RunInstaller(command, startup == 1 ? " bridge --manual" : " bridge --autostart",
+                                     message, sizeof message);
+        Alert(*message ? message : "Could not install the guest daemon.", "Close", 0, 0,
+              ok ? B_INFO_ALERT : B_STOP_ALERT);
+        return ok ? 0 : 1;
+    }
+
+    const bool hasVoodoo = RunInstaller(command, " voodoo --status", message, sizeof message) &&
+        strcmp(message, "available\n") == 0;
+    const int driver = Alert("Choose a display driver.", "Cancel", "bbvideo", hasVoodoo ? "Voodoo" : 0);
+    if (driver <= 0) return 0;
+    if (driver == 2) {
+        if (Alert("Install the experimental Voodoo driver?", "Cancel", "Install") != 1)
+            return 0;
+        const bool ok = RunInstaller(command, " voodoo", message, sizeof message);
+        Alert(*message ? message : "Could not install the Voodoo driver.", "Close", 0, 0,
+              ok ? B_INFO_ALERT : B_STOP_ALERT);
+        return ok ? 0 : 1;
     }
     if (!RunInstaller(command, " bbvideo --status", message, sizeof message)) {
         Alert(*message ? message : "Could not read bbvideo installation status.", "Close", 0, 0, B_STOP_ALERT);

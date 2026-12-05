@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 
@@ -198,6 +199,48 @@ def test_bbvideo_install(root, work):
     missing = run("voodoo")
     assert missing.returncode != 0 and "does not contain the Voodoo tools" in missing.stderr
 
+    # Setup uses the disc payload to decide whether to offer Voodoo.
+    assert run("voodoo", "--status").stdout == "unavailable\n"
+    archive = disc / "DRIVERS" / "VOODOO" / "TOOLS.TGZ;1"
+    archive.parent.mkdir()
+    archive.touch()
+    available = run("voodoo", "--status")
+    assert available.returncode == 0 and available.stdout == "available\n"
+
+
+def test_voodoo_install(root, work):
+    disc = work / "voodoo-disc"
+    script = disc / "SCRIPTS" / "INSTALL.SH"
+    script.parent.mkdir(parents=True)
+    config = work / "voodoo-config"
+    installer = (root / "tools" / "guest" / "install.sh").read_text()
+    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"'))
+    source = work / "voodoo-payload"
+    for name in ("LICENSE-3DFX.txt", "opengl/COPYRIGHT-Mesa.txt", "driver/thdfx",
+                 "lib/voodoo1/lib3DfxGlide2X.so",
+                 "opengl/lib/libMesaGL.so", "opengl/lib/libMesaGLU.so", "opengl/lib/libGL.so",
+                 "tests/voodoo1/glidereset", "opengl/voodoo", "opengl/demos/unused"):
+        entry = source / name
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text(name)
+    archive = disc / "DRIVERS" / "VOODOO" / "TOOLS.TGZ"
+    archive.parent.mkdir(parents=True)
+    with tarfile.open(archive, "w:gz") as payload:
+        payload.add(source, arcname="bebox-tools/3dfx-beos-ppc-1.0")
+
+    result = subprocess.run(["sh", str(script), "voodoo"], capture_output=True,
+                            text=True, timeout=15,
+                            env=dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config)))
+    assert result.returncode == 0, result.stderr
+    driver = config / "add-ons" / "kernel" / "drivers"
+    assert (driver / "bin" / "thdfx").read_text() == "driver/thdfx"
+    assert (driver / "dev" / "thdfx").read_text() == "driver/thdfx"
+    assert (config / "lib" / "voodoo" / "libGL.so").read_text() == "opengl/lib/libGL.so"
+    installed = config / "blink603-tools" / "voodoo"
+    assert (installed / "LICENSE-3DFX.txt").is_file()
+    assert (installed / "opengl" / "COPYRIGHT-Mesa.txt").is_file()
+    assert not (installed / "opengl" / "demos").exists()
+
 
 if __name__ == "__main__":
     cmake, source = sys.argv[1:]
@@ -209,4 +252,5 @@ if __name__ == "__main__":
         test_bbvideo_only(cli, work)
         test_guest_app_payload(cli, work)
         test_bbvideo_install(root, work)
+        test_voodoo_install(root, work)
         test_bridge_install(root, work)

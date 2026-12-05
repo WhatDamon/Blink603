@@ -9,9 +9,10 @@ full local build also includes Voodoo Graphics drivers.
    Install Guest Tools…** in the running Blink603 window. Blink603 inserts
    the installer disc. In BeOS, open the
    desktop's **Mount** menu and mount **BLINK603_TOOLS**.
-2. Double-click **SETUP** on the disc to install or update bbvideo, or
-   choose **Restore** when a backup is available. To install Voodoo
-   or use a disc built without Setup, open BeOS Terminal.
+2. Open **SETUP → Display** and choose **bbvideo** or **Voodoo**. Choose
+   **Restore** in the bbvideo flow when a backup is available. A full
+   tools disc includes Voodoo. For a disc built without Setup, use BeOS
+   Terminal.
 
    ```sh
    sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo

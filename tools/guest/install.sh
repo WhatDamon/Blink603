@@ -13,8 +13,12 @@ case "$#:${1:-}:${2:-}" in
         component=bridge
         action=${2#--}
         ;;
-    1:voodoo:) component=voodoo; member=bebox-tools/3dfx-beos-ppc-1.0 ;;
-    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo | bridge --status/--manual/--autostart" >&2; exit 1 ;;
+    1:voodoo:|2:voodoo:--status)
+        component=voodoo
+        member=bebox-tools/3dfx-beos-ppc-1.0
+        if [ "$#" = 2 ]; then action=status; fi
+        ;;
+    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo [--status] | bridge --status/--manual/--autostart" >&2; exit 1 ;;
 esac
 
 media=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,11 +36,13 @@ find_cd_file()
 
 archive=
 if [ "$component" = voodoo ]; then
-    archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ) || archive=
-fi
-if [ "$component" = voodoo ] && [ -z "$archive" ]; then
-    echo "This Guest Tools CD does not contain the Voodoo tools." >&2
-    exit 1
+    if archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
+        if [ "$action" = status ]; then echo available; exit 0; fi
+    else
+        if [ "$action" = status ]; then echo unavailable; exit 0; fi
+        echo "This Guest Tools CD does not contain the Voodoo tools." >&2
+        exit 1
+    fi
 fi
 
 config=/boot/home/config
@@ -172,7 +178,14 @@ fi
 driver=$lock/$member
 if [ "$component" = voodoo ]; then
     gunzip -t "$archive"
-    (cd "$lock" && gunzip -c "$archive" | tar xf - "$member")
+    # BeOS tar needs parent directories when extracting individual members.
+    mkdir -p "$driver/driver" "$driver/lib/voodoo1" "$driver/opengl/lib" "$driver/tests/voodoo1"
+    (cd "$lock" && gunzip -c "$archive" | tar xf - \
+        "$member/LICENSE-3DFX.txt" "$member/opengl/COPYRIGHT-Mesa.txt" \
+        "$member/driver/thdfx" "$member/lib/voodoo1/lib3DfxGlide2X.so" \
+        "$member/opengl/lib/libMesaGL.so" "$member/opengl/lib/libMesaGLU.so" \
+        "$member/opengl/lib/libGL.so" "$member/tests/voodoo1/glidereset" \
+        "$member/opengl/voodoo") || exit 1
 else
     mkdir -p "$driver"
 fi
@@ -190,8 +203,8 @@ install_file()
     mkdir -p "$(dirname "$2")"
     check_destination "$2"
     installed="$installed $2"
-    cp "$1" "$2"
-    chmod "$3" "$2"
+    chmod "$3" "$1"
+    mv "$1" "$2"
 }
 
 copy_cd_source()
