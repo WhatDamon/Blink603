@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef BEBOX_HAVE_SDL3
+#include <SDL3/SDL.h>
+#endif
+
 static int failures;
 
 #define CHECK(cond)                                                          \
@@ -239,6 +243,52 @@ static void test_video_reopen(void)
     plat_video_unlock();
     plat_video_close();
 }
+
+#ifdef BEBOX_HAVE_SDL3
+static void test_hidden_frame(void)
+{
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
+    if (strcmp(SDL_GetCurrentVideoDriver(), "dummy")) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return;
+    }
+    const plat_video_mode mode = {640, 480, 32, HOST_UI_ROWS, HOST_UI_TOP};
+    const host_ui_status status = {.display = "Cirrus", .paused = 1};
+    CHECK_EQ(plat_video_open(&mode), 0);
+    uint32_t *pixels = plat_video_lock(NULL);
+    for (int i = 0; i < mode.width * mode.height; ++i)
+        pixels[mode.width * HOST_UI_TOP + i] = 0xff2468acu;
+    plat_video_present_ui(&status);
+    int count = 0;
+    SDL_Window **windows = SDL_GetWindows(&count);
+    CHECK(count == 1);
+    SDL_Window *window = count == 1 ? windows[0] : NULL;
+    SDL_free(windows);
+    if (window) {
+        SDL_Renderer *renderer = SDL_GetRenderer(window);
+        const SDL_Rect point = {320, 270, 1, 1};
+        CHECK(SDL_HideWindow(window));
+        plat_input_poll();
+        for (int i = 0; i < mode.width * mode.height; ++i)
+            pixels[mode.width * HOST_UI_TOP + i] = 0xffac6824u;
+        plat_video_present_ui(&status);
+        SDL_Surface *hidden = SDL_RenderReadPixels(renderer, &point);
+        Uint8 red = 0, green = 0, blue = 0;
+        CHECK(hidden && SDL_ReadSurfacePixel(hidden, 0, 0, &red, &green, &blue, NULL));
+        CHECK_EQ(red, 0x24);
+        SDL_DestroySurface(hidden);
+
+        CHECK(SDL_ShowWindow(window));
+        plat_input_poll();
+        SDL_Surface *revealed = SDL_RenderReadPixels(renderer, &point);
+        CHECK(revealed && SDL_ReadSurfacePixel(revealed, 0, 0, &red, &green, &blue, NULL));
+        CHECK_EQ(red, 0xac);
+        SDL_DestroySurface(revealed);
+    }
+    plat_video_close();
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+#endif
 
 static int audio_calls;
 static int audio_bytes;
@@ -504,6 +554,9 @@ int main(void)
     test_ticks();
     test_video();
     test_video_reopen();
+#ifdef BEBOX_HAVE_SDL3
+    test_hidden_frame();
+#endif
     test_audio();
     test_audio_stream();
     test_mutex();

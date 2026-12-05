@@ -243,7 +243,8 @@ static bool ui_is_window_event(Uint32 type)
 
 static bool ui_window_needs_repaint(Uint32 type)
 {
-    return type == SDL_EVENT_WINDOW_EXPOSED || type == SDL_EVENT_WINDOW_RESTORED ||
+    return type == SDL_EVENT_WINDOW_SHOWN || type == SDL_EVENT_WINDOW_EXPOSED ||
+           type == SDL_EVENT_WINDOW_RESTORED ||
            type == SDL_EVENT_WINDOW_RESIZED || type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
            type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
 }
@@ -474,6 +475,11 @@ static struct {
     unsigned enabled_actions;
     int guest_uploaded;
     int pixelart_supported;
+    int diagnostics;
+    struct {
+        Uint64 events, dispatch_ns, submitted_samples, submit_ns;
+        Uint64 pending_timestamp, frames, skipped;
+    } timing;
     int has_status;
     host_ui_status status;
     char display_name[64], status_notice[192];
@@ -675,6 +681,37 @@ static int video_copy_chrome(int w, int h, int output_w, int output_h)
     return 0;
 }
 
+static bool video_visible(void)
+{
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(g_video.win);
+    return !(flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
+}
+
+static bool video_submit(void)
+{
+    if (!SDL_RenderPresent(g_video.ren)) return false;
+    if (g_video.diagnostics) {
+        ++g_video.timing.frames;
+        if (g_video.timing.pending_timestamp) {
+            g_video.timing.submit_ns += SDL_GetTicksNS() - g_video.timing.pending_timestamp;
+            ++g_video.timing.submitted_samples;
+            g_video.timing.pending_timestamp = 0;
+        }
+    }
+    return true;
+}
+
+static void video_note_input(Uint64 event_timestamp)
+{
+    if (!g_video.diagnostics || !event_timestamp) return;
+    const Uint64 now = SDL_GetTicksNS();
+    if (event_timestamp > now) return;
+    ++g_video.timing.events;
+    g_video.timing.dispatch_ns += now - event_timestamp;
+    if (!g_video.timing.pending_timestamp || event_timestamp < g_video.timing.pending_timestamp)
+        g_video.timing.pending_timestamp = event_timestamp;
+}
+
 static int video_present_fixed(const host_ui_status *status, int cached)
 {
     const struct video_layout layout = video_layout_for_window();
@@ -736,8 +773,7 @@ static int video_present_fixed(const host_ui_status *status, int cached)
                 return -1;
         }
     }
-    SDL_RenderPresent(g_video.ren);
-    return 0;
+    return video_submit() ? 0 : -1;
 }
 
 static int video_ensure_texture(void)
@@ -774,12 +810,12 @@ static void video_present_unframed(int cached)
     }
     SDL_RenderClear(g_video.ren);
     SDL_RenderTexture(g_video.ren, g_video.tex, NULL, NULL);
-    SDL_RenderPresent(g_video.ren);
+    video_submit();
 }
 
 static void video_repaint(void)
 {
-    if (!g_video.open || !g_video.ren || video_ensure_texture() != 0) return;
+    if (!g_video.open || !g_video.ren || !video_visible() || video_ensure_texture() != 0) return;
     if (fixed_chrome(g_video.ui_top, g_video.ui_rows))
         video_present_fixed(g_video.has_status ? &g_video.status : NULL, 1);
     else
@@ -826,6 +862,8 @@ void plat_video_present_ui(const host_ui_status *status)
             g_video.sdl_inited = 1;
         }
         if (g_video.sdl_inited < 0) return;
+        const char *diagnostics = getenv("BLINK603_VIDEO_DIAGNOSTICS");
+        g_video.diagnostics = diagnostics && !strcmp(diagnostics, "1");
 
         g_video.win = ui_create_window(g_instance_title,
                                        SDL_WINDOWPOS_UNDEFINED,
@@ -876,6 +914,14 @@ void plat_video_present_ui(const host_ui_status *status)
         for (host_ui_action action = HOST_UI_NONE + 1; status && action < HOST_UI_ACTION_COUNT; ++action)
             if (host_ui_action_enabled(action, status)) g_video.enabled_actions |= 1u << action;
         if (!(g_video.enabled_actions & (1u << HOST_UI_MENU))) g_video.menu_open = 0;
+    }
+    if (!video_visible()) {
+        /* The CPU buffer stays current, so the first visible repaint can upload it. */
+        g_video.guest_uploaded = 0;
+        if (g_video.diagnostics) ++g_video.timing.skipped;
+        return;
+    }
+    if (fixed) {
         if (video_present_fixed(status, 0) != 0 && g_video.present_errors++ < 4)
             fprintf(stderr, "plat: cannot present the frame (%s)\n", SDL_GetError());
         return;
@@ -905,6 +951,17 @@ int plat_video_window_ready(void)
 void plat_video_close(void)
 {
 #if defined(BEBOX_HAVE_SDL3)
+    if (g_video.diagnostics && g_video.win) {
+        const double dispatch_ms = g_video.timing.events
+            ? (double)g_video.timing.dispatch_ns / g_video.timing.events / 1000000.0 : 0.0;
+        const double submit_ms = g_video.timing.submitted_samples
+            ? (double)g_video.timing.submit_ns / g_video.timing.submitted_samples / 1000000.0 : 0.0;
+        fprintf(stderr, "video: frames=%llu hidden_skips=%llu dispatch_samples=%llu dispatch_mean_ms=%.3f "
+                        "submit_samples=%llu oldest_input_to_submit_mean_ms=%.3f\n",
+                (unsigned long long)g_video.timing.frames, (unsigned long long)g_video.timing.skipped,
+                (unsigned long long)g_video.timing.events, dispatch_ms,
+                (unsigned long long)g_video.timing.submitted_samples, submit_ms);
+    }
     ui_raster_free(&g_video.menu_raster);
     ui_raster_free(&g_video.host_raster);
     if (g_video.tex) { SDL_DestroyTexture(g_video.tex);  g_video.tex = NULL; }
@@ -3166,6 +3223,7 @@ int plat_input_poll(void)
             break;
 
         case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_WINDOW_SHOWN:
         case SDL_EVENT_WINDOW_EXPOSED:
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -3238,6 +3296,7 @@ int plat_input_poll(void)
             const uint16_t code = k_scancode_map[sc];
             if (!code || (is_down && ev.key.repeat)) break;
             if (g_key_sink) {
+                video_note_input(ev.common.timestamp);
                 if (code & PS2_EXTENDED) g_key_sink(g_key_sink_user, PS2_EXTENDED_PREFIX);
                 if (!is_down) g_key_sink(g_key_sink_user, PS2_BREAK_PREFIX);
                 g_key_sink(g_key_sink_user, (uint8_t)code);
@@ -3260,8 +3319,10 @@ int plat_input_poll(void)
             video_pointer_size(&w, &h);
             if (g_mouse_grabbed || (!g_host_press && (!g_video.win ||
                 (g_mouse_capture_unavailable && video_guest_contains(ev.motion.x, ev.motion.y, w, h))) &&
-                host_chrome_y(g_mouse_x, g_mouse_y, w, h) < 0))
+                host_chrome_y(g_mouse_x, g_mouse_y, w, h) < 0)) {
+                if (g_mouse_sink) video_note_input(ev.common.timestamp);
                 forward_relative_mouse(ev.motion.xrel, ev.motion.yrel);
+            }
             break;
         }
 
@@ -3325,6 +3386,7 @@ int plat_input_poll(void)
             if (down) g_mouse_buttons |= (int)bit;
             else if (g_mouse_buttons & bit) g_mouse_buttons &= ~(int)bit;
             else break;
+            if (g_mouse_sink) video_note_input(ev.common.timestamp);
             forward_mouse(0, 0);
             break;
         }

@@ -84,6 +84,15 @@ On macOS, run `cmake --build --preset macos-app` to include the ISO in
 The GitHub Actions workflow accepts the corresponding HTTPS URLs, version,
 and checksum when started manually.
 
+## Video diagnostics
+
+Set `BLINK603_VIDEO_DIAGNOSTICS=1` when launching an instance from a terminal
+to record submitted frames, hidden-window skips, and input timing on exit.
+The dispatch mean measures the time from SDL's event timestamp to delivery
+to the guest input handler. The submit mean measures the time from the oldest
+input waiting for a frame to the return from SDL's presentation call.
+Both times are software measurements in milliseconds.
+
 ## Development builds and tests
 
 Run the development suite from the repository root with Python 3.8 or later
