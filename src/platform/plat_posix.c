@@ -620,6 +620,7 @@ static struct {
     host_ui_status status;
     char display_name[64], status_notice[192];
     int menu_open;
+    host_ui_menu menu;
     host_ui_action menu_selected;
     int           sdl_inited;
     int           present_errors;
@@ -897,12 +898,13 @@ static int video_present_fixed(const host_ui_status *status, int cached)
         if (video_update_chrome(&chrome, width, scale) != 0 ||
             video_copy_chrome(width, height, output_w, output_h) != 0) return -1;
         if (g_video.menu_open) {
-            SDL_Rect area = {HOST_UI_MENU_X, HOST_UI_MENU_Y, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT};
+            const int menu_height = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * host_ui_menu_count(g_video.menu);
+            SDL_Rect area = {HOST_UI_MENU_X, HOST_UI_MENU_Y, HOST_UI_MENU_WIDTH, menu_height};
             const unsigned scale = output_w > width && output_h > height ? 2u : 1u;
             const host_ui_canvas canvas = ui_raster_begin(&g_video.menu_raster, g_video.ren,
                                                           area.w, area.h, scale);
             if (!canvas.pixels) return -1;
-            host_ui_draw_menu(canvas, &chrome, g_video.menu_selected);
+            host_ui_draw_menu(canvas, g_video.menu, &chrome, g_video.menu_selected);
             area = video_output_rect(area, width, height, output_w, output_h);
             if (ui_raster_upload(&g_video.menu_raster) != 0 ||
                 !video_render_rect(g_video.ren, g_video.menu_raster.texture, NULL, area))
@@ -2701,10 +2703,10 @@ static int choose_guest_tools(SDL_Window *owner, bebox_guest_tools *tools, int (
 static int guest_tools_connected(SDL_Window *owner, int (*interrupted)(void))
 {
     return guest_tools_offer(owner, "Guest Tools Disc Inserted",
-        "In BeOS, mount BLINK603_TOOLS from the desktop's Mount menu.\n"
-        "Run this command in Terminal.\n"
-        "sh /BLINK603_TOOLS/INSTALL.SH bbvideo",
-        NULL, "Continue", interrupted);
+        "In BeOS, choose Mount > BLINK603_TOOLS on the desktop. "
+        "Open SETUP to install a component, or DIAGNOSE to check the guest. "
+        "See README.TXT for Terminal instructions.",
+        NULL, "OK", interrupted);
 }
 
 static int guest_tools_disc_mounted(const char *path)
@@ -3334,11 +3336,64 @@ static int action_enabled(host_ui_action action)
     return (g_video.enabled_actions & (1u << action)) != 0;
 }
 
+static void menu_step(int direction)
+{
+    const host_ui_menu menu = g_video.menu;
+    const int count = (int)host_ui_menu_count(menu);
+    int row = direction > 0 ? -1 : count;
+    for (int i = 0; i < count; ++i)
+        if (host_ui_menu_action(menu, (unsigned)i) == g_video.menu_selected) row = i;
+    for (int i = 0; i < count; ++i) {
+        row = (row + direction + count) % count;
+        const host_ui_action action = host_ui_menu_action(menu, (unsigned)row);
+        if (action_enabled(action)) {
+            g_video.menu_selected = action;
+            return;
+        }
+    }
+}
+
+static void menu_back(void)
+{
+    static const host_ui_action parent[] = {
+        [HOST_MENU_ROOT] = HOST_UI_NONE, [HOST_MENU_MACHINE] = HOST_UI_MACHINE_MENU,
+        [HOST_MENU_DISPLAY] = HOST_UI_DISPLAY_MENU, [HOST_MENU_TOOLS] = HOST_UI_TOOLS_MENU,
+    };
+    g_video.menu_selected = parent[g_video.menu];
+    g_video.menu = HOST_MENU_ROOT;
+    g_host_press_action = HOST_UI_NONE;
+    video_repaint();
+}
+
+static int menu_group(host_ui_action action)
+{
+    switch (action) {
+    case HOST_UI_MACHINE_MENU: return HOST_MENU_MACHINE;
+    case HOST_UI_DISPLAY_MENU: return HOST_MENU_DISPLAY;
+    case HOST_UI_TOOLS_MENU: return HOST_MENU_TOOLS;
+    default: return HOST_MENU_ROOT;
+    }
+}
+
 static void dispatch_host_action(host_ui_action action)
 {
     if (!action_enabled(action)) return;
+    if (action == HOST_UI_MENU_BACK) {
+        menu_back();
+        return;
+    }
+    const int group = menu_group(action);
+    if (group != HOST_MENU_ROOT) {
+        g_video.menu = (host_ui_menu)group;
+        g_video.menu_selected = HOST_UI_MENU_BACK;
+        g_host_press_action = HOST_UI_NONE;
+        menu_step(1);
+        video_repaint();
+        return;
+    }
     g_video.menu_open = action == HOST_UI_MENU && !g_video.menu_open;
-    if (g_video.menu_open) {
+    if (action == HOST_UI_MENU) {
+        g_video.menu = HOST_MENU_ROOT;
         g_video.menu_selected = HOST_UI_NONE;
         video_repaint();
     } else if (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL) {
@@ -3349,23 +3404,9 @@ static void dispatch_host_action(host_ui_action action)
         else
             fprintf(stderr, "plat: cannot save display preferences (%s)\n", strerror(errno));
         video_repaint();
-    } else if (action != HOST_UI_MENU && g_host_action) {
+    } else if (g_host_action) {
         g_host_action(g_host_action_user, action);
-    }
-}
-
-static void menu_step(int direction)
-{
-    int row = direction > 0 ? -1 : HOST_UI_MENU_COUNT;
-    for (unsigned i = 0; i < HOST_UI_MENU_COUNT; ++i)
-        if (host_ui_menu_action(i) == g_video.menu_selected) row = (int)i;
-    for (unsigned i = 0; i < HOST_UI_MENU_COUNT; ++i) {
-        row = (row + direction + HOST_UI_MENU_COUNT) % HOST_UI_MENU_COUNT;
-        const host_ui_action action = host_ui_menu_action((unsigned)row);
-        if (action_enabled(action)) {
-            g_video.menu_selected = action;
-            return;
-        }
+        video_repaint();
     }
 }
 
@@ -3392,8 +3433,25 @@ static int handle_menu_key(SDL_Scancode key, int down, int repeat)
     g_menu_key_down[key] = 1;
     switch (key) {
     case SDL_SCANCODE_ESCAPE:
+        if (repeat) break;
+        if (g_video.menu != HOST_MENU_ROOT) {
+            menu_back();
+            break;
+        }
+        /* Fall through to dismiss the root menu. */
     case SDL_SCANCODE_F4:
-        if (!repeat) { g_video.menu_open = 0; video_repaint(); }
+        if (!repeat) {
+            g_video.menu_open = 0;
+            g_host_press_action = HOST_UI_NONE;
+            video_repaint();
+        }
+        break;
+    case SDL_SCANCODE_LEFT:
+        if (!repeat && g_video.menu != HOST_MENU_ROOT) menu_back();
+        break;
+    case SDL_SCANCODE_RIGHT:
+        if (!repeat && menu_group(g_video.menu_selected) != HOST_MENU_ROOT)
+            dispatch_host_action(g_video.menu_selected);
         break;
     case SDL_SCANCODE_UP: menu_step(-1); video_repaint(); break;
     case SDL_SCANCODE_DOWN: menu_step(1); video_repaint(); break;
@@ -3547,7 +3605,7 @@ int plat_input_poll(void)
         case SDL_EVENT_MOUSE_MOTION: {
             video_host_pointer(ev.motion.x, ev.motion.y, &g_mouse_x, &g_mouse_y);
             if (g_video.menu_open) {
-                const host_ui_action hover = host_ui_menu_hit(g_mouse_x, g_mouse_y);
+                const host_ui_action hover = host_ui_menu_hit(g_video.menu, g_mouse_x, g_mouse_y);
                 if (hover != g_video.menu_selected) {
                     g_video.menu_selected = hover;
                     video_repaint();
@@ -3582,7 +3640,7 @@ int plat_input_poll(void)
             if (!bit) break;
             if (g_video.menu_open) {
                 if (bit != 1) break;
-                const host_ui_action action = host_ui_menu_hit(x, y);
+                const host_ui_action action = host_ui_menu_hit(g_video.menu, x, y);
                 if (down) {
                     g_host_press_action = action;
                     if (action == HOST_UI_NONE) {

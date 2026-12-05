@@ -15,7 +15,7 @@ static int Alert(const char* text, const char* first, const char* second = 0,
 {
     BAlert* alert = new BAlert(kTitle, text, first, second, third, B_WIDTH_AS_USUAL, type);
     alert->SetShortcut(0, 27);
-    if (third) alert->SetShortcut(1, 'r');
+    if (strcmp(second ? second : "", "Restore") == 0) alert->SetShortcut(1, 'r');
     return alert->Go();
 }
 
@@ -86,13 +86,13 @@ int main()
     char message[1024];
     if (RunInstaller(command, " bridge --status", message, sizeof message) &&
         strcmp(message, "unavailable\n") != 0) {
-        const int component = Alert("Choose a Guest Tools component.", "Cancel", "bbvideo", "Clipboard Service");
+        const int component = Alert("Choose a component.", "Cancel", "bbvideo", "Clipboard");
         if (component <= 0) return 0;
         if (component == 2) {
             const char* description = strcmp(message, "autostart\n") == 0
-                ? "Clipboard Service is installed and starts with BeOS. Choose how it should start."
-                : "Clipboard Service connects BeOS to the Blink603 clipboard through serial port 2.";
-            const int startup = Alert(description, "Cancel", "Start Now", "Start with BeOS");
+                ? "Clipboard already starts with BeOS."
+                : "Choose when to start Clipboard.";
+            const int startup = Alert(description, "Cancel", "Start Now", "At Startup");
             if (startup <= 0) return 0;
             const bool ok = RunInstaller(command, startup == 1 ? " bridge --manual" : " bridge --autostart",
                                          message, sizeof message);
@@ -115,7 +115,7 @@ int main()
             return 0;
         action = " bbvideo";
     } else if (strcmp(message, "rollback\n") == 0) {
-        const int button = Alert("bbvideo is installed and a previous driver is available.", "Cancel", "Restore Previous", "Update");
+        const int button = Alert("Update bbvideo or restore the previous driver.", "Cancel", "Restore", "Update");
         if (button <= 0) return 0;
         action = button == 1 ? " bbvideo --rollback" : " bbvideo --upgrade";
     } else if (strcmp(message, "installed\n") == 0) {

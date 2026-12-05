@@ -254,7 +254,7 @@ def verify(binary, image, work):
                 def speed_changed():
                     if "bebox: speed unlimited" in log.read_text(errors="replace"):
                         return True
-                    xdotool("key", "--delay", "100", "F4", "Down", "Down", "Return")
+                    xdotool("key", "--delay", "100", "F4", "Down", "Down", "Down", "Right", "Return")
                     return False
 
                 wait_for(speed_changed, "The speed button did not change the pacing mode")

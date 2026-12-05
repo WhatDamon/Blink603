@@ -201,12 +201,14 @@ static const struct chrome_button chrome_buttons[] = {
     {HOST_UI_FULLSCREEN,-32, ICON_FULLSCREEN},
 };
 
-static const host_ui_action menu_actions[HOST_UI_MENU_COUNT] = {
-    HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SPEED,
-    HOST_UI_MUTE, HOST_UI_SUSPEND, HOST_UI_CTRL_ALT_DELETE,
-    HOST_UI_COPY_SCREENSHOT, HOST_UI_INSTALL_GUEST_TOOLS,
-    HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT,
-    HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
+static const host_ui_action menu_actions[][HOST_UI_MENU_MAX_ROWS] = {
+    [HOST_MENU_ROOT] = {HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SUSPEND,
+                        HOST_UI_MACHINE_MENU, HOST_UI_DISPLAY_MENU, HOST_UI_TOOLS_MENU},
+    [HOST_MENU_MACHINE] = {HOST_UI_MENU_BACK, HOST_UI_SPEED, HOST_UI_MUTE, HOST_UI_CTRL_ALT_DELETE},
+    [HOST_MENU_DISPLAY] = {HOST_UI_MENU_BACK, HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER,
+                           HOST_UI_SCALE_ORIGINAL, HOST_UI_COPY_SCREENSHOT},
+    [HOST_MENU_TOOLS] = {HOST_UI_MENU_BACK, HOST_UI_INSTALL_GUEST_TOOLS,
+                         HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT}
 };
 
 static int chrome_x(const struct chrome_button *button, unsigned width)
@@ -237,6 +239,9 @@ host_ui_action host_ui_hit(unsigned width, int x, int y)
 int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
 {
     if (action == HOST_UI_NONE) return 0;
+    if (action == HOST_UI_TOOLS_MENU) return !s->hobbit && !s->powered_off && s->settings_enabled;
+    if (action == HOST_UI_MACHINE_MENU) return !s->powered_off && s->settings_enabled;
+    if (action == HOST_UI_DISPLAY_MENU || action == HOST_UI_MENU_BACK) return !s->powered_off;
     if (action == HOST_UI_COPY_SCREENSHOT) return !s->powered_off && s->display != NULL;
     if (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL)
         return !s->powered_off;
@@ -283,11 +288,15 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_SCALE_INTEGER: return "Integer Scale";
     case HOST_UI_SCALE_ORIGINAL: return "Original Pixels (1x)";
     case HOST_UI_INSTALL_GUEST_TOOLS: return "Install Guest Tools...";
-    case HOST_UI_GUEST_CLIPBOARD:
-        if (!s->guest_clipboard_available) return "Guest Clipboard Unavailable";
-        if (!s->guest_clipboard_online) return "Guest Clipboard Offline";
-        return s->guest_clipboard_sync ? "Disable Clipboard Sync" : "Enable Clipboard Sync";
-    case HOST_UI_SEND_GUEST_TEXT: return s->guest_clipboard_busy ? "Sending Text..." : "Send Text to BeOS...";
+    case HOST_UI_MACHINE_MENU: return "Machine";
+    case HOST_UI_DISPLAY_MENU: return "Display";
+    case HOST_UI_TOOLS_MENU: return "Guest Tools";
+    case HOST_UI_MENU_BACK: return "Back";
+    case HOST_UI_GUEST_CLIPBOARD: return "Clipboard Sync";
+    case HOST_UI_SEND_GUEST_TEXT:
+        if (!s->guest_clipboard_available) return "Clipboard Unavailable";
+        if (!s->guest_clipboard_online) return "Clipboard Offline";
+        return s->guest_clipboard_busy ? "Sending Text..." : "Send Text to BeOS...";
     default: return "";
     }
 }
@@ -312,44 +321,51 @@ static void chrome_button_draw(struct panel p, const struct chrome_button *butto
                       1 + (CHROME_BUTTON_SIZE - TOOLBAR_ICON_SIZE) / 2, icon, ink);
 }
 
-host_ui_action host_ui_menu_action(unsigned row)
+unsigned host_ui_menu_count(host_ui_menu menu)
 {
-    return row < HOST_UI_MENU_COUNT ? menu_actions[row] : HOST_UI_NONE;
+    unsigned count = 0;
+    while (count < HOST_UI_MENU_MAX_ROWS && menu_actions[menu][count] != HOST_UI_NONE) ++count;
+    return count;
 }
 
-enum { MENU_SCALE_FIRST = HOST_UI_MENU_COUNT - 3,
-       MENU_SCALE_TOP = HOST_UI_MENU_PAD + MENU_SCALE_FIRST * HOST_UI_MENU_ROW };
-
-host_ui_action host_ui_menu_hit(int x, int y)
+host_ui_action host_ui_menu_action(host_ui_menu menu, unsigned row)
 {
-    int row_y = y - HOST_UI_MENU_Y - HOST_UI_MENU_PAD;
+    return row < HOST_UI_MENU_MAX_ROWS ? menu_actions[menu][row] : HOST_UI_NONE;
+}
+
+host_ui_action host_ui_menu_hit(host_ui_menu menu, int x, int y)
+{
+    const int row_y = y - HOST_UI_MENU_Y - HOST_UI_MENU_PAD;
     if (x < HOST_UI_MENU_X || x >= HOST_UI_MENU_X + HOST_UI_MENU_WIDTH || row_y < 0)
         return HOST_UI_NONE;
-    if (row_y >= MENU_SCALE_FIRST * HOST_UI_MENU_ROW) {
-        row_y -= HOST_UI_MENU_SCALE_GAP;
-        if (row_y < MENU_SCALE_FIRST * HOST_UI_MENU_ROW) return HOST_UI_NONE;
-    }
-    return host_ui_menu_action((unsigned)row_y / HOST_UI_MENU_ROW);
+    return host_ui_menu_action(menu, (unsigned)row_y / HOST_UI_MENU_ROW);
 }
 
-void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected)
+void host_ui_draw_menu(host_ui_canvas canvas, host_ui_menu menu, const host_ui_status *status,
+                       host_ui_action selected)
 {
-    const struct panel p = {canvas.pixels, canvas.stride, HOST_UI_MENU_WIDTH, HOST_UI_MENU_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
+    const unsigned count = host_ui_menu_count(menu);
+    const unsigned height = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * count;
+    const struct panel p = {canvas.pixels, canvas.stride, HOST_UI_MENU_WIDTH, height,
+                            canvas.scale, canvas.text_area, canvas.ime};
     rectangle(p, 0, 0, p.width, p.height, 0xff657b91u);
     rectangle(p, 1, 1, p.width - 2, p.height - 2, 0xff212b39u);
-    rectangle(p, 8, MENU_SCALE_TOP + HOST_UI_MENU_SCALE_GAP / 2, p.width - 16, 1, 0xff657b91u);
-    for (unsigned row = 0; row < HOST_UI_MENU_COUNT; ++row) {
-        const host_ui_action action = host_ui_menu_action(row);
-        const unsigned y = HOST_UI_MENU_PAD + row * HOST_UI_MENU_ROW +
-                           (row >= MENU_SCALE_FIRST ? HOST_UI_MENU_SCALE_GAP : 0);
+    for (unsigned row = 0; row < count; ++row) {
+        const host_ui_action action = host_ui_menu_action(menu, row);
+        const unsigned y = HOST_UI_MENU_PAD + row * HOST_UI_MENU_ROW;
         const int enabled = host_ui_action_enabled(action, status);
+        const uint32_t ink = enabled ? 0xffe8f0f9u : 0xff8291a5u;
         if (selected == action && enabled)
             rectangle(p, 2, y, p.width - 4, HOST_UI_MENU_ROW, 0xff31568au);
         if ((action == HOST_UI_SPEED && status->fast) || (action == HOST_UI_MUTE && status->muted) ||
+            (action == HOST_UI_GUEST_CLIPBOARD && status->guest_clipboard_sync) ||
             (action >= HOST_UI_SCALE_FIT && action <= HOST_UI_SCALE_ORIGINAL &&
              action - HOST_UI_SCALE_FIT == (unsigned)status->sizing))
             text(p, 8, y + 3, "+", UI_BLUE);
-        text(p, 24, y + 3, chrome_label(action, status), enabled ? 0xffe8f0f9u : 0xff8291a5u);
+        if (action == HOST_UI_MENU_BACK) text(p, 8, y + 3, "<", ink);
+        if (action == HOST_UI_MACHINE_MENU || action == HOST_UI_DISPLAY_MENU || action == HOST_UI_TOOLS_MENU)
+            text(p, p.width - 17, y + 3, ">", ink);
+        text(p, 24, y + 3, chrome_label(action, status), ink);
     }
 }
 

@@ -5,12 +5,12 @@ full local build also includes Voodoo Graphics drivers.
 
 ## Install or update
 
-1. Boot BeOS with its working display adapter. Choose **Machine menu →
+1. Boot BeOS with its working display adapter. Choose **Machine menu → Guest Tools →
    Install Guest Tools…** in the running Blink603 window. Blink603 inserts
    the installer disc. In BeOS, open the
    desktop's **Mount** menu and mount **BLINK603_TOOLS**.
 2. Double-click **SETUP** on the disc to install or update bbvideo, or
-   choose **Restore Previous** when a backup is available. To install Voodoo
+   choose **Restore** when a backup is available. To install Voodoo
    or use a disc built without Setup, open BeOS Terminal.
 
    ```sh
@@ -38,22 +38,22 @@ you resume, the instance manager can locate and restore the original ISO.
 
 ## Clipboard Service
 
-On an installed BeOS R4.5.2 PowerPC instance, open **SETUP → Clipboard
-Service** and choose **Start Now** or **Start with BeOS**. Both start the
+On an installed BeOS R4.5.2 PowerPC instance, open **SETUP → Clipboard**
+and choose **Start Now** or **At Startup**. Both start the
 service immediately. **Start Now** also removes its startup entry if you
 previously enabled automatic startup. You can start it later by opening
 `/boot/home/config/blink603-tools/Bridge`.
 
-In the instance's machine menu, choose **Send Text to BeOS…** to type or
-paste a line of text. Wait for the confirmation, then paste in BeOS. For
-automatic exchange, choose **Enable Clipboard Sync** in the same menu. It
+In the instance's machine menu, open **Guest Tools → Send Text to BeOS…**
+to type or paste a line of text. Wait for the confirmation, then paste in BeOS. For
+automatic exchange, choose **Clipboard Sync** in the same menu. It
 starts disabled and is saved per instance. Automatic exchange applies to
 new clipboard text while that instance's guest window has keyboard focus.
 The service transfers UTF-8 plain text up to 8 KiB.
 
 The host endpoint uses serial port 2 when it has no assigned backend.
-**Guest Clipboard Unavailable** indicates that the host endpoint could
-not be enabled. **Guest Clipboard Offline** indicates that BeOS has yet to
+**Clipboard Unavailable** indicates that the host endpoint could
+not be enabled. **Clipboard Offline** indicates that BeOS has yet to
 connect. Use an instance with serial port 2 available when installing the
 service.
 

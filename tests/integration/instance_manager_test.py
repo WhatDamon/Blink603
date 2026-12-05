@@ -672,7 +672,7 @@ def exercise(binary, image, work, env, *, offline):
             dialogs = xdo("search", "--onlyvisible", "--name", "^Install Guest Tools$", check=False)
             if dialogs:
                 return dialogs.splitlines()[0]
-            key(guest, "F4", "Up", "Up", "Up", "Up", "Return")
+            key(guest, "F4", "Up", "Right", "Return")
             return None
 
         install = wait_for(open_install_dialog, "Install Guest Tools did not offer a local installer")
@@ -690,7 +690,7 @@ def exercise(binary, image, work, env, *, offline):
         assert pinned.read_bytes() == tools_image
         assert (tools_dir / "Blink603-Guest-Tools.iso").read_bytes() == tools_image
         key(connected, "Return")
-        key(guest, "F4", "Up", "Up", "Up", "Up", "Return")
+        key(guest, "F4", "Up", "Right", "Return")
         key(window("Guest Tools Disc Inserted"), "Return")
 
         def checkpoint_closed():
@@ -702,7 +702,7 @@ def exercise(binary, image, work, env, *, offline):
                     return False
 
         def suspend(guest):
-            key(guest, "F4", "Down", "Down", "Down", "Down", "Return")
+            key(guest, "F4", "Down", "Down", "Return")
             checkpoint = first / "bebox.sav"
             wait_for(checkpoint.is_file, "suspend did not save in the instance")
             wait_for(lambda: not xdo("search", "--onlyvisible", "--name",
@@ -714,7 +714,7 @@ def exercise(binary, image, work, env, *, offline):
         blocked_checkpoint.mkdir()
         marker = blocked_checkpoint / "keep"
         marker.write_bytes(b"existing data")
-        key(guest, "F4", "Down", "Down", "Down", "Down", "Return")
+        key(guest, "F4", "Down", "Down", "Return")
         failure = window("Could not suspend Blink603")
         assert window("BeOS A renamed - Blink603") == guest
         assert marker.read_bytes() == b"existing data"

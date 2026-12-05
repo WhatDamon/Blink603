@@ -12,9 +12,8 @@ enum { HOST_UI_TOP = 30, HOST_UI_BOTTOM = 24, HOST_UI_ROWS = HOST_UI_TOP + HOST_
 enum { HOST_UI_IDLE_RGB = 0x10151d };
 enum {
     HOST_UI_MENU_X = 166, HOST_UI_MENU_Y = HOST_UI_TOP, HOST_UI_MENU_WIDTH = 196,
-    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_COUNT = 13, HOST_UI_MENU_PAD = 3,
-    HOST_UI_MENU_SCALE_GAP = 8,
-    HOST_UI_MENU_HEIGHT = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * HOST_UI_MENU_COUNT + HOST_UI_MENU_SCALE_GAP
+    HOST_UI_MENU_ROW = 22, HOST_UI_MENU_PAD = 3, HOST_UI_MENU_MAX_ROWS = 6,
+    HOST_UI_MENU_HEIGHT = 2 * HOST_UI_MENU_PAD + HOST_UI_MENU_ROW * HOST_UI_MENU_MAX_ROWS
 };
 
 typedef enum {
@@ -38,6 +37,7 @@ typedef enum {
     HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER, HOST_UI_SCALE_ORIGINAL,
     HOST_UI_COPY_SCREENSHOT,
     HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT,
+    HOST_UI_MACHINE_MENU, HOST_UI_DISPLAY_MENU, HOST_UI_TOOLS_MENU, HOST_UI_MENU_BACK,
     HOST_UI_ACTION_COUNT
 } host_ui_action;
 
@@ -89,9 +89,12 @@ void host_ui_draw(host_ui_canvas canvas, unsigned width, unsigned guest_height,
                   const host_ui_status *status);
 host_ui_action host_ui_hit(unsigned width, int x, int y);
 int host_ui_action_enabled(host_ui_action action, const host_ui_status *status);
-host_ui_action host_ui_menu_action(unsigned row);
-host_ui_action host_ui_menu_hit(int x, int y);
-void host_ui_draw_menu(host_ui_canvas canvas, const host_ui_status *status, host_ui_action selected);
+typedef enum { HOST_MENU_ROOT, HOST_MENU_MACHINE, HOST_MENU_DISPLAY, HOST_MENU_TOOLS } host_ui_menu;
+unsigned host_ui_menu_count(host_ui_menu menu);
+host_ui_action host_ui_menu_action(host_ui_menu menu, unsigned row);
+host_ui_action host_ui_menu_hit(host_ui_menu menu, int x, int y);
+void host_ui_draw_menu(host_ui_canvas canvas, host_ui_menu menu, const host_ui_status *status,
+                       host_ui_action selected);
 void plat_input_set_host_action(void *user, void (*handler)(void *, host_ui_action));
 
 enum { HOST_SETUP_WIDTH = 640, HOST_RECOVERY_HEIGHT = 164 };
