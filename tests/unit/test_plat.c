@@ -1,5 +1,6 @@
 #include "platform/plat.h"
 #include "platform/host_ui.h"
+#include "platform/video_layout.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,32 @@ static int failures;
             failures++;                                                      \
         }                                                                    \
     } while (0)
+
+static void test_guest_viewport(void)
+{
+    video_rect view = video_guest_viewport(640, 480, (video_rect){0, 60, 1800, 1200});
+    CHECK_EQ(view.x, 100);
+    CHECK_EQ(view.y, 60);
+    CHECK_EQ(view.w, 1600);
+    CHECK_EQ(view.h, 1200);
+
+    view = video_guest_viewport(640, 480, (video_rect){0, 38, 1001, 701});
+    CHECK_EQ(view.x, 33);
+    CHECK_EQ(view.y, 38);
+    CHECK_EQ(view.w, 934);
+    CHECK_EQ(view.h, 701);
+    CHECK(video_viewport_contains(view, 801, 615, 1001, 769, 27, 31));
+    CHECK(!video_viewport_contains(view, 801, 615, 1001, 769, 26, 31));
+    CHECK(!video_viewport_contains(view, 801, 615, 1001, 769, 774, 31));
+    CHECK(!video_viewport_contains(view, 801, 615, 1001, 769, 27, -1));
+    CHECK(!video_viewport_contains(view, 801, 615, 0, 769, 27, 31));
+
+    view = video_guest_viewport(640, 480, (video_rect){0, 1, 1, 1});
+    CHECK_EQ(view.w, 1);
+    CHECK_EQ(view.h, 1);
+    CHECK_EQ(video_guest_viewport(640, 480, (video_rect){0}).w, 0);
+    CHECK_EQ(video_guest_viewport(0, 480, (video_rect){0, 0, 2, 2}).w, 0);
+}
 
 static void test_ticks(void)
 {
@@ -440,6 +467,7 @@ static void test_setup_layout(void)
 
 int main(void)
 {
+    test_guest_viewport();
     test_toolbar();
     test_hidpi_toolbar();
     test_manager_layout();

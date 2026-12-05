@@ -1,5 +1,6 @@
 #include "plat.h"
 #include "host_ui.h"
+#include "video_layout.h"
 #include "platform/net_nat.h"
 #include "platform/serial_backend.h"
 #include "platform/input_joystick.h"
@@ -221,6 +222,7 @@ static struct ui_dialog *active_dialog;
 static SDL_Window *about_window;
 static const char dialog_cache_key[] = "blink603.dialog-cache";
 static void repaint_dialog_owner(SDL_Window *window);
+static void video_reset_textures(void);
 static int ui_run_about(SDL_Window *owner, int (*interrupted)(void));
 static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int allow_library);
 
@@ -291,6 +293,7 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
         dialog->pending_close = *event;
         return UI_DIALOG_ABORTED;
     }
+    if (event->type == SDL_RENDER_DEVICE_RESET) video_reset_textures();
     if (event->type == SDL_WINDOWEVENT) {
         if (event->window.windowID == id) {
             if (event->window.event == SDL_WINDOWEVENT_CLOSE) return UI_DIALOG_DISMISSED;
@@ -432,6 +435,7 @@ static struct {
     SDL_Texture  *tex;
     struct ui_raster host_raster, menu_raster;
     unsigned enabled_actions;
+    int guest_uploaded, idle;
     int menu_open;
     host_ui_action menu_selected;
     int           sdl_inited;
@@ -473,17 +477,25 @@ static int video_window_height(int frame_height, int fixed)
     return fixed && frame_height < CHROME_MIN_HEIGHT ? CHROME_MIN_HEIGHT : frame_height;
 }
 
-static SDL_Rect video_guest_view(int width, int height)
+struct video_layout {
+    int width, height, output_w, output_h;
+    video_rect guest;
+};
+
+static struct video_layout video_layout_for_window(void)
 {
-    const int available = height - HOST_UI_ROWS;
-    if (width <= 0 || available <= 0) return (SDL_Rect){0};
-    const int guest_height = g_video.height - g_video.ui_rows;
-    int w = width, h = available;
-    if ((int64_t)w * guest_height <= (int64_t)h * g_video.width)
-        h = (int)((int64_t)w * guest_height / g_video.width);
-    else
-        w = (int)((int64_t)h * g_video.width / guest_height);
-    return (SDL_Rect){(width - w) / 2, HOST_UI_TOP + (available - h) / 2, w, h};
+    struct video_layout layout = {0};
+    SDL_GetWindowSize(g_video.win, &layout.width, &layout.height);
+    if (layout.width <= 0 || layout.height <= HOST_UI_ROWS ||
+        SDL_GetRendererOutputSize(g_video.ren, &layout.output_w, &layout.output_h) != 0 ||
+        layout.output_w <= 0 || layout.output_h <= 0)
+        return (struct video_layout){0};
+
+    const int top = (int)((int64_t)HOST_UI_TOP * layout.output_h / layout.height);
+    const int bottom = (int)((int64_t)(layout.height - HOST_UI_BOTTOM) * layout.output_h / layout.height);
+    layout.guest = video_guest_viewport(g_video.width, g_video.height - HOST_UI_ROWS,
+        (video_rect){0, top, layout.output_w, bottom - top});
+    return layout;
 }
 #endif
 
@@ -513,6 +525,7 @@ int plat_video_open(const plat_video_mode *mode)
         if (g_video.tex) {
             SDL_DestroyTexture(g_video.tex);
             g_video.tex = NULL;
+            g_video.guest_uploaded = 0;
         }
         if (g_video.win && !(SDL_GetWindowFlags(g_video.win) & SDL_WINDOW_FULLSCREEN)) {
             int window_w, window_h;
@@ -607,27 +620,27 @@ static int video_copy_chrome(int w, int h, int output_w, int output_h)
 
 static int video_present_fixed(const host_ui_status *status, int cached)
 {
-    int width, height, output_w, output_h;
-    SDL_GetWindowSize(g_video.win, &width, &height);
-    if (width <= 0 || height <= HOST_UI_ROWS ||
-        SDL_GetRendererOutputSize(g_video.ren, &output_w, &output_h) != 0 ||
-        output_w <= 0 || output_h <= 0)
-        return 0;
+    const struct video_layout layout = video_layout_for_window();
+    const int width = layout.width, height = layout.height;
+    const int output_w = layout.output_w, output_h = layout.output_h;
+    if (!width) return 0;
 
-    const int idle = cached ? g_video.host_raster.height > HOST_UI_ROWS :
-                              status && (status->powered_off || !status->display);
+    const int idle = cached ? g_video.idle : status && (status->powered_off || !status->display);
+    g_video.idle = idle;
     const unsigned background = idle ? HOST_UI_IDLE_RGB : 0;
     if (SDL_SetRenderDrawColor(g_video.ren, (Uint8)(background >> 16), (Uint8)(background >> 8),
                               (Uint8)background, SDL_ALPHA_OPAQUE) != 0 ||
         SDL_RenderClear(g_video.ren) != 0)
         return -1;
-    if (!idle) {
-        const SDL_Rect src = {0, HOST_UI_TOP, g_video.width, g_video.height - HOST_UI_ROWS};
-        const SDL_Rect dst = video_output_rect(video_guest_view(width, height), width, height, output_w, output_h);
+    if (!idle && layout.guest.w && layout.guest.h) {
+        const video_rect view = layout.guest;
+        const SDL_Rect dst = {view.x, view.y, view.w, view.h};
         const uint32_t *pixels = g_video.pixels + (size_t)HOST_UI_TOP * g_video.width;
-        if ((!cached && SDL_UpdateTexture(g_video.tex, &src, pixels, g_video.width * 4) != 0) ||
-            SDL_RenderCopy(g_video.ren, g_video.tex, &src, &dst) != 0)
-            return -1;
+        if (!cached || !g_video.guest_uploaded) {
+            if (SDL_UpdateTexture(g_video.tex, NULL, pixels, g_video.width * 4) != 0) return -1;
+            g_video.guest_uploaded = 1;
+        }
+        if (SDL_RenderCopy(g_video.ren, g_video.tex, NULL, &dst) != 0) return -1;
     }
     if (status) {
         host_ui_status chrome = *status;
@@ -655,19 +668,86 @@ static int video_present_fixed(const host_ui_status *status, int cached)
     return 0;
 }
 
+static int video_ensure_texture(void)
+{
+    if (g_video.tex) return 0;
+    const int fixed = fixed_chrome(g_video.ui_top, g_video.ui_rows);
+    if (SDL_RenderSetLogicalSize(g_video.ren, fixed ? 0 : g_video.width, fixed ? 0 : g_video.height) != 0)
+        return -1;
+    SDL_SetWindowMinimumSize(g_video.win, fixed ? HOST_UI_MIN_WIDTH : 1, fixed ? CHROME_MIN_HEIGHT : 1);
+    SDL_SetRenderDrawColor(g_video.ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
+    g_video.tex = SDL_CreateTexture(g_video.ren, SDL_PIXELFORMAT_ARGB8888,
+                                    SDL_TEXTUREACCESS_STREAMING,
+                                    g_video.width, g_video.height - (fixed ? g_video.ui_rows : 0));
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    if (g_video.tex) SDL_SetTextureScaleMode(g_video.tex, SDL_ScaleModeNearest);
+#endif
+    if (!g_video.tex) {
+        if (g_video.present_errors++ < 4)
+            fprintf(stderr, "plat: cannot create the texture (%s)\n", SDL_GetError());
+        return -1;
+    }
+    return 0;
+}
+
+static void video_present_unframed(int cached)
+{
+    if (!cached || !g_video.guest_uploaded) {
+        if (SDL_UpdateTexture(g_video.tex, NULL, g_video.pixels, g_video.width * 4) != 0) {
+            if (g_video.present_errors++ < 4)
+                fprintf(stderr, "plat: update texture: %s\n", SDL_GetError());
+            return;
+        }
+        g_video.guest_uploaded = 1;
+    }
+    SDL_RenderClear(g_video.ren);
+    SDL_RenderCopy(g_video.ren, g_video.tex, NULL, NULL);
+    SDL_RenderPresent(g_video.ren);
+}
+
+static void video_repaint(void)
+{
+    if (!g_video.open || !g_video.ren || video_ensure_texture() != 0) return;
+    if (fixed_chrome(g_video.ui_top, g_video.ui_rows))
+        video_present_fixed(NULL, 1);
+    else
+        video_present_unframed(1);
+}
+
+static void video_reset_textures(void)
+{
+    if (!g_video.ren) return;
+    if (g_video.tex) SDL_DestroyTexture(g_video.tex);
+    g_video.tex = NULL;
+    g_video.guest_uploaded = 0;
+
+    /* The CPU rasters still contain the last drawn chrome and menu. */
+    struct ui_raster *rasters[] = {&g_video.host_raster, &g_video.menu_raster};
+    for (unsigned i = 0; i < sizeof rasters / sizeof rasters[0]; ++i) {
+        struct ui_raster *raster = rasters[i];
+        if (!raster->texture) continue;
+        SDL_DestroyTexture(raster->texture);
+        raster->texture = SDL_CreateTexture(g_video.ren, SDL_PIXELFORMAT_ARGB8888,
+            SDL_TEXTUREACCESS_STREAMING, (int)(raster->width * raster->scale),
+            (int)(raster->height * raster->scale));
+        if (!raster->texture || ui_raster_upload(raster) != 0) {
+            ui_raster_free(raster);
+        } else {
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+            SDL_SetTextureScaleMode(raster->texture, SDL_ScaleModeLinear);
+#endif
+        }
+    }
+    video_repaint();
+}
+
 static void repaint_dialog_owner(SDL_Window *window)
 {
     const struct ui_dialog *owner = SDL_GetWindowData(window, dialog_cache_key);
     if (owner && owner->raster.texture) {
         ui_dialog_present_cached(owner);
-    } else if (window == g_video.win && g_video.tex) {
-        if (fixed_chrome(g_video.ui_top, g_video.ui_rows)) {
-            video_present_fixed(NULL, 1);
-        } else {
-            SDL_RenderClear(g_video.ren);
-            SDL_RenderCopy(g_video.ren, g_video.tex, NULL, NULL);
-            SDL_RenderPresent(g_video.ren);
-        }
+    } else if (window == g_video.win) {
+        video_repaint();
     }
 }
 #endif
@@ -715,23 +795,7 @@ void plat_video_present_ui(const host_ui_status *status)
             return;
         }
     }
-    if (!g_video.tex) {
-        if (SDL_RenderSetLogicalSize(g_video.ren, fixed ? 0 : g_video.width, fixed ? 0 : g_video.height) != 0)
-            return;
-        SDL_SetWindowMinimumSize(g_video.win, fixed ? HOST_UI_MIN_WIDTH : 1, fixed ? CHROME_MIN_HEIGHT : 1);
-        SDL_SetRenderDrawColor(g_video.ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
-        g_video.tex = SDL_CreateTexture(g_video.ren, SDL_PIXELFORMAT_ARGB8888,
-                                        SDL_TEXTUREACCESS_STREAMING,
-                                        g_video.width, g_video.height);
-#if SDL_VERSION_ATLEAST(2, 0, 12)
-        if (g_video.tex) SDL_SetTextureScaleMode(g_video.tex, SDL_ScaleModeNearest);
-#endif
-        if (!g_video.tex) {
-            if (g_video.present_errors++ < 4)
-                fprintf(stderr, "plat: cannot create the texture (%s)\n", SDL_GetError());
-            return;
-        }
-    }
+    if (video_ensure_texture() != 0) return;
 
     if (fixed) {
         g_video.enabled_actions = 0;
@@ -743,15 +807,7 @@ void plat_video_present_ui(const host_ui_status *status)
         return;
     }
 
-    if (SDL_UpdateTexture(g_video.tex, NULL, g_video.pixels,
-                          g_video.width * 4) != 0) {
-        if (g_video.present_errors++ < 4)
-            fprintf(stderr, "plat: update texture: %s\n", SDL_GetError());
-        return;
-    }
-    SDL_RenderClear(g_video.ren);
-    SDL_RenderCopy(g_video.ren, g_video.tex, NULL, NULL);
-    SDL_RenderPresent(g_video.ren);
+    video_present_unframed(0);
 
 #else
     /* The frame stays in the host buffer in builds without SDL. */
@@ -2786,10 +2842,13 @@ static int host_chrome_y(int x, int y, int width, int height)
 
 static int video_guest_contains(int x, int y, int width, int height)
 {
-    SDL_Rect area = {0, 0, width, height};
-    if (fixed_chrome(g_video.ui_top, g_video.ui_rows))
-        area = video_guest_view(width, height);
-    return SDL_PointInRect(&(SDL_Point){x, y}, &area);
+    if (!fixed_chrome(g_video.ui_top, g_video.ui_rows))
+        return x >= 0 && x < width && y >= 0 && y < height;
+    if (!g_video.win || !g_video.ren) return 0;
+
+    const struct video_layout layout = video_layout_for_window();
+    return video_viewport_contains(layout.guest, layout.width, layout.height,
+                                   layout.output_w, layout.output_h, x, y);
 }
 
 static void forward_mouse(int dx, int dy)
@@ -2949,13 +3008,24 @@ int plat_input_poll(void)
             g_video.open = 0;
             return -1;
 
+        case SDL_RENDER_DEVICE_RESET:
+            video_reset_textures();
+            break;
+
         case SDL_WINDOWEVENT:
-            if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST && g_video.win &&
-                ev.window.windowID == SDL_GetWindowID(g_video.win)) {
+            if (!g_video.win || ev.window.windowID != SDL_GetWindowID(g_video.win)) break;
+            if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                 g_host_press = 0;
                 g_video.menu_open = 0;
                 release_mouse_capture();
             }
+            if (ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                ev.window.event == SDL_WINDOWEVENT_RESTORED
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                || ev.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED
+#endif
+            ) video_repaint();
             break;
 
         case SDL_KEYDOWN:

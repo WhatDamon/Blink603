@@ -64,6 +64,7 @@ add_library(bebox_platform STATIC
     src/platform/plat_posix.c
     src/platform/host_fault.c
     src/platform/host_ui.c
+    src/platform/video_layout.c
     src/platform/input_joystick.c
     src/platform/net_nat.c
     src/platform/serial_backend.c
