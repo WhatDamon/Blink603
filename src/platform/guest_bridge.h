@@ -29,6 +29,7 @@ int guest_bridge_tx(void *bridge, uint8_t *byte);
 void guest_bridge_step(guest_bridge *bridge, uint64_t milliseconds, int sync);
 int guest_bridge_can_shutdown(const guest_bridge *bridge);
 int guest_bridge_shutdown(guest_bridge *bridge);
+void guest_bridge_cancel_shutdown(guest_bridge *bridge);
 int guest_bridge_send(guest_bridge *bridge, const char *text, size_t length, int manual);
 
 #endif

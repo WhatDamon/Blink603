@@ -80,8 +80,11 @@ BeOS.
 The installer adds a notification to `UserShutdownFinishScript`. Blink603
 uses it to show that a shutdown it requested is in its final stage. At this
 stage, wait for BeOS to confirm that it is safe to turn off the computer.
-If the request times out, check the BeOS window. A guest restart clears the
-pending request.
+After the daemon acknowledges the request, Blink603 allows up to ten
+minutes for BeOS to close applications and for you to answer any prompts.
+If BeOS reports a failure or the request times out, check the guest window.
+If you cancel in BeOS, use **Machine → Stop Tracking Shutdown…** to clear
+the pending progress message. A guest restart also clears it.
 
 ## Disc layout
 

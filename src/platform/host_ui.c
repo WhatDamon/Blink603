@@ -271,7 +271,8 @@ int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
 static const char *chrome_label(host_ui_action action, const host_ui_status *s)
 {
     switch (action) {
-    case HOST_UI_GUEST_SHUTDOWN: return "Shut Down BeOS...";
+    case HOST_UI_GUEST_SHUTDOWN:
+        return s->guest_shutdown_tracking ? "Stop Tracking Shutdown..." : "Shut Down BeOS...";
     case HOST_UI_POWER: return s->powered_off ? "Start Blink603" : "Power off";
     case HOST_UI_PAUSE: return s->paused ? "Resume" : "Pause";
     case HOST_UI_RESET: return "Restart";

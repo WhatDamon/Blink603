@@ -58,7 +58,7 @@ typedef struct {
     int settings_enabled;
     int cd_enabled;
     int powered_off;
-    int guest_shutdown_available;
+    int guest_shutdown_available, guest_shutdown_tracking;
     int guest_clipboard_available, guest_clipboard_online, guest_clipboard_sync, guest_clipboard_busy;
     int fast, mouse_captured, fullscreen;
     host_ui_action hover;

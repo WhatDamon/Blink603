@@ -649,6 +649,14 @@ static void bebox_guest_send_text(machine *m)
 
 static void bebox_guest_shutdown(machine *m)
 {
+    if (g_bridge.shutdown_request) {
+        const int answer = plat_video_offer("Stop Tracking Shutdown",
+            "BeOS controls its own shutdown prompts. Blink603 will stop waiting for the progress message.",
+            "Stop Tracking", "Cancel", NULL);
+        if (answer == 1) guest_bridge_cancel_shutdown(&g_bridge);
+        bebox_reset_pacing(m);
+        return;
+    }
     if (g_paused || !guest_bridge_can_shutdown(&g_bridge)) return;
     plat_audio_pause(1);
     const int answer = plat_video_offer("Shut Down BeOS",
@@ -665,10 +673,10 @@ static const char *bebox_shutdown_notice(void)
     switch (g_bridge.shutdown) {
     case GUEST_SHUTDOWN_IDLE: return NULL;
     case GUEST_SHUTDOWN_REQUESTED: return "Requesting shutdown...";
-    case GUEST_SHUTDOWN_ACCEPTED: return "BeOS is shutting down...";
+    case GUEST_SHUTDOWN_ACCEPTED: return "Shutdown requested. Check BeOS for prompts.";
     case GUEST_SHUTDOWN_FINISHING: return "Wait for BeOS to confirm power off";
-    case GUEST_SHUTDOWN_REJECTED: return "BeOS shutdown request rejected";
-    case GUEST_SHUTDOWN_UNCONFIRMED: return "Check the BeOS shutdown screen";
+    case GUEST_SHUTDOWN_REJECTED: return "BeOS could not complete the shutdown request";
+    case GUEST_SHUTDOWN_UNCONFIRMED: return "No shutdown confirmation. Check BeOS.";
     }
     return NULL;
 }
@@ -1405,7 +1413,9 @@ static void bebox_present_frame(void *user)
             .audio_enabled = g_host_audio_enabled,
             .settings_enabled = g_live_enabled,
             .cd_enabled = g_live_enabled,
-            .guest_shutdown_available = g_bridge_available && guest_bridge_can_shutdown(&g_bridge),
+            .guest_shutdown_available = g_bridge_available &&
+                (g_bridge.shutdown_request || guest_bridge_can_shutdown(&g_bridge)),
+            .guest_shutdown_tracking = g_bridge.shutdown_request != 0,
             .guest_clipboard_available = g_bridge_available,
             .guest_clipboard_online = g_bridge.online,
             .guest_clipboard_busy = g_bridge.pending != 0,

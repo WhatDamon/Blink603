@@ -16,7 +16,7 @@
 
 static const char shutdownRequest[] = "/boot/home/config/blink603-tools/ShutdownRequest";
 static const char bridgeSignature[] = "application/x-vnd.Blink603-Bridge";
-enum { BRIDGE_STATUS = 'b6st' };
+enum { BRIDGE_STATUS = 'b6st', BRIDGE_SHUTDOWN_FAILED = 'b6sf' };
 
 static int DaemonCommand(const char* command)
 {
@@ -99,8 +99,9 @@ static int ReportShutdownFinish()
 
 static int32 RequestShutdown(void*)
 {
-    if (system("/bin/shutdown") != 0) return 1;
-    return 0;
+    if (system("/bin/shutdown") == 0) return 0;
+    be_app->PostMessage(BRIDGE_SHUTDOWN_FAILED);
+    return 1;
 }
 
 class GuestBridge : public BApplication {
@@ -109,7 +110,8 @@ public:
         : BApplication(bridgeSignature),
           opened(false), enabled(false), session(0), lastSequence(0),
           outgoing(0), clipboardCount(0), lastHello(0), nextDiscovery(0), txSize(0), txOffset(0),
-          replyType(0), shutdownSession(0), shutdownSequence(0), shutdownTime(0)
+          replyType(0), shutdownSession(0), shutdownSequence(0), shutdownTime(0),
+          shutdownReply(0), shutdownReplyPending(false)
     {
         memset(&frame, 0, sizeof frame);
     }
@@ -136,6 +138,11 @@ public:
                 reply.AddBool("connected", lastHello && system_time() - lastHello <= 5000000);
                 message->SendReply(&reply);
             }
+        } else if (message->what == BRIDGE_SHUTDOWN_FAILED) {
+            unlink(shutdownRequest);
+            shutdownReply = GUEST_LINK_REJECT;
+            shutdownTime = 0;
+            shutdownReplyPending = true;
         } else {
             BApplication::MessageReceived(message);
         }
@@ -155,6 +162,11 @@ public:
         const ssize_t count = port.Read(buffer, sizeof buffer);
         for (ssize_t i = 0; i < count; ++i) {
             if (guest_link_receive(&frame, buffer[i])) Receive();
+        }
+        if (!txSize && shutdownReplyPending) {
+            // The command can report failure after the ordinary link timed out.
+            txSize = guest_link_encode(tx, shutdownReply, shutdownSession, shutdownSequence, 0, 0);
+            shutdownReplyPending = false;
         }
         if (!txSize && replyType) {
             Queue(replyType, replySequence);
@@ -239,7 +251,7 @@ private:
     void StartShutdown(unsigned sequence)
     {
         if (shutdownSession == session && shutdownSequence == sequence) {
-            Reply(GUEST_LINK_ACK, sequence);
+            shutdownReplyPending = true;
             return;
         }
         if (shutdownTime && system_time() - shutdownTime < 20000000) {
@@ -260,7 +272,8 @@ private:
         shutdownSession = session;
         shutdownSequence = sequence;
         shutdownTime = system_time();
-        Reply(GUEST_LINK_ACK, sequence);
+        shutdownReply = GUEST_LINK_ACK;
+        shutdownReplyPending = true;
     }
 
     void PollClipboard()
@@ -288,6 +301,8 @@ private:
     int replyType;
     unsigned replySequence, shutdownSession, shutdownSequence;
     bigtime_t shutdownTime;
+    int shutdownReply;
+    bool shutdownReplyPending;
 };
 
 int main(int argc, char** argv)

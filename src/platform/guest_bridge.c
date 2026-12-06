@@ -2,7 +2,10 @@
 
 #include <string.h>
 
-enum { GUEST_SHUTDOWN_TIMEOUT_MS = 20000 };
+enum {
+    GUEST_SHUTDOWN_REPLY_TIMEOUT_MS = 20000,
+    GUEST_SHUTDOWN_FINISH_TIMEOUT_MS = 10 * 60 * 1000
+};
 
 static void queue(guest_bridge *bridge, int type, unsigned sequence, const unsigned char *text, size_t length)
 {
@@ -46,7 +49,10 @@ void guest_bridge_rx(void *user, uint8_t byte)
             return;
         }
         if (frame->type == GUEST_LINK_ACK) {
-            bridge->shutdown = GUEST_SHUTDOWN_ACCEPTED;
+            if (bridge->shutdown == GUEST_SHUTDOWN_REQUESTED) {
+                bridge->shutdown = GUEST_SHUTDOWN_ACCEPTED;
+                bridge->shutdown_deadline = bridge->now + GUEST_SHUTDOWN_FINISH_TIMEOUT_MS;
+            }
             return;
         }
         if (frame->type == GUEST_LINK_REJECT) {
@@ -137,11 +143,19 @@ int guest_bridge_shutdown(guest_bridge *bridge)
     if (!guest_bridge_can_shutdown(bridge) || bridge->wire_pos != bridge->wire_size) return 0;
     bridge->shutdown_session = bridge->session;
     bridge->shutdown_request = next_sequence(bridge);
-    bridge->shutdown_deadline = bridge->now + GUEST_SHUTDOWN_TIMEOUT_MS;
+    bridge->shutdown_deadline = bridge->now + GUEST_SHUTDOWN_REPLY_TIMEOUT_MS;
     bridge->shutdown = GUEST_SHUTDOWN_REQUESTED;
     bridge->incoming_length = 0;
     queue(bridge, GUEST_LINK_SHUTDOWN, bridge->shutdown_request, NULL, 0);
     return 1;
+}
+
+void guest_bridge_cancel_shutdown(guest_bridge *bridge)
+{
+    if (!bridge->shutdown_request) return;
+    if (bridge->wire_pos < bridge->wire_size) disconnect(bridge);
+    bridge->shutdown_request = 0;
+    bridge->shutdown = GUEST_SHUTDOWN_IDLE;
 }
 
 int guest_bridge_send(guest_bridge *bridge, const char *text, size_t length, int manual)
