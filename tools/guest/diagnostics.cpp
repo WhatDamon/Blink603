@@ -1,6 +1,9 @@
 // Read-only report for BeOS PowerPC.
 #include <Alert.h>
 #include <Application.h>
+#include <Message.h>
+#include <Messenger.h>
+#include <Roster.h>
 #include <Screen.h>
 #include <Volume.h>
 #include <VolumeRoster.h>
@@ -9,6 +12,8 @@
 
 #include <stdio.h>
 #include <string.h>
+
+#include "guest_link.h"
 
 static const char* DriverState(const char* path)
 {
@@ -71,14 +76,33 @@ int main(int argc, char** argv)
                 (long)(frame.Height() + 1), ColorDepth(screen.ColorSpace()));
     }
 
-    char report[600];
-    sprintf(report, "Blink603 Guest Diagnostics\n\n"
+    const char* signature = BLINK603_GUEST_DAEMON_SIGNATURE;
+    const char* daemon = "Stopped";
+    const char* daemonVersion = "";
+    BMessage reply;
+    if (be_roster->IsRunning(signature)) {
+        daemon = "Running (older build or unavailable)";
+        BMessage request(BLINK603_GUEST_DAEMON_STATUS);
+        bool connected;
+        if (BMessenger(signature).SendMessage(&request, &reply, 200000, 200000) == B_OK &&
+            reply.FindBool("connected", &connected) == B_OK) {
+            daemon = connected ? "Connected" : "Waiting on serial port 2";
+            if (reply.FindString("version", &daemonVersion) != B_OK) daemonVersion = "(older build)";
+        }
+    } else if (strcmp(DriverState("/boot/home/config/blink603-tools/Bridge"), "Missing") == 0) {
+        daemon = "Not installed";
+    }
+
+    char report[768];
+    sprintf(report, "Blink603 Guest Diagnostics\n"
+                    "Guest Tools disc: %s\n"
+                    "Guest Daemon: %.63s %s\n\n"
                     "Operating system: %s\n"
                     "Display mode: %s\n"
                     "bbvideo add-on file: %s\n"
                     "Voodoo driver file: %s\n"
                     "BEBOXSHARE volume: %s",
-            release, display,
+            BLINK603_GUEST_TOOLS_DISC_ID, daemonVersion, daemon, release, display,
             DriverState("/boot/home/config/add-ons/app_server/bbvideo"),
             DriverState("/boot/home/config/add-ons/kernel/drivers/bin/thdfx"),
             SharedDiskMounted() ? "Mounted" : "Not mounted");

@@ -4,8 +4,9 @@ In the running PowerPC instance, choose **Machine menu → Guest Tools →
 Install Guest Tools…**. In BeOS, mount **BLINK603_TOOLS** from the desktop's
 **Mount** menu and open **SETUP**.
 
-- If prompted for a disc, select **Choose Installer…** and open a Guest
-  Tools ISO. [Build the ISO](BUILD.md#build-the-guest-tools-iso)
+- Choose the available disc or use **Choose ISO…**. To replace an inserted
+  Guest Tools disc, unmount it in BeOS, then use **Change Disc…**.
+  [Build the ISO](BUILD.md#build-the-guest-tools-iso)
 - If the instance has no CD drive, shut it down and choose **… → Add CD
   drive** in the instance manager.
 - If a suspended instance asks for its Guest Tools disc, select the original
@@ -30,9 +31,8 @@ Running Now → Start Now**. **At Startup** controls future launches
 independently. After **Update**, stop and start the daemon or restart BeOS
 to load the installed version. **Remove** also removes its boot script entries.
 
-The daemon needs serial port 2 with no host backend assigned.
-**Clipboard Unavailable** means Blink603 cannot use the port.
-**Clipboard Offline** means the daemon has yet to connect.
+The daemon needs serial port 2 with no host backend assigned. Open
+**Guest Tools → Guest Daemon Status…** to check the port and running version.
 
 - **Send Text to BeOS…** copies UTF-8 plain text up to 8 KiB to the guest
   clipboard. Paste it in BeOS after the delivery confirmation.

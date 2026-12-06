@@ -106,6 +106,13 @@ int main(void)
     guest_send(&host, GUEST_LINK_READY, session, outbound.sequence, NULL, 0);
     guest_bridge_step(&host, 300, 0);
     CHECK(host.online && !other.online);
+    CHECK(host.version[0] == 0);
+    static const unsigned char version[] = "1.1.0";
+    guest_send(&host, GUEST_LINK_DISCOVER, 7, GUEST_LINK_CAP_SHUTDOWN, version, sizeof version - 1);
+    guest_send(&host, GUEST_LINK_DISCOVER, 7, GUEST_LINK_CAP_SHUTDOWN, NULL, 0);
+    CHECK(host.online && strcmp(host.version, "1.1.0") == 0);
+    guest_send(&host, GUEST_LINK_DISCOVER, 8, 0, (const unsigned char *)"bad version", 11);
+    CHECK(host.online && host.peer == 7 && strcmp(host.version, "1.1.0") == 0);
     CHECK(guest_bridge_send(&host, (const char *)sample, sizeof sample - 1, 1));
     CHECK(guest_read(&host, &outbound) == GUEST_LINK_TEXT);
     const unsigned sequence = outbound.sequence;

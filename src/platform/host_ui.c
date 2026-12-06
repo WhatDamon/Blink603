@@ -209,7 +209,7 @@ static const host_ui_action menu_actions[][HOST_UI_MENU_MAX_ROWS] = {
     [HOST_MENU_DISPLAY] = {HOST_UI_MENU_BACK, HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER,
                            HOST_UI_SCALE_ORIGINAL, HOST_UI_COPY_SCREENSHOT},
     [HOST_MENU_TOOLS] = {HOST_UI_MENU_BACK, HOST_UI_INSTALL_GUEST_TOOLS,
-                         HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT}
+                         HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT, HOST_UI_GUEST_DAEMON_STATUS}
 };
 
 static int chrome_x(const struct chrome_button *button, unsigned width)
@@ -297,6 +297,7 @@ static const char *chrome_label(host_ui_action action, const host_ui_status *s)
     case HOST_UI_TOOLS_MENU: return "Guest Tools";
     case HOST_UI_MENU_BACK: return "Back";
     case HOST_UI_GUEST_CLIPBOARD: return "Clipboard Sync";
+    case HOST_UI_GUEST_DAEMON_STATUS: return "Guest Daemon Status...";
     case HOST_UI_SEND_GUEST_TEXT:
         if (!s->guest_clipboard_available) return "Clipboard Unavailable";
         if (!s->guest_clipboard_online) return "Clipboard Offline";

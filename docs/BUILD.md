@@ -55,14 +55,15 @@ python3 tools/guest/build_cd.py bebox-tools.iso Blink603-Guest-Tools.iso
 
 To include prebuilt components, compile in a writable directory on BeOS
 R4.5.2 PowerPC with its development tools. Copy the indicated ISO sources,
-rename the makefile to `Makefile`, and run `make` for each component.
+rename the makefile to `Makefile` and any `LINK.H` to `guest_link.h`, then
+run `make` for each component.
 
 | Component | ISO source folder | Rename source files | Pass output to the builder |
 | --- | --- | --- | --- |
 | bbvideo | `SOURCE/BBVIDEO` | `BBVIDEO.C` → `bbvideo.c` | `--bbvideo-binary obj.ppc/bbvideo` |
 | Setup | `SOURCE/SETUP` | `SETUP.CPP` → `setup.cpp` | `--setup-binary obj.ppc/Setup` |
 | Diagnostics | `SOURCE/DIAGNOSE` | `DIAGNOSE.CPP` → `diagnostics.cpp` | `--diagnostics-binary obj.ppc/Diagnostics` |
-| Guest Daemon | `SOURCE/BRIDGE` | `BRIDGE.CPP` → `bridge.cpp`, `LINK.CPP` → `guest_link.cpp`, `LINK.H` → `guest_link.h` | `--bridge-binary obj.ppc/Bridge` |
+| Guest Daemon | `SOURCE/BRIDGE` | `BRIDGE.CPP` → `bridge.cpp`, `LINK.CPP` → `guest_link.cpp` | `--bridge-binary obj.ppc/Bridge` |
 
 Use `--bbvideo-only` to omit the upstream Voodoo archive. Full discs
 preserve the archive and its 3dfx Glide and Mesa notices. Use
@@ -70,12 +71,13 @@ preserve the archive and its 3dfx Glide and Mesa notices. Use
 
 ## Include a Guest Tools ISO in a release package
 
-Use an ISO approved for redistribution and its accompanying notices.
+Use an ISO approved for redistribution and its accompanying notices. Set
+the version to the value in `VERSION.TXT` on the disc.
 
 ```sh
 cmake --preset release \
   -DBLINK603_GUEST_TOOLS_ISO=/path/to/Blink603-Guest-Tools.iso \
-  -DBLINK603_GUEST_TOOLS_VERSION=1.0.0 \
+  -DBLINK603_GUEST_TOOLS_VERSION=1.1.0 \
   -DBLINK603_GUEST_TOOLS_NOTICES=/path/to/NOTICE.txt \
   -DBLINK603_GUEST_TOOLS_SHA256=EXPECTED_SHA256
 ```

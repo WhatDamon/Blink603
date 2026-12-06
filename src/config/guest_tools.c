@@ -1,4 +1,5 @@
 #include "config/guest_tools.h"
+#include "guest_link.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -175,8 +176,9 @@ static int read_exact(int file, void *data, size_t size, off_t offset)
     return 0;
 }
 
-static int valid_iso(int file, off_t size)
+static int valid_iso(int file, off_t size, char version[64])
 {
+    if (version) version[0] = 0;
     if (size < (ISO_FIRST_DESCRIPTOR + 2) * ISO_BLOCK || size % ISO_BLOCK)
         return 0;
     unsigned char descriptor[ISO_BLOCK];
@@ -203,9 +205,29 @@ static int valid_iso(int file, off_t size)
         /* hdiutil pads the identifier with zeroes and xorriso uses spaces. */
         for (unsigned i = 40 + sizeof volume - 1; i < 72; ++i)
             if (descriptor[i] != ' ' && descriptor[i] != 0) return 0;
+        static const char prefix[] = BLINK603_GUEST_TOOLS_DISC_PREFIX;
+        if (version && memcmp(descriptor + 574, prefix, sizeof prefix - 1) == 0) {
+            const unsigned char *start = descriptor + 574 + sizeof prefix - 1;
+            size_t length = 128 - (sizeof prefix - 1);
+            while (length && (start[length - 1] == ' ' || !start[length - 1])) --length;
+            if (guest_link_valid_version(start, length)) {
+                memcpy(version, start, length);
+                version[length] = 0;
+            }
+        }
         volume_blocks = blocks;
     }
     return 0;
+}
+
+int bebox_guest_tools_disc_version(const char *path, char version[64])
+{
+    struct stat info;
+    const int file = open_regular(path, &info);
+    if (file < 0) return -1;
+    const int valid = valid_iso(file, info.st_size, version);
+    close(file);
+    return valid ? 0 : -1;
 }
 
 static int write_all(int file, const unsigned char *data, size_t size)
@@ -230,7 +252,7 @@ static int read_iso(const char *path, int copy, char hash[65])
         .state = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}
     };
-    int ok = valid_iso(file, info.st_size);
+    int ok = valid_iso(file, info.st_size, NULL);
     unsigned char buffer[16384];
     while (ok && context.bytes < (uint64_t)info.st_size) {
         const uint64_t left = (uint64_t)info.st_size - context.bytes;
@@ -245,7 +267,7 @@ static int read_iso(const char *path, int copy, char hash[65])
     }
     struct stat after;
     if (ok && (fstat(file, &after) != 0 || after.st_size != info.st_size)) ok = 0;
-    if (ok && copy >= 0) ok = valid_iso(copy, info.st_size);
+    if (ok && copy >= 0) ok = valid_iso(copy, info.st_size, NULL);
     if (close(file) != 0 || !ok) return -1;
     sha256_finish(&context, hash);
     return 0;
@@ -280,10 +302,8 @@ static int read_manifest(const char *path, bebox_guest_tools *tools)
     if (!newline || newline[1]) return -1;
     *newline = 0;
 
-    static const char alnum[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     const size_t version_length = strlen(version);
-    if (!version_length || version_length >= sizeof tools->version || !strchr(alnum, *version) ||
-        strspn(version, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._+-") != version_length ||
+    if (!guest_link_valid_version((const unsigned char *)version, version_length) ||
         !valid_hash(hash))
         return -1;
     memcpy(tools->version, version, version_length + 1);
@@ -338,7 +358,7 @@ int bebox_guest_tools_find(const char *app_dir, const char *pinned_path, bebox_g
         path_join(tools->path, sizeof tools->path, directory, GUEST_TOOLS_ISO) == 0) {
         const int result = read_iso(tools->path, -1, tools->sha256);
         if (result == 0 && (!expected || strncmp(tools->sha256, expected, 64) == 0)) {
-            strcpy(tools->version, "Imported");
+            if (bebox_guest_tools_disc_version(tools->path, tools->version) != 0) return -1;
             return 0;
         }
         invalid |= result < 0;
@@ -389,7 +409,8 @@ int bebox_guest_tools_import(const char *path, bebox_guest_tools *tools,
         return report_error(error, error_size, "Could not open the Guest Tools folder.");
     if (copy_iso(path, directory, imported.path, imported.sha256, NULL, error, error_size) != 0)
         return -1;
-    strcpy(imported.version, "Imported");
+    if (bebox_guest_tools_disc_version(imported.path, imported.version) != 0)
+        return report_error(error, error_size, "Could not read the imported Guest Tools disc.");
     *tools = imported;
     return 0;
 }

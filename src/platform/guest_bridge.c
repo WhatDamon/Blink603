@@ -30,11 +30,17 @@ void guest_bridge_rx(void *user, uint8_t byte)
     guest_bridge *bridge = user;
     guest_link_frame *frame = &bridge->frame;
     if (!guest_link_receive(frame, byte)) return;
-    if (frame->type == GUEST_LINK_DISCOVER && frame->session && !frame->length) {
+    if (frame->type == GUEST_LINK_DISCOVER && frame->session &&
+        (!frame->length || guest_link_valid_version(guest_link_payload(frame), frame->length))) {
         if (bridge->peer != frame->session) {
             bridge->reset = 1;
             bridge->shutdown = GUEST_SHUTDOWN_IDLE;
             bridge->shutdown_request = 0;
+            bridge->version[0] = 0;
+        }
+        if (frame->length) {
+            memcpy(bridge->version, guest_link_payload(frame), frame->length);
+            bridge->version[frame->length] = 0;
         }
         bridge->capabilities = frame->sequence;
         bridge->peer = frame->session;

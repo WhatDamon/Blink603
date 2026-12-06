@@ -163,6 +163,7 @@ static void test_toolbar(void)
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_TOOLS, 180, 67), HOST_UI_INSTALL_GUEST_TOOLS);
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_TOOLS, 180, 89), HOST_UI_GUEST_CLIPBOARD);
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_TOOLS, 180, 111), HOST_UI_SEND_GUEST_TEXT);
+    CHECK_EQ(host_ui_menu_hit(HOST_MENU_TOOLS, 180, 133), HOST_UI_GUEST_DAEMON_STATUS);
     CHECK(!host_ui_action_enabled(HOST_UI_TOOLS_MENU, &(host_ui_status){.hobbit = 1, .settings_enabled = 1}));
     CHECK(host_ui_action_enabled(HOST_UI_DISPLAY_MENU, &(host_ui_status){.hobbit = 1}));
     CHECK(host_ui_action_enabled(HOST_UI_INSTALL_GUEST_TOOLS, &(host_ui_status){.settings_enabled = 1}));

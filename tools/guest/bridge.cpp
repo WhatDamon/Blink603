@@ -15,8 +15,9 @@
 #include "guest_link.h"
 
 static const char shutdownRequest[] = "/boot/home/config/blink603-tools/ShutdownRequest";
-static const char bridgeSignature[] = "application/x-vnd.Blink603-Bridge";
-enum { BRIDGE_STATUS = 'b6st', BRIDGE_SHUTDOWN_FAILED = 'b6sf' };
+static const char bridgeSignature[] = BLINK603_GUEST_DAEMON_SIGNATURE;
+static const char toolsVersion[] = BLINK603_GUEST_TOOLS_DISC_ID;
+enum { BRIDGE_SHUTDOWN_FAILED = 'b6sf' };
 
 static int DaemonCommand(const char* command)
 {
@@ -36,13 +37,16 @@ static int DaemonCommand(const char* command)
         return 1;
     }
     if (strcmp(command, "--ready") && strcmp(command, "--connection")) return 2;
-    BMessage request(BRIDGE_STATUS), reply;
+    BMessage request(BLINK603_GUEST_DAEMON_STATUS), reply;
     bool connected = false;
     if (daemon.SendMessage(&request, &reply, 200000, 200000) != B_OK ||
         reply.FindBool("connected", &connected) != B_OK) return 1;
-    if (strcmp(command, "--connection") == 0)
-        puts(connected ? "Guest Daemon is running and connected to Blink603."
-                       : "Guest Daemon is running. Waiting for Blink603 to connect on serial port 2.");
+    if (strcmp(command, "--connection") == 0) {
+        const char* version = 0;
+        reply.FindString("version", &version);
+        printf("Guest Daemon %s is running. %s\n", version ? version : "(older build)",
+               connected ? "Connected to Blink603." : "Waiting for Blink603 on serial port 2.");
+    }
     return 0;
 }
 
@@ -132,10 +136,11 @@ public:
 
     void MessageReceived(BMessage* message)
     {
-        if (message->what == BRIDGE_STATUS) {
+        if (message->what == BLINK603_GUEST_DAEMON_STATUS) {
             BMessage reply(B_REPLY);
             if (opened) {
                 reply.AddBool("connected", lastHello && system_time() - lastHello <= 5000000);
+                reply.AddString("version", toolsVersion + sizeof BLINK603_GUEST_TOOLS_DISC_PREFIX - 1);
                 message->SendReply(&reply);
             }
         } else if (message->what == BRIDGE_SHUTDOWN_FAILED) {
@@ -174,6 +179,9 @@ public:
         }
         if (!txSize && system_time() >= nextDiscovery) {
             txSize = guest_link_encode(tx, GUEST_LINK_DISCOVER, nonce, GUEST_LINK_CAP_SHUTDOWN, 0, 0);
+            const unsigned char* version = (const unsigned char*)toolsVersion + sizeof BLINK603_GUEST_TOOLS_DISC_PREFIX - 1;
+            txSize += guest_link_encode(tx + txSize, GUEST_LINK_DISCOVER, nonce, GUEST_LINK_CAP_SHUTDOWN,
+                                        version, sizeof BLINK603_GUEST_TOOLS_VERSION - 1);
             nextDiscovery = system_time() + 1000000;
         }
         if (!txSize && enabled) PollClipboard();

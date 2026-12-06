@@ -26,6 +26,8 @@ static int write_iso(const char *path, int variation)
     primary[158] = primary[165] = 18;
     primary[167] = primary[172] = 8;
     primary[181] = 2;
+    if (variation == 2)
+        memcpy(primary + 574, "BLINK603_TOOLS 1.1.0", sizeof "BLINK603_TOOLS 1.1.0" - 1);
     memcpy(image + 17 * 2048, "\377CD001\001", 7);
     image[sizeof image - 1] = (unsigned char)variation;
     FILE *file = fopen(path, "wb");
@@ -122,6 +124,14 @@ int main(void)
     CHECK(strcmp(selected.sha256, image_hash) != 0 && access(shared, R_OK) == 0);
     CHECK(bebox_guest_tools_import(shared, &selected, error, sizeof error) == 0);
     CHECK(strcmp(selected.sha256, image_hash) == 0);
+    char version[64];
+    CHECK(bebox_guest_tools_disc_version(shared, version) == 0 && version[0] == 0);
+    CHECK(write_iso("versioned.iso", 2) == 0);
+    CHECK(bebox_guest_tools_disc_version("versioned.iso", version) == 0 && strcmp(version, "1.1.0") == 0);
+    CHECK(bebox_guest_tools_import("versioned.iso", &selected, error, sizeof error) == 0);
+    CHECK(strcmp(selected.version, "1.1.0") == 0);
+    CHECK(unlink("versioned.iso") == 0);
+    CHECK(bebox_guest_tools_import(shared, &selected, error, sizeof error) == 0);
     CHECK(unlink(shared) == 0);
     char *last_slash = strrchr(shared, '/');
     if (last_slash) {

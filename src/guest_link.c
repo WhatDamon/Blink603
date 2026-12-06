@@ -109,3 +109,15 @@ int guest_link_valid_text(const unsigned char *text, size_t length)
     }
     return 1;
 }
+
+int guest_link_valid_version(const unsigned char *text, size_t length)
+{
+    if (!text || !length || length > GUEST_LINK_VERSION_LIMIT) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char c = text[i];
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+            continue;
+        if (!i || (c != '.' && c != '_' && c != '+' && c != '-')) return 0;
+    }
+    return 1;
+}

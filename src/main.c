@@ -534,6 +534,7 @@ static int g_managed_instance;
 enum { GUEST_BRIDGE_UART = 1 };
 static guest_bridge g_bridge;
 static int g_bridge_available, g_bridge_sync;
+static const char *g_bridge_unavailable;
 static unsigned g_bridge_kbc_resets;
 static int g_clipboard_baseline;
 static uint64_t g_clipboard_poll;
@@ -679,6 +680,23 @@ static const char *bebox_shutdown_notice(void)
     case GUEST_SHUTDOWN_UNCONFIRMED: return "No shutdown confirmation. Check BeOS.";
     }
     return NULL;
+}
+
+static void bebox_guest_daemon_status(machine *m)
+{
+    char message[256];
+    if (!g_bridge_available)
+        snprintf(message, sizeof message, "%s", g_bridge_unavailable);
+    else if (!g_bridge.online)
+        snprintf(message, sizeof message, "Guest Daemon is offline. Start it in BeOS using Guest Tools Setup.");
+    else if (!g_bridge.version[0])
+        snprintf(message, sizeof message, "An older Guest Daemon is connected. Update it from the Guest Tools disc to see its version.");
+    else
+        snprintf(message, sizeof message, "Guest Daemon %s is connected on serial port 2.", g_bridge.version);
+    plat_audio_pause(1);
+    (void)plat_video_offer("Guest Daemon Status", message, "OK", NULL, NULL);
+    plat_audio_pause(g_paused);
+    bebox_reset_pacing(m);
 }
 
 static void bebox_capture_screenshot(machine *m, int copy);
@@ -950,6 +968,10 @@ static void bebox_host_action(void *user, host_ui_action action)
     case HOST_UI_GUEST_CLIPBOARD:
         bebox_guest_clipboard_toggle();
         bebox_present_frame(m);
+        break;
+    case HOST_UI_GUEST_DAEMON_STATUS:
+        bebox_guest_daemon_status(m);
+        if (!m->stop) bebox_present_frame(m);
         break;
     case HOST_UI_SEND_GUEST_TEXT:
         bebox_guest_send_text(m);
@@ -1451,6 +1473,7 @@ static int bebox_host_serial_rx(void *user, uint8_t *byte)
 static void bebox_close_backends(void)
 {
     g_bridge_available = 0;
+    g_bridge_unavailable = "Guest Daemon requires a running PowerPC instance from the instance manager.";
     memset(&g_bridge, 0, sizeof g_bridge);
     plat_joystick_close(g_joystick);
     g_joystick = NULL;
@@ -1495,9 +1518,21 @@ static int bebox_open_backends(const bebox_options *opt, machine *m, int restart
         printf("bebox: serial%u %s\n", i + 1, label);
         fflush(stdout);
     }
-    if (g_managed_instance && g_live_enabled && !(m->dev_disable & MACH_DEV_UART) &&
-        (!opt->serial_port[GUEST_BRIDGE_UART] || !*opt->serial_port[GUEST_BRIDGE_UART]) &&
-        (!opt->serial || !*opt->serial) && !getenv("BEBOX_SERIAL_IN")) {
+    const char *serial2 = opt->serial_port[GUEST_BRIDGE_UART];
+    g_bridge_unavailable = "Guest Daemon requires a running PowerPC instance from the instance manager.";
+    if (g_managed_instance && g_live_enabled) {
+        if (m->dev_disable & MACH_DEV_UART)
+            g_bridge_unavailable = "The machine's serial controller is disabled.";
+        else if (serial2 && !strcmp(serial2, "off"))
+            g_bridge_unavailable = "Serial port 2 is disabled in the instance settings.";
+        else if (serial2 && *serial2)
+            g_bridge_unavailable = "Serial port 2 has an assigned host backend. Free the port in Connections and restart.";
+        else if ((opt->serial && *opt->serial) || getenv("BEBOX_SERIAL_IN"))
+            g_bridge_unavailable = "Serial logging or scripted input is using the serial connection.";
+        else
+            g_bridge_unavailable = NULL;
+    }
+    if (!g_bridge_unavailable) {
         const unsigned session = (unsigned)(plat_ticks_ns() ^ (uint64_t)getpid());
         guest_bridge_init(&g_bridge, session);
         g_bridge_available = 1;

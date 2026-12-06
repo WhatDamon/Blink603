@@ -13,6 +13,7 @@ typedef struct {
     guest_link_frame frame;
     unsigned char wire[GUEST_LINK_WIRE_LIMIT];
     char incoming[GUEST_LINK_TEXT_LIMIT + 1];
+    char version[GUEST_LINK_VERSION_LIMIT + 1];
     size_t wire_pos, wire_size, incoming_length;
     uint64_t now, hello_at, ready_at, send_at, discover_at;
     unsigned session, sequence, pending, hello, peer, last_incoming;

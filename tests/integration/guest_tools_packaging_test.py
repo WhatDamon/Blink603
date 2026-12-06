@@ -46,6 +46,10 @@ def test_stage(cmake, root, work):
     bad = stage(*args, f"-DBLINK603_GUEST_TOOLS_SHA256={'0' * 64}")
     assert bad.returncode != 0 and "SHA-256" in bad.stderr, bad.stderr
     assert (resource / "Blink603-Guest-Tools.iso").read_bytes() == image
+    primary[574:702] = b"BLINK603_TOOLS 1.0.0".ljust(128, b" ")
+    source.write_bytes(image)
+    mismatch = stage(*args)
+    assert mismatch.returncode != 0 and "version embedded in the ISO" in mismatch.stderr
     omitted = stage()
     assert omitted.returncode == 0, omitted.stderr
     assert not resource.exists()
@@ -78,14 +82,17 @@ def test_guest_app_payload(cli, work):
     assert {entry.name for entry in media.iterdir()} == {"SOURCE"}
     assert not (media / "DIAGNOSE").exists()
 
-    binary.write_bytes(b"Joy!peffpwpc" + signature)
+    current = b"Joy!peffpwpc" + signature + builder.DISC_ID + b"\x01"
+    binary.write_bytes(current)
     builder.add_guest_app(media, "diagnostics", "DIAGNOSE", binary, signature)
     installed = media / "DIAGNOSE"
     assert {entry.name for entry in media.iterdir()} == {"SOURCE", "DIAGNOSE"}
     assert installed.read_bytes() == binary.read_bytes()
     assert installed.stat().st_mode & 0o111 == 0o111
 
-    for invalid in (b"Joy!peffpwpc" + b"wrong signature", b"Joy!peffm68k" + signature):
+    for invalid in (b"Joy!peffpwpc" + signature, b"Joy!peffm68k" + signature + builder.DISC_ID + b"\0",
+                    current.replace(builder.DISC_ID, b"BLINK603_TOOLS 0.1.0"),
+                    current.replace(builder.DISC_ID, builder.DISC_ID + b"0")):
         binary.write_bytes(invalid)
         try:
             builder.add_guest_app(media, "diagnostics", "DIAGNOSE", binary, signature)
@@ -93,7 +100,7 @@ def test_guest_app_payload(cli, work):
             pass
         else:
             raise AssertionError("Accepted an incompatible guest application")
-    assert installed.read_bytes() == b"Joy!peffpwpc" + signature
+    assert installed.read_bytes() == current
 
 
 def test_bridge_install(root, work):

@@ -691,6 +691,8 @@ def exercise(binary, image, work, env, *, offline):
         assert (tools_dir / "Blink603-Guest-Tools.iso").read_bytes() == tools_image
         key(connected, "Return")
         key(guest, "F4", "Up", "Right", "Return")
+        key(window("Guest Tools Disc"), "Right", "Return")
+        key(window("Install Guest Tools"), "Left", "Return")
         key(window("Guest Tools Disc Inserted"), "Return")
 
         def checkpoint_closed():

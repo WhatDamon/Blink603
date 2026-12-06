@@ -21,6 +21,8 @@ int bebox_guest_tools_find(const char *app_dir, const char *pinned_path, bebox_g
                            char *error, size_t error_size);
 int bebox_guest_tools_import(const char *path, bebox_guest_tools *tools,
                              char *error, size_t error_size);
+/* A valid older disc has an empty version. */
+int bebox_guest_tools_disc_version(const char *path, char version[64]);
 /* Produce an instance-relative path that identifies the exact image contents. */
 int bebox_guest_tools_pin(const bebox_guest_tools *tools, const char *instance_dir,
                           char *relative, size_t capacity, char *error, size_t error_size);

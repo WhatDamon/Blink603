@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,10 @@ UPSTREAM_SHA256 = "b9f8bafd00d860fcb9ee2be8453503cf3e614c9691e1a8dda82e7f50d67c4
 VOLUME = "BLINK603_TOOLS"
 HERE = Path(__file__).resolve().parent
 BBVIDEO_COLOR_FIX = b"BeOS Preview Release display modes enabled"
+LINK_HEADER = HERE.parent.parent / "src" / "guest_link.h"
+TOOLS_VERSION = re.search(rb'^#define BLINK603_GUEST_TOOLS_VERSION "([A-Za-z0-9][A-Za-z0-9._+-]{0,62})"$',
+                          LINK_HEADER.read_bytes(), re.M)[1]
+DISC_ID = b"BLINK603_TOOLS " + TOOLS_VERSION
 
 
 def add_bbvideo_sources(payload, media, work):
@@ -40,11 +45,15 @@ def add_guest_app(media, source_name, disc_name, binary, *required_strings, subd
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / f"{source_name}.cpp", destination / f"{disc_name}.CPP")
     shutil.copyfile(HERE / f"{source_name}.mk", destination / f"{disc_name}.MAK")
+    shutil.copyfile(LINK_HEADER, destination / "LINK.H")
     if binary is None:
         return
     program = binary.read_bytes()
-    if not program.startswith(b"Joy!peffpwpc") or any(value not in program for value in required_strings):
-        raise ValueError(f"Expected a BeOS PowerPC {disc_name} application built from {disc_name}.CPP.")
+    # PEF pattern-initialized data can encode a string's trailing NUL separately.
+    if (not program.startswith(b"Joy!peffpwpc") or
+            not re.search(re.escape(DISC_ID) + rb"(?![A-Za-z0-9._+-])", program) or
+            any(value not in program for value in required_strings)):
+        raise ValueError(f"Expected a BeOS PowerPC {disc_name} application built for Guest Tools {TOOLS_VERSION.decode()}.")
     path = (media / subdir if subdir else media) / disc_name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(program)
@@ -78,6 +87,7 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *,
         scripts.mkdir()
         shutil.copyfile(HERE / "install.sh", scripts / "INSTALL.SH")
         shutil.copyfile(HERE / "README.txt", media / "README.TXT")
+        (media / "VERSION.TXT").write_bytes(TOOLS_VERSION + b"\n")
         add_guest_app(media, "setup", "SETUP", setup_binary,
                       b"application/x-vnd.Blink603-Setup", b"SCRIPTS/INSTALL.SH")
         add_guest_app(media, "diagnostics", "DIAGNOSE", diagnostics_binary, b"application/x-vnd.Blink603-Diagnostics")
@@ -85,7 +95,6 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *,
                       b"application/x-vnd.Blink603-Bridge", subdir="SERVICES")
         bridge_source = media / "SOURCE" / "BRIDGE"
         shutil.copyfile(HERE.parent.parent / "src" / "guest_link.c", bridge_source / "LINK.CPP")
-        shutil.copyfile(HERE.parent.parent / "src" / "guest_link.h", bridge_source / "LINK.H")
         if cirrus:
             destination = drivers / "CIRRUS"
             destination.mkdir(parents=True)
@@ -102,9 +111,11 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *,
 
         image = root / "tools.iso"
         if sys.platform == "darwin":
-            command = ["hdiutil", "makehybrid", "-iso", "-iso-volume-name", VOLUME, "-o", image, media]
+            command = ["hdiutil", "makehybrid", "-iso", "-iso-volume-name", VOLUME,
+                       "-application", DISC_ID.decode(), "-o", image, media]
         else:
-            command = ["xorriso", "-as", "mkisofs", "-R", "-V", VOLUME, "-o", image, media]
+            command = ["xorriso", "-as", "mkisofs", "-R", "-V", VOLUME,
+                       "-A", DISC_ID.decode(), "-o", image, media]
         subprocess.run(command, check=True, timeout=60)
         # Publish the complete image without replacing an image created by another process.
         os.link(image, output)

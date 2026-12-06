@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char* kTitle = "Blink603 Guest Tools";
+#include "guest_link.h"
+
+static const char* kTitle = BLINK603_GUEST_TOOLS_DISC_ID;
 
 static int Alert(const char* text, const char* first, const char* second = 0,
                  const char* third = 0, alert_type type = B_INFO_ALERT)
@@ -129,7 +131,7 @@ int main()
     char message[1024];
     const bool hasDaemon = RunInstaller(command, " bridge --status", message, sizeof message) &&
         strcmp(message, "unavailable\n") != 0;
-    const int component = Alert("Choose a component.", "Cancel", "Display",
+    const int component = Alert("Blink603 Guest Tools " BLINK603_GUEST_TOOLS_VERSION "\nChoose a component.", "Cancel", "Display",
                                 hasDaemon ? "Guest Daemon" : 0);
     if (component <= 0) return 0;
     if (component == 2) return ManageDaemon(command, message, sizeof message);
