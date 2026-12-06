@@ -394,9 +394,7 @@ static void test_scanout(void)
     CHECK_EQ(m.stride, 2560);
 
     /* Expand each six-bit DAC component by shifting left two bits. */
-    memset(&v, 0, sizeof v);
     vga_reset(&v);
-    CHECK(vga_alloc_vram(&v) == 0);
     v.cr[0x01] = 0x01; v.cr[0x12] = 0x00; v.cr[0x07] = 0x00;
     v.cr[0x13] = 2;    v.sr[7] = 1;
     CHECK(vga_mode_of(&v, &m) == 0);
@@ -441,9 +439,7 @@ static void test_scanout(void)
     CHECK(m.height == 256);
 
     /* The zero-register mode still produces a valid 8x1 scanout. */
-    memset(&v, 0, sizeof v);
     vga_reset(&v);
-    CHECK(vga_alloc_vram(&v) == 0);
     CHECK(vga_mode_of(&v, &m) == 0);
 
     vga_free(&v);

@@ -29,7 +29,7 @@ static uint32_t rd32(machine *m, uint32_t ea)
 int main(void)
 {
     machine m;
-    machine_init(&m, 32, NULL, 0);
+    if (machine_init(&m, 32, NULL, 0) != 0) return 1;
 
     /* The synthetic PEF matches the real module's header and section table layout. */
     static uint8_t pef[0x26000];
@@ -70,6 +70,7 @@ int main(void)
     /* The resident copy must preserve the loaded kernel code at 0x3100. */
     CK(rd32(&m, 0x3100) != 0x4a6f7921u);
 
+    machine_free(&m);
     printf("test_bfs_module: %s (%d failures)\n",
            fails ? "FAILED" : "all checks passed", fails);
     return fails ? 1 : 0;

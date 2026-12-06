@@ -16,6 +16,7 @@ from instance_manager_test import request_window_close
 
 ZENITY = """#!/bin/sh
 if [ "$1" = "--version" ]; then
+    printf '%s\n' '3.44.0'
     exit 0
 fi
 printf '%s\\n' "$@" > "$PICKER_TEST_DIR/arguments"

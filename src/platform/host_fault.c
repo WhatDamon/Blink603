@@ -11,6 +11,10 @@ static _Alignas(max_align_t) unsigned char main_stack[64 * 1024];
 static _Atomic uintptr_t main_stack_base, main_stack_size;
 static _Atomic int record_fd = -1;
 
+#if defined(__clang__) || defined(__GNUC__)
+/* The record's address must be on the signal stack, including in ASan builds. */
+__attribute__((no_sanitize_address))
+#endif
 static void record_host_fault(int signo, siginfo_t *info, void *context)
 {
     (void)context;

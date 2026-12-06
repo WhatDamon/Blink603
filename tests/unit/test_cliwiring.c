@@ -41,6 +41,7 @@ static void test_ide_slowide_default(void)
 
     CHECK_EQ(m.ide[0].slowide, 0);
     CHECK_EQ(m.ide[1].slowide, 0);
+    machine_free(&m);
 }
 
 static void test_ide_slowide_settable(void)
@@ -64,6 +65,7 @@ static void test_ide_slowide_settable(void)
      */
     ide_reset(&m.ide[0]);
     CHECK_EQ(m.ide[0].slowide, 0);
+    machine_free(&m);
 }
 
 /* The payload and host-dependent options are covered by their own harnesses. */
@@ -80,6 +82,7 @@ static void test_machine_ide_array_bounds(void)
 
     CHECK_EQ(m.ide_media[0].blocks, 0);
     CHECK_EQ(m.ide_media[1].blocks, 0);
+    machine_free(&m);
 }
 
 int main(void)

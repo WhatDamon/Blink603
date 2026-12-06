@@ -11,6 +11,8 @@ foreach(name IN LISTS unit_tests)
     add_test(NAME ${name} COMMAND test_${name})
 endforeach()
 set_tests_properties(${unit_tests} PROPERTIES LABELS unit TIMEOUT 30)
+# Keep each large machine fixture on its own stack frame, including under ASan.
+target_compile_options(test_machine PRIVATE -fno-inline-functions)
 if(SDL3_FOUND)
     target_link_libraries(test_plat PRIVATE ZLIB::ZLIB)
 endif()

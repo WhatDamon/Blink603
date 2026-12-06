@@ -14,7 +14,7 @@ function(verify_macos_deployment_target app target)
         endif()
 
         file(RELATIVE_PATH member "${app}" "${binary}")
-        execute_process(COMMAND /usr/bin/xcrun lipo -verify_arch ${architectures} "${binary}"
+        execute_process(COMMAND /usr/bin/xcrun lipo "${binary}" -verify_arch ${architectures}
                         RESULT_VARIABLE arch_result)
         if(NOT arch_result EQUAL 0)
             message(FATAL_ERROR "${member} must contain the application architectures: ${architectures}.")
