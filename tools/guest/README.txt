@@ -18,6 +18,10 @@ Restore that copy from Terminal with the following command.
 
     sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo --rollback
 
+SETUP also offers Remove for installed display drivers. After removing
+bbvideo, select a working display adapter before booting again. After
+removing Voodoo, disable the Voodoo accelerator.
+
 bbvideo needs the BeOS PowerPC development tools or a disc with
 DRIVERS/BBVIDEO/BBVIDEO.BIN. Choose a preset in Preferences > Screen.
 Preview Release 2 offers 8- and 32-bit color.

@@ -233,6 +233,9 @@ def test_bbvideo_install(root, work):
     assert not installed.exists()
     binary.write_bytes(b"replacement add-on")
     assert run("bbvideo").returncode == 0
+    assert run("bbvideo", "--remove").returncode == 0
+    assert not installed.exists()
+    assert run("bbvideo").returncode == 0
     binary.unlink()
     assert run("bbvideo", "--upgrade").returncode != 0
     assert installed.read_bytes() == b"replacement add-on"
@@ -287,6 +290,19 @@ def test_voodoo_install(root, work):
     assert (installed / "LICENSE-3DFX.txt").is_file()
     assert (installed / "opengl" / "COPYRIGHT-Mesa.txt").is_file()
     assert not (installed / "opengl" / "demos").exists()
+    args = ["sh", str(script), "voodoo"]
+    env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config))
+    assert subprocess.run(args + ["--status"], capture_output=True, text=True,
+                          timeout=15, env=env).stdout == "installed\n"
+    changed = config / "lib" / "libMesaGL.so"
+    original = changed.read_bytes()
+    changed.write_bytes(b"user replacement")
+    assert subprocess.run(args + ["--remove"], capture_output=True, timeout=15, env=env).returncode != 0
+    assert (driver / "bin" / "thdfx").is_file()
+    changed.write_bytes(original)
+    assert subprocess.run(args + ["--remove"], capture_output=True, timeout=15, env=env).returncode == 0
+    assert not installed.exists() and not (driver / "dev" / "thdfx").is_symlink()
+    assert not changed.exists()
 
 
 if __name__ == "__main__":

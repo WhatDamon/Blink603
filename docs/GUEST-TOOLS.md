@@ -27,6 +27,12 @@ and restart BeOS. Use `sh /BLINK603_TOOLS/SCRIPTS/INSTALL.SH bbvideo --rollback`
 to restore the previous add-on from Terminal. The installer saves the backup
 under `/boot/home/config/blink603-tools/`.
 
+**SETUP → Display** also offers **Remove** for installed drivers. Restore
+any bbvideo backup before removing a Guest Tools copy of bbvideo, then
+select a working display adapter for the next boot. After removing Voodoo,
+disable the Voodoo accelerator. Voodoo removal checks the installed files
+against the disc and stops if any file has been replaced.
+
 If the installer is unavailable, select **Choose Installer…** and open a
 Blink603 Guest Tools disc image. Blink603 remembers it for future use.
 New PowerPC instances include a CD drive. If an existing instance needs one,

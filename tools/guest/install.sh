@@ -4,7 +4,7 @@ set -e
 
 action=install
 case "$#:${1:-}:${2:-}" in
-    1:bbvideo:|2:bbvideo:--upgrade|2:bbvideo:--rollback|2:bbvideo:--status)
+    1:bbvideo:|2:bbvideo:--upgrade|2:bbvideo:--rollback|2:bbvideo:--remove|2:bbvideo:--status)
         component=bbvideo
         member=bebox-tools/bbvideo
         if [ "$#" = 2 ]; then action=${2#--}; fi
@@ -14,10 +14,10 @@ case "$#:${1:-}:${2:-}" in
         component=bridge
         action=${2#--}
         ;;
-    1:voodoo:|2:voodoo:--status)
+    1:voodoo:|2:voodoo:--remove|2:voodoo:--status)
         component=voodoo
         member=bebox-tools/3dfx-beos-ppc-1.0
-        if [ "$#" = 2 ]; then action=status; fi
+        if [ "$#" = 2 ]; then action=${2#--}; fi
         ;;
     *) echo "Usage: sh INSTALL.SH bbvideo|voodoo|bridge [option]" >&2
        echo "Guest Daemon: --status, --install, --start, --stop, --enable-autostart, --disable-autostart, --remove." >&2
@@ -37,10 +37,15 @@ find_cd_file()
     return 1
 }
 
+config=/boot/home/config
+root=$config/blink603-tools
 archive=
 if [ "$component" = voodoo ]; then
     if archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
-        if [ "$action" = status ]; then echo available; exit 0; fi
+        if [ "$action" = status ]; then
+            if [ -d "$root/voodoo" ]; then echo installed; else echo available; fi
+            exit 0
+        fi
     else
         if [ "$action" = status ]; then echo unavailable; exit 0; fi
         echo "This Guest Tools CD does not contain the Voodoo tools." >&2
@@ -48,9 +53,8 @@ if [ "$component" = voodoo ]; then
     fi
 fi
 
-config=/boot/home/config
-root=$config/blink603-tools
 target=$config/add-ons/app_server/bbvideo
+bbvideo_record=$root/bbvideo.installed
 
 bridge_target=$root/Bridge
 bridge_startup=$config/boot/UserBootscript
@@ -197,6 +201,7 @@ if ! mkdir "$lock"; then
 fi
 installed=
 changed=
+removed=
 succeeded=no
 cleanup()
 {
@@ -209,7 +214,10 @@ cleanup()
                 rm -f "$restore" || return 1
             fi
         done
-        for path in $installed; do rm -f "$path"; done
+        for path in $removed; do
+            mv -f "$lock/removed/$path" "$config/$path" || return 1
+        done
+        for path in $installed; do rm -f "$config/$path"; done
     fi
     rm -rf "$lock"
 }
@@ -291,13 +299,40 @@ if [ "$component" = bridge ]; then
     exit 0
 fi
 
+remove_installed_file()
+{
+    mkdir -p "$lock/removed/$(dirname "$1")"
+    mv "$config/$1" "$lock/removed/$1"
+    removed="$1 $removed"
+}
+
+if [ "$component" = bbvideo ] && [ "$action" = remove ]; then
+    check_regular "$target"
+    previous_bbvideo
+    if [ -n "$previous" ]; then
+        echo "Restore the previous bbvideo add-on first." >&2
+        exit 1
+    fi
+    if ! cmp -s "$target" "$bbvideo_record"; then
+        if ! binary=$(find_cd_file DRIVERS/BBVIDEO/BBVIDEO.BIN) || ! cmp -s "$target" "$binary"; then
+            echo "Could not verify that this bbvideo add-on belongs to Blink603 Guest Tools." >&2
+            exit 1
+        fi
+    fi
+    remove_installed_file add-ons/app_server/bbvideo
+    if [ -f "$bbvideo_record" ]; then remove_installed_file blink603-tools/bbvideo.installed; fi
+    succeeded=yes
+    echo "bbvideo removed. Shut down BeOS and select a working display adapter before booting again."
+    exit 0
+fi
+
 if [ "$action" = rollback ]; then
     previous_bbvideo
     if [ ! -f "$target" ] || [ -L "$target" ] || [ -z "$previous" ]; then
         echo "No previous bbvideo add-on is available to restore." >&2
         exit 1
     fi
-    cp -p "$previous" "$lock/bbvideo.restore"
+    copy_preserving_metadata "$previous" "$lock/bbvideo.restore"
     mv -f "$lock/bbvideo.restore" "$target"
     succeeded=yes
     if ! rm "$previous"; then
@@ -315,6 +350,10 @@ if [ "$action" = install ] && [ "$component" = voodoo ] &&
 fi
 driver=$lock/$member
 if [ "$component" = voodoo ]; then
+    if [ "$action" = remove ] && { [ ! -d "$root/voodoo" ] || [ -L "$root/voodoo" ]; }; then
+        echo "No managed Voodoo installation was found." >&2
+        exit 1
+    fi
     gunzip -t "$archive"
     # BeOS tar needs parent directories when extracting individual members.
     mkdir -p "$driver/driver" "$driver/lib/voodoo1" "$driver/opengl/lib" "$driver/tests/voodoo1"
@@ -340,7 +379,7 @@ install_file()
 {
     mkdir -p "$(dirname "$2")"
     check_destination "$2"
-    installed="$installed $2"
+    installed="${2#"$config"/} $installed"
     chmod "$3" "$1"
     mv "$1" "$2"
 }
@@ -353,6 +392,41 @@ copy_cd_source()
     fi
     echo "$1 is missing from the guest tools CD." >&2
     return 1
+}
+
+voodoo_files()
+{
+    if [ "$action" = remove ]; then
+        link=$config/add-ons/kernel/drivers/dev/thdfx
+        if [ -e "$link" ] || [ -L "$link" ]; then
+            if [ ! -L "$link" ] || ! cmp -s "$link" "$driver/driver/thdfx"; then
+                echo "The Voodoo device link has changed: $link" >&2
+                exit 1
+            fi
+        fi
+    fi
+    while read -r source_path destination_path; do
+        destination=$config/$destination_path
+        if [ "$action" = remove ]; then
+            if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then continue; fi
+            if [ -L "$destination" ] || ! cmp -s "$driver/$source_path" "$destination"; then
+                echo "An installed Voodoo file has changed: $destination" >&2
+                exit 1
+            fi
+        else
+            check_destination "$destination"
+        fi
+    done < "$lock/voodoo-files"
+    if [ "$action" = remove ] && [ -L "$link" ]; then
+        remove_installed_file add-ons/kernel/drivers/dev/thdfx
+    fi
+    while read -r source_path destination_path; do
+        if [ "$action" = remove ]; then
+            if [ -f "$config/$destination_path" ]; then remove_installed_file "$destination_path"; fi
+        else
+            install_file "$driver/$source_path" "$config/$destination_path" 755
+        fi
+    done < "$lock/voodoo-files"
 }
 
 case "$component" in
@@ -388,7 +462,7 @@ case "$component" in
             fi
             cp "$binary" "$lock/bbvideo.new" && chmod 755 "$lock/bbvideo.new" || exit 1
             if ! cmp -s "$binary" "$target"; then
-                cp -p "$target" "$lock/bbvideo.old"
+                copy_preserving_metadata "$target" "$lock/bbvideo.old"
                 mv -f "$lock/bbvideo.old" "$backup"
             else
                 succeeded=yes
@@ -402,27 +476,34 @@ case "$component" in
         fi
         mkdir -p "$(dirname "$target")"
         chmod 755 "$binary"
+        check_regular "$bbvideo_record"
+        cp "$binary" "$lock/bbvideo.record"
         mv "$binary" "$target"
+        installed="add-ons/app_server/bbvideo $installed"
+        mv -f "$lock/bbvideo.record" "$bbvideo_record"
         ;;
     voodoo)
-        drivers=$config/add-ons/kernel/drivers
-        lib=$config/lib
-        bin=$config/bin
-        for path in "$drivers/bin/thdfx" "$drivers/dev/thdfx" "$lib/lib3DfxGlide2X.so" \
-                    "$lib/libMesaGL.so" "$lib/libMesaGLU.so" "$lib/voodoo/libGL.so" \
-                    "$bin/glidereset" "$bin/voodoo"; do
-            check_destination "$path"
-        done
-        install_file "$driver/driver/thdfx" "$drivers/bin/thdfx" 755
-        install_file "$driver/lib/voodoo1/lib3DfxGlide2X.so" "$lib/lib3DfxGlide2X.so" 755
-        install_file "$driver/opengl/lib/libMesaGL.so" "$lib/libMesaGL.so" 755
-        install_file "$driver/opengl/lib/libMesaGLU.so" "$lib/libMesaGLU.so" 755
-        install_file "$driver/opengl/lib/libGL.so" "$lib/voodoo/libGL.so" 755
-        install_file "$driver/tests/voodoo1/glidereset" "$bin/glidereset" 755
-        install_file "$driver/opengl/voodoo" "$bin/voodoo" 755
-        mkdir -p "$drivers/dev"
-        ln -s ../bin/thdfx "$drivers/dev/thdfx"
-        installed="$installed $drivers/dev/thdfx"
+        cat > "$lock/voodoo-files" <<'EOF'
+driver/thdfx add-ons/kernel/drivers/bin/thdfx
+lib/voodoo1/lib3DfxGlide2X.so lib/lib3DfxGlide2X.so
+opengl/lib/libMesaGL.so lib/libMesaGL.so
+opengl/lib/libMesaGLU.so lib/libMesaGLU.so
+opengl/lib/libGL.so lib/voodoo/libGL.so
+tests/voodoo1/glidereset bin/glidereset
+opengl/voodoo bin/voodoo
+EOF
+        link=$config/add-ons/kernel/drivers/dev/thdfx
+        if [ "$action" = install ]; then check_destination "$link"; fi
+        voodoo_files
+        if [ "$action" = remove ]; then
+            remove_installed_file blink603-tools/voodoo
+            succeeded=yes
+            echo "Voodoo removed. Shut down BeOS and disable the Voodoo accelerator."
+            exit 0
+        fi
+        mkdir -p "$(dirname "$link")"
+        ln -s ../bin/thdfx "$link"
+        installed="add-ons/kernel/drivers/dev/thdfx $installed"
         ;;
 esac
 

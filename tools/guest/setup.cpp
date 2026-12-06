@@ -134,15 +134,21 @@ int main()
     if (component <= 0) return 0;
     if (component == 2) return ManageDaemon(command, message, sizeof message);
 
-    const bool hasVoodoo = RunInstaller(command, " voodoo --status", message, sizeof message) &&
-        strcmp(message, "available\n") == 0;
+    const bool voodooInstalled = RunInstaller(command, " voodoo --status", message, sizeof message) &&
+        strcmp(message, "installed\n") == 0;
+    const bool hasVoodoo = voodooInstalled || strcmp(message, "available\n") == 0;
     const int driver = Alert("Choose a display driver.", "Cancel", "bbvideo", hasVoodoo ? "Voodoo" : 0);
     if (driver <= 0) return 0;
     if (driver == 2) {
-        if (Alert("Install the experimental Voodoo driver?", "Cancel", "Install") != 1)
-            return 0;
-        const bool ok = RunInstaller(command, " voodoo", message, sizeof message);
-        Alert(*message ? message : "Could not install the Voodoo driver.", "Close", 0, 0,
+        if (voodooInstalled) {
+            if (Alert("Remove the installed Voodoo driver?", "Cancel", "Remove") != 1) return 0;
+        } else {
+            if (Alert("Voodoo is experimental. Tests on BeOS R4.5.2 and R5.0.3 produced black frames.",
+                      "Cancel", "Install") != 1) return 0;
+        }
+        const bool ok = RunInstaller(command, voodooInstalled ? " voodoo --remove" : " voodoo",
+                                     message, sizeof message);
+        Alert(*message ? message : "Could not change the Voodoo installation.", "Close", 0, 0,
               ok ? B_INFO_ALERT : B_STOP_ALERT);
         return ok ? 0 : 1;
     }
@@ -164,9 +170,11 @@ int main()
         if (button <= 0) return 0;
         action = button == 1 ? " bbvideo --rollback" : " bbvideo --upgrade";
     } else if (strcmp(message, "installed\n") == 0) {
-        if (Alert("bbvideo is installed. Updating saves a copy of the current driver.", "Cancel", "Update") != 1)
-            return 0;
-        action = " bbvideo --upgrade";
+        const int button = Alert("Manage the installed bbvideo driver.", "Cancel", "Remove", "Update");
+        if (button <= 0) return 0;
+        if (button == 1 && Alert("Remove bbvideo? Select a working display adapter before the next boot.",
+                                 "Cancel", "Remove") != 1) return 0;
+        action = button == 1 ? " bbvideo --remove" : " bbvideo --upgrade";
     } else {
         Alert("The installation status is unrecognized.", "Close", 0, 0, B_STOP_ALERT);
         return 1;
