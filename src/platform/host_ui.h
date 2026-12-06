@@ -38,6 +38,7 @@ typedef enum {
     HOST_UI_COPY_SCREENSHOT,
     HOST_UI_GUEST_CLIPBOARD, HOST_UI_SEND_GUEST_TEXT,
     HOST_UI_MACHINE_MENU, HOST_UI_DISPLAY_MENU, HOST_UI_TOOLS_MENU, HOST_UI_MENU_BACK,
+    HOST_UI_GUEST_SHUTDOWN,
     HOST_UI_ACTION_COUNT
 } host_ui_action;
 
@@ -57,6 +58,7 @@ typedef struct {
     int settings_enabled;
     int cd_enabled;
     int powered_off;
+    int guest_shutdown_available;
     int guest_clipboard_available, guest_clipboard_online, guest_clipboard_sync, guest_clipboard_busy;
     int fast, mouse_captured, fullscreen;
     host_ui_action hover;

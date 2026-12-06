@@ -177,6 +177,7 @@ typedef struct {
 
     int       stop;
     int       restart_requested;
+    unsigned  kbc_reset_count;
 
     /* Fractional PIT input tick, with clock_hz as the denominator. */
     uint32_t  pit_phase;

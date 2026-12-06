@@ -35,6 +35,8 @@ status. Run DIAGNOSE --print to show the same report in Terminal.
 On discs with SERVICES/BRIDGE, choose Guest Daemon in SETUP.
 Open Guest Tools in the Blink603 machine menu to send text to BeOS
 or turn on Clipboard Sync for the current instance.
+For a normal shutdown, choose Machine > Shut Down BeOS in the machine
+menu. Wait for BeOS to say it is safe to turn off before using Power Off.
 
 SOURCE contains the source and build files grouped by component.
 

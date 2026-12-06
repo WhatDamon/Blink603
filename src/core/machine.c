@@ -1405,6 +1405,7 @@ static void mach_kbc_reset_cpu(machine *m)
 {
     if (!m->kbc.reset_requested) return;
     m->kbc.reset_requested = 0;
+    ++m->kbc_reset_count;
     mach_cpu_soft_reset(&m->cpu, 0);
     fputs("kbc: system reset requested\n", stderr);
 }

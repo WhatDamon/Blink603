@@ -150,6 +150,11 @@ static void test_toolbar(void)
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_ROOT, 180, 155), HOST_UI_TOOLS_MENU);
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_ROOT, 180, 177), HOST_UI_NONE);
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_MACHINE, 180, 67), HOST_UI_SPEED);
+    CHECK_EQ(host_ui_menu_hit(HOST_MENU_MACHINE, 180, 131), HOST_UI_GUEST_SHUTDOWN);
+    CHECK(!host_ui_action_enabled(HOST_UI_GUEST_SHUTDOWN, &status));
+    status.guest_shutdown_available = 1;
+    CHECK(host_ui_action_enabled(HOST_UI_GUEST_SHUTDOWN, &status));
+    status.guest_shutdown_available = 0;
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_DISPLAY, 180, 45), HOST_UI_MENU_BACK);
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_DISPLAY, 180, 67), HOST_UI_SCALE_FIT);
     CHECK_EQ(host_ui_menu_hit(HOST_MENU_DISPLAY, 180, 89), HOST_UI_SCALE_INTEGER);

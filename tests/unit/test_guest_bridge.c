@@ -22,6 +22,66 @@ static int guest_read(guest_bridge *bridge, guest_link_frame *frame)
     return 0;
 }
 
+static void test_shutdown(void)
+{
+    guest_bridge host;
+    guest_link_frame outbound = {0};
+    guest_bridge_init(&host, 27);
+    guest_send(&host, GUEST_LINK_DISCOVER, 7, 0, NULL, 0);
+    guest_bridge_step(&host, 100, 0);
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_HELLO);
+    const unsigned session = outbound.session;
+    guest_send(&host, GUEST_LINK_READY, session, outbound.sequence, NULL, 0);
+    CHECK(!guest_bridge_shutdown(&host));
+    guest_send(&host, GUEST_LINK_DISCOVER, 7, GUEST_LINK_CAP_SHUTDOWN, NULL, 0);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, session, 1, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_IDLE);
+    CHECK(guest_bridge_shutdown(&host));
+    CHECK(!guest_bridge_shutdown(&host));
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_SHUTDOWN);
+    const unsigned request = outbound.sequence;
+    guest_send(&host, GUEST_LINK_ACK, session, request, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_ACCEPTED);
+    guest_bridge_step(&host, 6000, 0);
+    CHECK(!host.online && host.shutdown == GUEST_SHUTDOWN_ACCEPTED);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, session + 1, request, NULL, 0);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, session, request + 1, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_ACCEPTED);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, session, request, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_FINISHING);
+    guest_send(&host, GUEST_LINK_DISCOVER, 8, GUEST_LINK_CAP_SHUTDOWN, NULL, 0);
+    guest_bridge_step(&host, 6200, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_IDLE);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, session, request, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_IDLE);
+
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_HELLO);
+    guest_send(&host, GUEST_LINK_READY, outbound.session, outbound.sequence, NULL, 0);
+    CHECK(guest_bridge_shutdown(&host));
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_SHUTDOWN);
+    guest_send(&host, GUEST_LINK_REJECT, outbound.session, outbound.sequence, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_REJECTED);
+    CHECK(guest_bridge_shutdown(&host));
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_SHUTDOWN);
+    guest_bridge_step(&host, 30000, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_UNCONFIRMED);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, outbound.session, outbound.sequence, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_UNCONFIRMED);
+
+    guest_send(&host, GUEST_LINK_DISCOVER, 8, GUEST_LINK_CAP_SHUTDOWN, NULL, 0);
+    guest_bridge_step(&host, 31000, 0);
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_HELLO);
+    guest_send(&host, GUEST_LINK_READY, outbound.session, outbound.sequence, NULL, 0);
+    CHECK(guest_bridge_shutdown(&host));
+    CHECK(guest_read(&host, &outbound) == GUEST_LINK_SHUTDOWN);
+    guest_send(&host, GUEST_LINK_ACK, outbound.session, outbound.sequence, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_ACCEPTED);
+    guest_bridge_restart(&host);
+    CHECK(!host.online && host.shutdown == GUEST_SHUTDOWN_IDLE);
+    guest_send(&host, GUEST_LINK_SHUTDOWN_FINISH, outbound.session, outbound.sequence, NULL, 0);
+    CHECK(host.shutdown == GUEST_SHUTDOWN_IDLE);
+}
+
 int main(void)
 {
     static const unsigned char sample[] = "中文テスト 한글";
@@ -59,5 +119,6 @@ int main(void)
     CHECK(!host.online);
     guest_send(&host, GUEST_LINK_TEXT, session, 18, sample, sizeof sample - 1);
     CHECK(!host.incoming_length);
+    test_shutdown();
     return failures != 0;
 }

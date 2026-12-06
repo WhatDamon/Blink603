@@ -51,6 +51,9 @@ target=$config/add-ons/app_server/bbvideo
 
 bridge_target=$root/Bridge
 bridge_startup=$config/boot/UserBootscript
+bridge_finish=$config/boot/UserShutdownFinishScript
+bridge_finish_begin='# BEGIN Blink603 Guest Daemon shutdown'
+bridge_finish_end='# END Blink603 Guest Daemon shutdown'
 bridge_begin='# BEGIN Blink603 Clipboard Service'
 bridge_end='# END Blink603 Clipboard Service'
 
@@ -64,6 +67,20 @@ if [ "$component" = bridge ] && [ "$action" = status ]; then
     fi
     exit 0
 fi
+
+copy_boot_script()
+{
+    if [ -f "$1" ]; then
+        awk -v begin="$3" -v end="$4" '
+            $0 == begin { if (in_block) bad=1; in_block=1; next }
+            $0 == end { if (!in_block) bad=1; in_block=0; next }
+            !in_block { print }
+            END { if (in_block || bad) exit 1 }
+        ' "$1" > "$2"
+    else
+        : > "$2"
+    fi
+}
 
 previous_bbvideo()
 {
@@ -112,7 +129,7 @@ if [ "$component" = bridge ]; then
         echo "This Guest Tools CD does not contain the guest daemon." >&2
         exit 1
     fi
-    for path in "$bridge_target" "$bridge_startup"; do
+    for path in "$bridge_target" "$bridge_startup" "$bridge_finish"; do
         if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
             echo "An existing file blocks installation: $path" >&2
             exit 1
@@ -123,16 +140,11 @@ if [ "$component" = bridge ]; then
     if command -v addattr >/dev/null 2>&1; then
         addattr -t int BEOS:APP_FLAGS 4 "$lock/Bridge"
     fi
-    if [ -f "$bridge_startup" ]; then
-        awk -v begin="$bridge_begin" -v end="$bridge_end" '
-            $0 == begin { if (in_block) bad=1; in_block=1; next }
-            $0 == end { if (!in_block) bad=1; in_block=0; next }
-            !in_block { print }
-            END { if (in_block || bad) exit 1 }
-        ' "$bridge_startup" > "$lock/UserBootscript"
-    else
-        : > "$lock/UserBootscript"
-    fi
+    copy_boot_script "$bridge_startup" "$lock/UserBootscript" "$bridge_begin" "$bridge_end"
+    copy_boot_script "$bridge_finish" "$lock/UserShutdownFinishScript" "$bridge_finish_begin" "$bridge_finish_end"
+    printf '%s\n' "$bridge_finish_begin" \
+        '"/boot/home/config/blink603-tools/Bridge" --shutdown-finish >/dev/null 2>&1 || :' \
+        "$bridge_finish_end" >> "$lock/UserShutdownFinishScript"
     if [ "$action" = autostart ]; then
         printf '%s\n' "$bridge_begin" \
             '"/boot/home/config/blink603-tools/Bridge" </dev/null >/dev/null 2>&1 &' \
@@ -140,6 +152,7 @@ if [ "$component" = bridge ]; then
     fi
     mkdir -p "$config/boot"
     mv -f "$lock/Bridge" "$bridge_target"
+    mv -f "$lock/UserShutdownFinishScript" "$bridge_finish"
     if [ "$action" = autostart ] || [ -f "$bridge_startup" ]; then
         mv -f "$lock/UserBootscript" "$bridge_startup"
     fi

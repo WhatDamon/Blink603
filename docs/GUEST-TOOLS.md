@@ -58,6 +58,21 @@ not be enabled. **Clipboard Offline** indicates that BeOS has yet to
 connect. Use an instance with serial port 2 available when installing the
 daemon.
 
+## Shut down BeOS
+
+Install or update **Guest Daemon** from the tools disc. Once the daemon is
+connected, choose **Machine menu → Machine → Shut Down BeOS…** and confirm.
+BeOS can ask you to save changes or cancel the shutdown. When BeOS displays
+its safe-to-turn-off message, use Blink603's power button and confirm
+**Power Off**. The same power button works after a shutdown started inside
+BeOS.
+
+The installer adds a notification to `UserShutdownFinishScript`. Blink603
+uses it to show that a shutdown it requested is in its final stage. At this
+stage, wait for BeOS to confirm that it is safe to turn off the computer.
+If the request times out, check the BeOS window. A guest restart clears the
+pending request.
+
 ## Disc layout
 
 `SETUP`, `DIAGNOSE`, and `README.TXT` are at the root of the disc. The

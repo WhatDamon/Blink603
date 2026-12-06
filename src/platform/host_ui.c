@@ -204,7 +204,8 @@ static const struct chrome_button chrome_buttons[] = {
 static const host_ui_action menu_actions[][HOST_UI_MENU_MAX_ROWS] = {
     [HOST_MENU_ROOT] = {HOST_UI_SETTINGS, HOST_UI_HARDWARE, HOST_UI_SUSPEND,
                         HOST_UI_MACHINE_MENU, HOST_UI_DISPLAY_MENU, HOST_UI_TOOLS_MENU},
-    [HOST_MENU_MACHINE] = {HOST_UI_MENU_BACK, HOST_UI_SPEED, HOST_UI_MUTE, HOST_UI_CTRL_ALT_DELETE},
+    [HOST_MENU_MACHINE] = {HOST_UI_MENU_BACK, HOST_UI_SPEED, HOST_UI_MUTE, HOST_UI_CTRL_ALT_DELETE,
+                           HOST_UI_GUEST_SHUTDOWN},
     [HOST_MENU_DISPLAY] = {HOST_UI_MENU_BACK, HOST_UI_SCALE_FIT, HOST_UI_SCALE_INTEGER,
                            HOST_UI_SCALE_ORIGINAL, HOST_UI_COPY_SCREENSHOT},
     [HOST_MENU_TOOLS] = {HOST_UI_MENU_BACK, HOST_UI_INSTALL_GUEST_TOOLS,
@@ -239,6 +240,7 @@ host_ui_action host_ui_hit(unsigned width, int x, int y)
 int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
 {
     if (action == HOST_UI_NONE) return 0;
+    if (action == HOST_UI_GUEST_SHUTDOWN) return s->guest_shutdown_available && !s->paused && !s->powered_off;
     if (action == HOST_UI_TOOLS_MENU) return !s->hobbit && !s->powered_off && s->settings_enabled;
     if (action == HOST_UI_MACHINE_MENU) return !s->powered_off && s->settings_enabled;
     if (action == HOST_UI_DISPLAY_MENU || action == HOST_UI_MENU_BACK) return !s->powered_off;
@@ -269,6 +271,7 @@ int host_ui_action_enabled(host_ui_action action, const host_ui_status *s)
 static const char *chrome_label(host_ui_action action, const host_ui_status *s)
 {
     switch (action) {
+    case HOST_UI_GUEST_SHUTDOWN: return "Shut Down BeOS...";
     case HOST_UI_POWER: return s->powered_off ? "Start Blink603" : "Power off";
     case HOST_UI_PAUSE: return s->paused ? "Resume" : "Pause";
     case HOST_UI_RESET: return "Restart";

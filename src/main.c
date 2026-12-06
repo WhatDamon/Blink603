@@ -534,6 +534,7 @@ static int g_managed_instance;
 enum { GUEST_BRIDGE_UART = 1 };
 static guest_bridge g_bridge;
 static int g_bridge_available, g_bridge_sync;
+static unsigned g_bridge_kbc_resets;
 static int g_clipboard_baseline;
 static uint64_t g_clipboard_poll;
 static char g_clipboard_seen[GUEST_LINK_TEXT_LIMIT + 1];
@@ -644,6 +645,32 @@ static void bebox_guest_send_text(machine *m)
         m->stop = 1;
     }
     bebox_reset_pacing(m);
+}
+
+static void bebox_guest_shutdown(machine *m)
+{
+    if (g_paused || !guest_bridge_can_shutdown(&g_bridge)) return;
+    plat_audio_pause(1);
+    const int answer = plat_video_offer("Shut Down BeOS",
+        "BeOS will close its applications. When BeOS says it is safe to turn off the computer, "
+        "choose Power Off in Blink603.", "Shut Down", "Cancel", NULL);
+    plat_audio_pause(g_paused);
+    bebox_reset_pacing(m);
+    if (answer == 1 && !guest_bridge_shutdown(&g_bridge))
+        bebox_guest_notice("Guest daemon busy. Try again.");
+}
+
+static const char *bebox_shutdown_notice(void)
+{
+    switch (g_bridge.shutdown) {
+    case GUEST_SHUTDOWN_IDLE: return NULL;
+    case GUEST_SHUTDOWN_REQUESTED: return "Requesting shutdown...";
+    case GUEST_SHUTDOWN_ACCEPTED: return "BeOS is shutting down...";
+    case GUEST_SHUTDOWN_FINISHING: return "Wait for BeOS to confirm power off";
+    case GUEST_SHUTDOWN_REJECTED: return "BeOS shutdown request rejected";
+    case GUEST_SHUTDOWN_UNCONFIRMED: return "Check the BeOS shutdown screen";
+    }
+    return NULL;
 }
 
 static void bebox_capture_screenshot(machine *m, int copy);
@@ -887,6 +914,10 @@ static void bebox_host_action(void *user, host_ui_action action)
     case HOST_UI_CTRL_ALT_DELETE:
         if (g_live_enabled) kbc_ctrl_alt_delete(&m->kbc);
         break;
+    case HOST_UI_GUEST_SHUTDOWN:
+        bebox_guest_shutdown(m);
+        if (!m->stop) bebox_present_frame(m);
+        break;
     case HOST_UI_POWER:
         if (g_live_enabled) {
             plat_audio_pause(1);
@@ -1090,6 +1121,11 @@ static void bebox_bridge_service(void)
 static void bebox_poll_input(void *user)
 {
     machine *m = user;
+    if (g_bridge_available && g_bridge_kbc_resets != m->kbc_reset_count) {
+        guest_bridge_restart(&g_bridge);
+        g_bridge_kbc_resets = m->kbc_reset_count;
+        g_clipboard_baseline = 0;
+    }
     machine_uart_poll_host(m);
     if (g_joystick) plat_joystick_poll(g_joystick, bebox_joystick_sample, m);
     const uint64_t input_clocks = g_input_prior_clocks + m->run_clocks - g_input_epoch_clocks;
@@ -1369,6 +1405,7 @@ static void bebox_present_frame(void *user)
             .audio_enabled = g_host_audio_enabled,
             .settings_enabled = g_live_enabled,
             .cd_enabled = g_live_enabled,
+            .guest_shutdown_available = g_bridge_available && guest_bridge_can_shutdown(&g_bridge),
             .guest_clipboard_available = g_bridge_available,
             .guest_clipboard_online = g_bridge.online,
             .guest_clipboard_busy = g_bridge.pending != 0,
@@ -1377,7 +1414,7 @@ static void bebox_present_frame(void *user)
             .fullscreen = plat_video_is_fullscreen(),
             .panel_leds = machine_sample_panel_leds(m),
             .notice = now < g_screenshot_expiry ?
-                g_screenshot_notice : NULL,
+                g_screenshot_notice : bebox_shutdown_notice(),
         };
         bebox_device_activity(m, now, &status);
         plat_video_unlock();
@@ -1454,6 +1491,7 @@ static int bebox_open_backends(const bebox_options *opt, machine *m, int restart
         const unsigned session = (unsigned)(plat_ticks_ns() ^ (uint64_t)getpid());
         guest_bridge_init(&g_bridge, session);
         g_bridge_available = 1;
+        g_bridge_kbc_resets = m->kbc_reset_count;
         g_bridge_sync = bebox_instance_clipboard_sync();
         g_guest_text[0] = 0;
         g_clipboard_seen[0] = 0;
@@ -1951,6 +1989,15 @@ typedef struct {
     bebox_disk floppy, ide[2];
     int has_scsi, has_floppy;
 } bebox_restart_media;
+
+static int bebox_sync_machine_disks(const machine *m)
+{
+    for (unsigned i = 0; i < SCSI_MAX_ID; ++i)
+        if (bebox_disk_sync(&m->scsi_media[i]) != 0) return -1;
+    for (unsigned i = 0; i < 2; ++i)
+        if (bebox_disk_sync(&m->ide_media[i]) != 0) return -1;
+    return bebox_disk_sync(&m->floppy_media);
+}
 
 static void bebox_retain_restart_media(bebox_restart_media *media, machine *m,
                                        int keep_fixed_disks, int keep_floppy)
@@ -3091,18 +3138,22 @@ run_machine:
         if (initial_budget != UINT64_MAX)
             remaining_budget = total_clocks < initial_budget ? initial_budget - total_clocks : 0;
         const char *restart_error = NULL;
+        if (m.restart_requested) g_power_off_requested = 0;
         if ((m.restart_requested || g_power_off_requested) && !g_stop_requested) {
-            if (m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0)
+            if (bebox_sync_machine_disks(&m) != 0)
+                restart_error = "Could not sync the disk images. The guest is still running.";
+            else if (m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0)
                 restart_error = "Could not save the shared folder. The guest is still running.";
             else if (bebox_save_nvram(&m.rtc) != 0)
                 restart_error = "Could not save NVRAM. The guest is still running.";
         }
         if (restart_error) {
             fprintf(stderr, "bebox: %s\n", restart_error);
+            const char *title = g_power_off_requested ? "Could not power off" : "Could not restart";
             m.stop = m.restart_requested = 0;
             g_hardware_restart = g_power_off_requested = 0;
             if (g_live_enabled)
-                    (void)plat_video_offer("Could not restart", restart_error, "OK", NULL, NULL);
+                (void)plat_video_offer(title, restart_error, "OK", NULL, NULL);
             plat_audio_pause(g_paused);
             if (!g_stop_requested && remaining_budget) goto run_machine;
         }

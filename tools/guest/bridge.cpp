@@ -1,35 +1,94 @@
-// Clipboard endpoint for BeOS PowerPC. Only the dedicated second serial port is used.
+// Guest Daemon endpoint for BeOS PowerPC on the second serial port.
 #include <Application.h>
 #include <Clipboard.h>
 #include <Message.h>
 #include <SerialPort.h>
 
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "guest_link.h"
+
+static const char shutdownRequest[] = "/boot/home/config/blink603-tools/ShutdownRequest";
+
+static bool OpenPort(BSerialPort& port)
+{
+    if (port.Open("serial2") < 0) return false;
+    port.SetBlocking(false);
+    port.SetDataRate(B_115200_BPS);
+    port.SetDataBits(B_DATA_BITS_8);
+    port.SetStopBits(B_STOP_BITS_1);
+    port.SetParityMode(B_NO_PARITY);
+    port.SetFlowControl(B_NOFLOW_CONTROL);
+    return true;
+}
+
+static bool SaveShutdownRequest(unsigned session, unsigned sequence)
+{
+    unlink(shutdownRequest);
+    const int fd = open(shutdownRequest, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return false;
+    char record[32];
+    const int length = sprintf(record, "%u %u\n", session, sequence);
+    const bool saved = write(fd, record, length) == length;
+    const bool closed = close(fd) == 0;
+    if (!saved || !closed) unlink(shutdownRequest);
+    return saved && closed;
+}
+
+// The finish script runs after BeOS has closed ordinary applications.
+static int ReportShutdownFinish()
+{
+    FILE* file = fopen(shutdownRequest, "r");
+    if (!file) return 0;
+    unsigned session = 0, sequence = 0;
+    const bool valid = fscanf(file, "%u %u", &session, &sequence) == 2 && session && sequence;
+    fclose(file);
+    unlink(shutdownRequest);
+    if (!valid) return 0;
+
+    BSerialPort port;
+    if (!OpenPort(port)) return 1;
+    unsigned char wire[GUEST_LINK_WIRE_LIMIT];
+    const size_t size = guest_link_encode(wire, GUEST_LINK_SHUTDOWN_FINISH, session, sequence, 0, 0);
+    size_t offset = 0;
+    const bigtime_t deadline = system_time() + 500000;
+    while (offset < size && system_time() < deadline) {
+        const ssize_t n = port.Write(wire + offset, size - offset);
+        if (n > 0) offset += n;
+        else snooze(10000);
+    }
+    if (offset == size) snooze(30000);
+    return offset == size ? 0 : 1;
+}
+
+static int32 RequestShutdown(void*)
+{
+    if (system("/bin/shutdown") != 0) return 1;
+    return 0;
+}
 
 class GuestBridge : public BApplication {
 public:
     GuestBridge()
         : BApplication("application/x-vnd.Blink603-Bridge"),
           opened(false), enabled(false), session(0), lastSequence(0),
-          outgoing(0), clipboardCount(0), lastHello(0), nextDiscovery(0), txSize(0), txOffset(0), replyType(0)
+          outgoing(0), clipboardCount(0), lastHello(0), nextDiscovery(0), txSize(0), txOffset(0),
+          replyType(0), shutdownSession(0), shutdownSequence(0), shutdownTime(0)
     {
         memset(&frame, 0, sizeof frame);
     }
 
     void ReadyToRun()
     {
-        if (port.Open("serial2") < 0) {
+        if (!OpenPort(port)) {
             PostMessage(B_QUIT_REQUESTED);
             return;
         }
-        port.SetBlocking(false);
-        port.SetDataRate(B_115200_BPS);
-        port.SetDataBits(B_DATA_BITS_8);
-        port.SetStopBits(B_STOP_BITS_1);
-        port.SetParityMode(B_NO_PARITY);
-        port.SetFlowControl(B_NOFLOW_CONTROL);
+        unlink(shutdownRequest);
         nonce = (unsigned)system_time();
         if (!nonce) nonce = 1;
         opened = true;
@@ -56,7 +115,7 @@ public:
             replyType = 0;
         }
         if (!txSize && system_time() >= nextDiscovery) {
-            txSize = guest_link_encode(tx, GUEST_LINK_DISCOVER, nonce, 0, 0, 0);
+            txSize = guest_link_encode(tx, GUEST_LINK_DISCOVER, nonce, GUEST_LINK_CAP_SHUTDOWN, 0, 0);
             nextDiscovery = system_time() + 1000000;
         }
         if (!txSize && enabled) PollClipboard();
@@ -104,6 +163,11 @@ private:
             Reply(GUEST_LINK_READY, frame.sequence);
             return;
         }
+        if (frame.type == GUEST_LINK_SHUTDOWN && session && frame.session == session &&
+            frame.sequence && !frame.length) {
+            StartShutdown(frame.sequence);
+            return;
+        }
         if (frame.type != GUEST_LINK_TEXT || !session || frame.session != session || !frame.sequence) return;
         if (frame.sequence == lastSequence) {
             Reply(GUEST_LINK_ACK, frame.sequence);
@@ -124,6 +188,33 @@ private:
         }
         be_clipboard->Unlock();
         Reply(committed ? GUEST_LINK_ACK : GUEST_LINK_REJECT, frame.sequence);
+    }
+
+    void StartShutdown(unsigned sequence)
+    {
+        if (shutdownSession == session && shutdownSequence == sequence) {
+            Reply(GUEST_LINK_ACK, sequence);
+            return;
+        }
+        if (shutdownTime && system_time() - shutdownTime < 20000000) {
+            Reply(GUEST_LINK_REJECT, sequence);
+            return;
+        }
+        if (!SaveShutdownRequest(session, sequence)) {
+            Reply(GUEST_LINK_REJECT, sequence);
+            return;
+        }
+        const thread_id thread = spawn_thread(RequestShutdown, "Blink603 shutdown", B_NORMAL_PRIORITY, 0);
+        if (thread < B_OK || resume_thread(thread) != B_OK) {
+            if (thread >= B_OK) kill_thread(thread);
+            unlink(shutdownRequest);
+            Reply(GUEST_LINK_REJECT, sequence);
+            return;
+        }
+        shutdownSession = session;
+        shutdownSequence = sequence;
+        shutdownTime = system_time();
+        Reply(GUEST_LINK_ACK, sequence);
     }
 
     void PollClipboard()
@@ -149,11 +240,14 @@ private:
     unsigned char tx[GUEST_LINK_WIRE_LIMIT];
     size_t txSize, txOffset;
     int replyType;
-    unsigned replySequence;
+    unsigned replySequence, shutdownSession, shutdownSequence;
+    bigtime_t shutdownTime;
 };
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--shutdown-finish") == 0)
+        return ReportShutdownFinish();
     GuestBridge app;
     app.Run();
     return 0;

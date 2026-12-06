@@ -104,6 +104,8 @@ def test_bridge_install(root, work):
     startup = config / "boot" / "UserBootscript"
     startup.parent.mkdir(parents=True)
     startup.write_bytes(b"# user commands\necho existing\n")
+    finish = startup.with_name("UserShutdownFinishScript")
+    finish.write_bytes(b"# user shutdown commands\necho finish\n")
     bridge = disc / "SERVICES" / "BRIDGE;1"
     bridge.parent.mkdir()
     bridge.write_bytes(b"synthetic guest application")
@@ -130,6 +132,14 @@ def test_bridge_install(root, work):
     run("--manual")
     assert run("--status").strip() == "installed"
     assert startup.read_bytes() == b"# user commands\necho existing\n"
+    assert finish.read_bytes().startswith(b"# user shutdown commands\necho finish\n")
+    assert finish.read_text().count("--shutdown-finish") == 1
+    saved_finish = finish.read_bytes()
+    finish.write_bytes(saved_finish + b"# BEGIN Blink603 Guest Daemon shutdown\n")
+    status = subprocess.run(["sh", str(script), "bridge", "--manual"],
+                            capture_output=True, timeout=10, env=env)
+    assert status.returncode != 0
+    assert finish.read_bytes() == saved_finish + b"# BEGIN Blink603 Guest Daemon shutdown\n"
 
 
 def test_bbvideo_install(root, work):
