@@ -105,41 +105,78 @@ def test_bridge_install(root, work):
     startup.parent.mkdir(parents=True)
     startup.write_bytes(b"# user commands\necho existing\n")
     finish = startup.with_name("UserShutdownFinishScript")
-    finish.write_bytes(b"# user shutdown commands\necho finish\n")
+    finish.write_bytes(b"#!/bin/sh\n# user shutdown commands\nexit 0\n")
+    finish.chmod(0o750)
     bridge = disc / "SERVICES" / "BRIDGE;1"
     bridge.parent.mkdir()
-    bridge.write_bytes(b"synthetic guest application")
+    bridge.write_text("""#!/bin/sh
+case "$1" in
+    --running) exit 1 ;;
+    --ready) exit 1 ;;
+    --shutdown-finish) touch "$BLINK603_TEST_FINISHED" ;;
+esac
+""")
     installer = (root / "tools" / "guest" / "install.sh").read_text()
-    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"'))
-    env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config))
+    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"')
+                      .replace("/boot/home/config/blink603-tools/Bridge",
+                               str(config / "blink603-tools" / "Bridge")))
+    finished = work / "reported-finish"
+    env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config), BLINK603_TEST_FINISHED=str(finished))
 
-    def run(*args):
-        result = subprocess.run(["sh", str(script), "bridge", *args],
-                                capture_output=True, text=True, timeout=10, env=env)
-        assert result.returncode == 0, result.stderr
-        return result.stdout
+    def run(*args, **extra_env):
+        return subprocess.run(["sh", str(script), "bridge", *args],
+                              capture_output=True, text=True, timeout=10, env=dict(env, **extra_env))
 
-    assert run("--status").strip() == "missing"
-    run("--autostart")
+    assert run("--status").stdout.strip() == "missing"
+    assert run("--install").returncode == 0
     installed = config / "blink603-tools" / "Bridge"
     assert installed.read_bytes() == bridge.read_bytes()
     assert installed.stat().st_mode & 0o111
     assert startup.read_bytes().startswith(b"# user commands\necho existing\n")
+    assert run("--enable-autostart").returncode == 0
+    assert run("--enable-autostart").returncode == 0
     assert startup.read_text().count("# BEGIN Blink603 Clipboard Service") == 1
-    run("--autostart")
-    assert startup.read_text().count("# BEGIN Blink603 Clipboard Service") == 1
-    assert run("--status").strip() == "autostart"
-    run("--manual")
-    assert run("--status").strip() == "installed"
+    assert run("--status").stdout.strip() == "autostart"
+    failed_start = run("--start")
+    assert failed_start.returncode != 0 and "did not start" in failed_start.stderr
+    assert run("--status").stdout.strip() == "autostart"
+    assert run("--disable-autostart").returncode == 0
+    assert run("--status").stdout.strip() == "installed"
     assert startup.read_bytes() == b"# user commands\necho existing\n"
-    assert finish.read_bytes().startswith(b"# user shutdown commands\necho finish\n")
+    assert finish.stat().st_mode & 0o777 == 0o750
+    assert finish.read_bytes().startswith(b"#!/bin/sh\n")
     assert finish.read_text().count("--shutdown-finish") == 1
+    subprocess.run(["sh", str(finish)], check=True, timeout=5, env=env)
+    assert finished.is_file()
+
+    # Failing to publish the final script restores the exact earlier files.
+    wrappers = work / "bridge-wrappers"
+    wrappers.mkdir()
+    move = wrappers / "mv"
+    move.write_text("""#!/bin/sh
+for last; do :; done
+case "$*:$last" in
+    */staged/*:*/UserBootscript) exit 71 ;;
+esac
+exec /bin/mv "$@"
+""")
+    move.chmod(0o755)
+    originals = tuple(path.read_bytes() for path in (installed, finish, startup))
+    bridge.write_bytes(b"replacement daemon")
+    assert run("--autostart", PATH=str(wrappers) + os.pathsep + env["PATH"]).returncode != 0
+    assert tuple(path.read_bytes() for path in (installed, finish, startup)) == originals
+    assert finish.stat().st_mode & 0o777 == 0o750
+    bridge.write_bytes(originals[0])
     saved_finish = finish.read_bytes()
     finish.write_bytes(saved_finish + b"# BEGIN Blink603 Guest Daemon shutdown\n")
     status = subprocess.run(["sh", str(script), "bridge", "--manual"],
                             capture_output=True, timeout=10, env=env)
     assert status.returncode != 0
     assert finish.read_bytes() == saved_finish + b"# BEGIN Blink603 Guest Daemon shutdown\n"
+    finish.write_bytes(saved_finish)
+    assert run("--remove").returncode == 0
+    assert not installed.exists()
+    assert finish.read_bytes() == b"#!/bin/sh\n# user shutdown commands\nexit 0\n"
 
 
 def test_bbvideo_install(root, work):

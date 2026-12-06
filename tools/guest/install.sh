@@ -9,7 +9,8 @@ case "$#:${1:-}:${2:-}" in
         member=bebox-tools/bbvideo
         if [ "$#" = 2 ]; then action=${2#--}; fi
         ;;
-    2:bridge:--status|2:bridge:--manual|2:bridge:--autostart)
+    2:bridge:--status|2:bridge:--install|2:bridge:--start|2:bridge:--stop|2:bridge:--remove|\
+    2:bridge:--enable-autostart|2:bridge:--disable-autostart|2:bridge:--manual|2:bridge:--autostart)
         component=bridge
         action=${2#--}
         ;;
@@ -18,7 +19,9 @@ case "$#:${1:-}:${2:-}" in
         member=bebox-tools/3dfx-beos-ppc-1.0
         if [ "$#" = 2 ]; then action=status; fi
         ;;
-    *) echo "Usage: sh INSTALL.SH bbvideo [--upgrade | --rollback | --status] | voodoo [--status] | bridge --status/--manual/--autostart" >&2; exit 1 ;;
+    *) echo "Usage: sh INSTALL.SH bbvideo|voodoo|bridge [option]" >&2
+       echo "Guest Daemon: --status, --install, --start, --stop, --enable-autostart, --disable-autostart, --remove." >&2
+       exit 1 ;;
 esac
 
 media=$(cd "$(dirname "$0")/.." && pwd)
@@ -68,18 +71,98 @@ if [ "$component" = bridge ] && [ "$action" = status ]; then
     exit 0
 fi
 
-copy_boot_script()
+check_regular()
 {
-    if [ -f "$1" ]; then
-        awk -v begin="$3" -v end="$4" '
-            $0 == begin { if (in_block) bad=1; in_block=1; next }
-            $0 == end { if (!in_block) bad=1; in_block=0; next }
-            !in_block { print }
-            END { if (in_block || bad) exit 1 }
-        ' "$1" > "$2"
-    else
-        : > "$2"
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+        echo "An existing file blocks the operation: $1" >&2
+        exit 1
     fi
+}
+
+copy_preserving_metadata()
+{
+    cp -p "$1" "$2" || return 1
+    if command -v copyattr >/dev/null 2>&1; then
+        copyattr "$1" "$2" || return 1
+    fi
+}
+
+stage_boot_script()
+{
+    # $5 is an optional command. Place the finish hook before existing commands.
+    if [ ! -f "$1" ] && [ -z "$5" ]; then return; fi
+    input=$1
+    if [ ! -f "$input" ]; then input=/dev/null; fi
+    if ! awk -v begin="$3" -v end="$4" -v command="$5" -v prepend="$6" '
+        function emit() { if (command != "") { print begin; print command; print end } }
+        NR == 1 && prepend && substr($0, 1, 2) == "#!" { print; emit(); next }
+        NR == 1 && prepend { emit() }
+        $0 == begin { if (in_block) bad=1; in_block=1; next }
+        $0 == end { if (!in_block) bad=1; in_block=0; next }
+        !in_block { print }
+        END { if (in_block || bad) exit 1; if (!prepend || !NR) emit() }
+    ' "$input" > "$lock/script"; then
+        echo "Could not update the managed block in $1." >&2
+        exit 1
+    fi
+    if [ -f "$1" ]; then
+        if cmp -s "$1" "$lock/script"; then return; fi
+        copy_preserving_metadata "$1" "$lock/staged/$2"
+        if [ ! -w "$lock/staged/$2" ]; then
+            chmod u+w "$lock/staged/$2"
+            cat "$lock/script" > "$lock/staged/$2"
+            chmod u-w "$lock/staged/$2"
+        else
+            cat "$lock/script" > "$lock/staged/$2"
+        fi
+    else
+        mv "$lock/script" "$lock/staged/$2"
+    fi
+}
+
+bridge_path()
+{
+    case "$1" in
+        Bridge) printf '%s\n' "$bridge_target" ;;
+        UserBootscript) printf '%s\n' "$bridge_startup" ;;
+        UserShutdownFinishScript) printf '%s\n' "$bridge_finish" ;;
+    esac
+}
+
+apply_bridge_file()
+{
+    destination=$(bridge_path "$1")
+    if [ -f "$destination" ]; then
+        copy_preserving_metadata "$destination" "$lock/previous/$1"
+    fi
+    changed="$1 $changed"
+    if [ -f "$lock/staged/$1" ]; then
+        mv -f "$lock/staged/$1" "$destination"
+    else
+        rm -f "$destination"
+    fi
+}
+
+start_bridge()
+{
+    if ! "$bridge_target" --running; then
+        "$bridge_target" </dev/null >"$root/Bridge.log" 2>&1 &
+        daemon_pid=$!
+        for attempt in 1 2 3 4 5; do
+            if "$bridge_target" --ready; then break; fi
+            if ! kill -0 "$daemon_pid" 2>/dev/null; then break; fi
+            sleep 1
+        done
+    fi
+    if ! "$bridge_target" --ready; then
+        if "$bridge_target" --running; then
+            echo "A Guest Daemon is running without a status response. Stop it and start again, or restart BeOS." >&2
+        else
+            echo "The Guest Daemon did not start. Check serial port 2 and $root/Bridge.log." >&2
+        fi
+        return 1
+    fi
+    "$bridge_target" --connection
 }
 
 previous_bbvideo()
@@ -113,10 +196,19 @@ if ! mkdir "$lock"; then
     exit 1
 fi
 installed=
+changed=
 succeeded=no
 cleanup()
 {
     if [ "$succeeded" = no ]; then
+        for name in $changed; do
+            restore=$(bridge_path "$name")
+            if [ -f "$lock/previous/$name" ]; then
+                mv -f "$lock/previous/$name" "$restore" || return 1
+            else
+                rm -f "$restore" || return 1
+            fi
+        done
         for path in $installed; do rm -f "$path"; done
     fi
     rm -rf "$lock"
@@ -125,44 +217,77 @@ trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
 if [ "$component" = bridge ]; then
-    if ! binary=$(find_cd_file SERVICES/BRIDGE); then
-        echo "This Guest Tools CD does not contain the guest daemon." >&2
-        exit 1
-    fi
     for path in "$bridge_target" "$bridge_startup" "$bridge_finish"; do
-        if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
-            echo "An existing file blocks installation: $path" >&2
-            exit 1
+        check_regular "$path"
+    done
+    case "$action" in
+        start|stop|enable-autostart|disable-autostart|remove)
+            if [ ! -f "$bridge_target" ]; then
+                echo "Install Guest Daemon first." >&2
+                exit 1
+            fi ;;
+    esac
+    case "$action" in
+        start) start_bridge; succeeded=yes; exit 0 ;;
+    esac
+
+    mkdir "$lock/staged" "$lock/previous"
+    # This path also migrates the managed hook on instances with the original daemon.
+    case "$action" in
+        install|manual|autostart)
+            if ! binary=$(find_cd_file SERVICES/BRIDGE); then
+                echo "This Guest Tools CD does not contain the guest daemon." >&2
+                exit 1
+            fi
+            if [ ! -f "$bridge_target" ] || ! cmp -s "$binary" "$bridge_target"; then
+                cp "$binary" "$lock/staged/Bridge"
+                chmod 755 "$lock/staged/Bridge"
+                if command -v addattr >/dev/null 2>&1; then
+                    addattr -t int BEOS:APP_FLAGS 4 "$lock/staged/Bridge"
+                fi
+            fi
+            stage_boot_script "$bridge_finish" UserShutdownFinishScript "$bridge_finish_begin" "$bridge_finish_end" \
+                '"/boot/home/config/blink603-tools/Bridge" --shutdown-finish >/dev/null 2>&1 || :' 1
+            ;;
+        remove)
+            stage_boot_script "$bridge_finish" UserShutdownFinishScript "$bridge_finish_begin" "$bridge_finish_end" "" 1
+            ;;
+    esac
+    case "$action" in
+        autostart|enable-autostart)
+            stage_boot_script "$bridge_startup" UserBootscript "$bridge_begin" "$bridge_end" \
+                '"/boot/home/config/blink603-tools/Bridge" </dev/null >/dev/null 2>&1 &' 0
+            ;;
+        disable-autostart|remove)
+            stage_boot_script "$bridge_startup" UserBootscript "$bridge_begin" "$bridge_end" "" 0
+            ;;
+    esac
+    mkdir -p "$config/boot"
+    if [ "$action" = stop ] || [ "$action" = remove ]; then
+        # Use the disc's controls even when the installed binary predates them.
+        binary=$(find_cd_file SERVICES/BRIDGE)
+        cp "$binary" "$lock/controller"
+        chmod 755 "$lock/controller"
+        "$lock/controller" --stop
+    fi
+    for name in Bridge UserShutdownFinishScript UserBootscript; do
+        if [ -f "$lock/staged/$name" ] || { [ "$name" = Bridge ] && [ "$action" = remove ]; }; then
+            apply_bridge_file "$name"
         fi
     done
-    cp "$binary" "$lock/Bridge"
-    chmod 755 "$lock/Bridge"
-    if command -v addattr >/dev/null 2>&1; then
-        addattr -t int BEOS:APP_FLAGS 4 "$lock/Bridge"
-    fi
-    copy_boot_script "$bridge_startup" "$lock/UserBootscript" "$bridge_begin" "$bridge_end"
-    copy_boot_script "$bridge_finish" "$lock/UserShutdownFinishScript" "$bridge_finish_begin" "$bridge_finish_end"
-    printf '%s\n' "$bridge_finish_begin" \
-        '"/boot/home/config/blink603-tools/Bridge" --shutdown-finish >/dev/null 2>&1 || :' \
-        "$bridge_finish_end" >> "$lock/UserShutdownFinishScript"
-    if [ "$action" = autostart ]; then
-        printf '%s\n' "$bridge_begin" \
-            '"/boot/home/config/blink603-tools/Bridge" </dev/null >/dev/null 2>&1 &' \
-            "$bridge_end" >> "$lock/UserBootscript"
-    fi
-    mkdir -p "$config/boot"
-    mv -f "$lock/Bridge" "$bridge_target"
-    mv -f "$lock/UserShutdownFinishScript" "$bridge_finish"
-    if [ "$action" = autostart ] || [ -f "$bridge_startup" ]; then
-        mv -f "$lock/UserBootscript" "$bridge_startup"
-    fi
     succeeded=yes
-    "$bridge_target" </dev/null >/dev/null 2>&1 &
-    if [ "$action" = autostart ]; then
-        echo "Guest daemon installed. It also starts when BeOS boots."
-    else
-        echo "Guest daemon installed. Open Bridge in /boot/home/config/blink603-tools to start it again."
-    fi
+    case "$action" in
+        install)
+            echo "Guest Daemon files installed."
+            if "$bridge_target" --running; then
+                echo "To load the installed version, stop Guest Daemon and start it again, or restart BeOS."
+            fi ;;
+        manual|autostart) echo "Guest Daemon files installed."; start_bridge ;;
+        enable-autostart) echo "Guest Daemon will start with BeOS." ;;
+        disable-autostart) echo "Guest Daemon will no longer start with BeOS." ;;
+        stop) echo "Guest Daemon stopped." ;;
+        remove) echo "Guest Daemon removed." ;;
+    esac
     exit 0
 fi
 

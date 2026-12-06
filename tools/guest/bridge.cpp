@@ -2,6 +2,8 @@
 #include <Application.h>
 #include <Clipboard.h>
 #include <Message.h>
+#include <Messenger.h>
+#include <Roster.h>
 #include <SerialPort.h>
 
 #include <fcntl.h>
@@ -13,6 +15,36 @@
 #include "guest_link.h"
 
 static const char shutdownRequest[] = "/boot/home/config/blink603-tools/ShutdownRequest";
+static const char bridgeSignature[] = "application/x-vnd.Blink603-Bridge";
+enum { BRIDGE_STATUS = 'b6st' };
+
+static int DaemonCommand(const char* command)
+{
+    const bool running = be_roster->IsRunning(bridgeSignature);
+    if (strcmp(command, "--running") == 0) return running ? 0 : 1;
+    BMessenger daemon(bridgeSignature);
+    if (strcmp(command, "--stop") == 0) {
+        if (!running) return 0;
+        BMessage quit(B_QUIT_REQUESTED);
+        if (daemon.SendMessage(&quit, (BHandler*)0, 500000) == B_OK) {
+            for (int i = 0; i < 20; ++i) {
+                if (!be_roster->IsRunning(bridgeSignature)) return 0;
+                snooze(100000);
+            }
+        }
+        fprintf(stderr, "Could not stop Guest Daemon. Restart BeOS and try again.\n");
+        return 1;
+    }
+    if (strcmp(command, "--ready") && strcmp(command, "--connection")) return 2;
+    BMessage request(BRIDGE_STATUS), reply;
+    bool connected = false;
+    if (daemon.SendMessage(&request, &reply, 200000, 200000) != B_OK ||
+        reply.FindBool("connected", &connected) != B_OK) return 1;
+    if (strcmp(command, "--connection") == 0)
+        puts(connected ? "Guest Daemon is running and connected to Blink603."
+                       : "Guest Daemon is running. Waiting for Blink603 to connect on serial port 2.");
+    return 0;
+}
 
 static bool OpenPort(BSerialPort& port)
 {
@@ -74,7 +106,7 @@ static int32 RequestShutdown(void*)
 class GuestBridge : public BApplication {
 public:
     GuestBridge()
-        : BApplication("application/x-vnd.Blink603-Bridge"),
+        : BApplication(bridgeSignature),
           opened(false), enabled(false), session(0), lastSequence(0),
           outgoing(0), clipboardCount(0), lastHello(0), nextDiscovery(0), txSize(0), txOffset(0),
           replyType(0), shutdownSession(0), shutdownSequence(0), shutdownTime(0)
@@ -85,6 +117,7 @@ public:
     void ReadyToRun()
     {
         if (!OpenPort(port)) {
+            fprintf(stderr, "Could not open serial port 2.\n");
             PostMessage(B_QUIT_REQUESTED);
             return;
         }
@@ -93,6 +126,19 @@ public:
         if (!nonce) nonce = 1;
         opened = true;
         SetPulseRate(20000);
+    }
+
+    void MessageReceived(BMessage* message)
+    {
+        if (message->what == BRIDGE_STATUS) {
+            BMessage reply(B_REPLY);
+            if (opened) {
+                reply.AddBool("connected", lastHello && system_time() - lastHello <= 5000000);
+                message->SendReply(&reply);
+            }
+        } else {
+            BApplication::MessageReceived(message);
+        }
     }
 
     void Pulse()
@@ -248,6 +294,7 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && strcmp(argv[1], "--shutdown-finish") == 0)
         return ReportShutdownFinish();
+    if (argc == 2) return DaemonCommand(argv[1]);
     GuestBridge app;
     app.Run();
     return 0;

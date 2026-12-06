@@ -40,10 +40,14 @@ you resume, the instance manager can locate and restore the original ISO.
 ## Guest Daemon
 
 On an installed BeOS R4.5.2 PowerPC instance, open **SETUP → Guest Daemon**
-and choose **Start Now** or **At Startup**. Both start the
-daemon immediately. **Start Now** also removes its startup entry if you
-previously enabled automatic startup. You can start it later by opening
-`/boot/home/config/blink603-tools/Bridge`.
+and choose **Install**. Use **Run / Startup → Running Now** to start or stop
+it for the current session. **At Startup** controls whether it starts with
+BeOS. After starting, Setup reports whether the daemon is running and whether
+it has heard from Blink603.
+
+Use **Update / Remove** to replace the installed files or remove the daemon
+and its managed boot script entries. After updating a running daemon, stop and
+start it again or restart BeOS to load the installed version.
 
 In the instance's machine menu, open **Guest Tools → Send Text to BeOS…**
 to type or paste a line of text. Wait for the confirmation, then paste in BeOS. For

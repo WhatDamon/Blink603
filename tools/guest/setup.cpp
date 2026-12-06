@@ -76,6 +76,48 @@ static bool RunInstaller(const char* base, const char* args, char* output, size_
     return pclose(child) == 0;
 }
 
+static int ManageDaemon(const char* command, char* message, size_t capacity)
+{
+    for (;;) {
+        if (!RunInstaller(command, " bridge --status", message, capacity)) return 1;
+        const bool missing = strcmp(message, "missing\n") == 0;
+        const bool autostart = strcmp(message, "autostart\n") == 0;
+        const char* action = " bridge --install";
+        if (missing) {
+            if (Alert("Install Guest Daemon files?", "Cancel", "Install") != 1) return 0;
+        } else {
+            const int section = Alert(autostart ? "Guest Daemon starts with BeOS."
+                                               : "Guest Daemon is installed.",
+                                      "Close", "Run / Startup", "Update / Remove");
+            if (section <= 0) return 0;
+            if (section == 1) {
+                const int choice = Alert("Choose what to change.", "Back", "Running Now", "At Startup");
+                if (choice <= 0) continue;
+                if (choice == 1) {
+                    const int run = Alert("Control Guest Daemon for this session.", "Back", "Start Now", "Stop");
+                    if (run <= 0) continue;
+                    action = run == 1 ? " bridge --start" : " bridge --stop";
+                } else {
+                    if (Alert("Change the startup setting?", "Back", autostart ? "Disable" : "Enable") != 1)
+                        continue;
+                    action = autostart ? " bridge --disable-autostart" : " bridge --enable-autostart";
+                }
+            } else {
+                const int choice = Alert("Manage the installed Guest Daemon.", "Back", "Update", "Remove");
+                if (choice <= 0) continue;
+                if (choice == 2) {
+                    if (Alert("Remove Guest Daemon and its startup entries?", "Cancel", "Remove") != 1)
+                        continue;
+                    action = " bridge --remove";
+                }
+            }
+        }
+        const bool ok = RunInstaller(command, action, message, capacity);
+        Alert(*message ? message : "Could not manage Guest Daemon.", "OK", 0, 0,
+              ok ? B_INFO_ALERT : B_STOP_ALERT);
+    }
+}
+
 int main()
 {
     BApplication app("application/x-vnd.Blink603-Setup");
@@ -90,18 +132,7 @@ int main()
     const int component = Alert("Choose a component.", "Cancel", "Display",
                                 hasDaemon ? "Guest Daemon" : 0);
     if (component <= 0) return 0;
-    if (component == 2) {
-        const char* description = strcmp(message, "autostart\n") == 0
-            ? "The daemon already starts with BeOS."
-            : "Choose when to start the guest daemon.";
-        const int startup = Alert(description, "Cancel", "Start Now", "At Startup");
-        if (startup <= 0) return 0;
-        const bool ok = RunInstaller(command, startup == 1 ? " bridge --manual" : " bridge --autostart",
-                                     message, sizeof message);
-        Alert(*message ? message : "Could not install the guest daemon.", "Close", 0, 0,
-              ok ? B_INFO_ALERT : B_STOP_ALERT);
-        return ok ? 0 : 1;
-    }
+    if (component == 2) return ManageDaemon(command, message, sizeof message);
 
     const bool hasVoodoo = RunInstaller(command, " voodoo --status", message, sizeof message) &&
         strcmp(message, "available\n") == 0;
