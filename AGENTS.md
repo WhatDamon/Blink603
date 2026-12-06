@@ -17,25 +17,9 @@ prototype on macOS and Linux. Apply these instructions across the repository.
 
 ## Build and verify
 
-Run these commands from the repository root.
-
-```sh
-cmake --preset dev
-cmake --build --preset dev
-ctest --preset dev
-```
-
-- Use `ctest --preset dev -R '<test-name-regex>'` for focused checks. Test
-  registration and feature-specific conditions live in `tests/CMakeLists.txt`
-  and `src/hobbit/CMakeLists.txt`.
-- The default suite runs without guest media. Set the CMake cache variable
-  `BLINK603_TEST_DISK` to a local installed BeOS PowerPC disk image to enable
-  the `media` tests. The Hobbit integration test accepts an optional disk
-  through the `BLINK603_HOBBIT_TEST_DISK` environment variable.
-- CMake detects SDL3 3.2 or later for the desktop frontend, libslirp for user-mode NAT,
-  and GIO for the Linux system file picker. Check the configure output when
-  verifying those features. For release builds and app packaging, use the
-  documented presets. [Build guide](docs/BUILD.md)
+Follow the build guide for presets, optional dependencies, and media tests.
+Test registration and feature conditions live in `tests/CMakeLists.txt` and
+`src/hobbit/CMakeLists.txt`. [Build guide](docs/BUILD.md)
 
 ## Project conventions
 
@@ -61,9 +45,11 @@ ctest --preset dev
 - Write project documentation in English.
 - Edit existing documents when the task calls for it or when a change makes
   their contents inaccurate. Limit edits to the affected sections.
-- Use project documentation for lasting guidance and reference material.
-  Keep progress notes, step-by-step development logs, and routine test results
-  in task updates.
+- Give each guide one reader task. Use links for material covered by another
+  guide. The root README can summarize the project and point to those guides.
+- Keep development notes and individual test runs in task updates. Publish
+  compatibility conclusions when they help readers choose a guest, device,
+  or configuration or understand a known limitation.
 
 ## Local files and processes
 
