@@ -650,6 +650,27 @@ static void test_manager_layout(void)
     }
 }
 
+static void test_preferences_layout(void)
+{
+    enum { WIDTH = HOST_PREFERENCES_WIDTH, HEIGHT = HOST_PREFERENCES_HEIGHT };
+    static uint32_t pixels[HEIGHT][WIDTH];
+    host_preferences_draw((host_ui_canvas){.pixels = &pixels[0][0], .stride = WIDTH, .scale = 1},
+                          "/roms", "/instances", 1, HOST_PREFERENCES_BROWSE, "");
+    const uint32_t background = pixels[10][0];
+    const int rows[] = {43, 145};
+    const int actions[] = {HOST_PREFERENCES_BROWSE, HOST_PREFERENCES_LIBRARY};
+    for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+        const int y = rows[i];
+        CHECK(pixels[y][18] != background && pixels[y][478] != background);
+        CHECK(pixels[y + 31][18] != background && pixels[y + 31][478] != background);
+        CHECK_EQ(pixels[y + 32][18], background);
+        CHECK_EQ(pixels[y + 32][478], background);
+        CHECK_EQ(host_preferences_hit(478, y), actions[i]);
+        CHECK_EQ(host_preferences_hit(478, y + 31), actions[i]);
+        CHECK_EQ(host_preferences_hit(478, y + 32), 0);
+    }
+}
+
 static void test_setup_layout(void)
 {
     enum { WIDTH = HOST_SETUP_WIDTH, LEFT = 224, RIGHT = WIDTH - 24 };
@@ -688,6 +709,7 @@ int main(void)
     test_toolbar();
     test_hidpi_toolbar();
     test_manager_layout();
+    test_preferences_layout();
     test_text_edit_commit();
     test_ime_editing_offsets();
 #ifdef BEBOX_HAVE_SYSTEM_TEXT

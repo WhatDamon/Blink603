@@ -487,12 +487,23 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
 }
 
 static const struct settings_box preference_buttons[] = {
-    [HOST_PREFERENCES_BROWSE] = {478, 43, 104, 28},
-    [HOST_PREFERENCES_CLEAR] = {18, 198, 86, 28},
-    [HOST_PREFERENCES_CANCEL] = {388, 198, 90, 28},
-    [HOST_PREFERENCES_SAVE] = {488, 198, 94, 28},
-    [HOST_PREFERENCES_LIBRARY] = {478, 145, 104, 28},
+    [HOST_PREFERENCES_BROWSE] = {478, 43, 104, DIALOG_BUTTON_HEIGHT},
+    [HOST_PREFERENCES_CLEAR] = {18, 198, 86, DIALOG_BUTTON_HEIGHT},
+    [HOST_PREFERENCES_CANCEL] = {388, 198, 90, DIALOG_BUTTON_HEIGHT},
+    [HOST_PREFERENCES_SAVE] = {488, 198, 94, DIALOG_BUTTON_HEIGHT},
+    [HOST_PREFERENCES_LIBRARY] = {478, 145, 104, DIALOG_BUTTON_HEIGHT},
 };
+
+static void preference_path(struct panel p, struct settings_box button, const char *value)
+{
+    enum { LEFT = 18, GAP = 10, TEXT_PAD = 8 };
+    const unsigned right = button.x - GAP;
+    dialog_box(p, LEFT, button.y, right - LEFT, button.h, dialog_border, dialog_surface);
+    p.width = right - TEXT_PAD;
+    const unsigned text_y = button.y + (button.h - DESKTOP_TEXT_HEIGHT) / 2;
+    if (*value) manager_path_text(p, LEFT + TEXT_PAD, text_y, value);
+    else text(p, LEFT + TEXT_PAD, text_y, "No folder selected", dialog_muted);
+}
 
 int host_preferences_hit(int x, int y)
 {
@@ -509,15 +520,10 @@ void host_preferences_draw(host_ui_canvas canvas, const char *directory, const c
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     draw_be_accent(p);
     text(p, 18, 19, "BeBox ROM folder", dialog_ink);
-    dialog_box(p, 18, 43, 450, 28, dialog_border, dialog_surface);
-    struct panel path = p;
-    path.width = 460;
-    if (*directory) manager_path_text(path, 26, 50, directory);
-    else text(path, 26, 50, "No folder selected", dialog_muted);
+    preference_path(p, preference_buttons[HOST_PREFERENCES_BROWSE], directory);
     text(p, 18, 82, "Prefills the ROM folder when creating an instance.", dialog_muted);
     text(p, 18, 120, "Instance library", dialog_ink);
-    dialog_box(p, 18, 145, 450, 28, dialog_border, dialog_surface);
-    manager_path_text(path, 26, 152, library);
+    preference_path(p, preference_buttons[HOST_PREFERENCES_LIBRARY], library);
     if (*error) manager_short_text(p, 18, 101, error, dialog_error);
     dialog_footer(p, 198);
     static const char *const labels[] = {
