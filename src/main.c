@@ -2,6 +2,9 @@
 #include "platform/hobbit_run.h"
 #include "platform/host_ui.h"
 #include "platform/guest_bridge.h"
+#if defined(__APPLE__) && defined(BEBOX_HAVE_SDL3)
+#include "platform/app_menu_macos.h"
+#endif
 #include "platform/net_nat.h"
 #include "platform/serial_backend.h"
 #include "platform/input_joystick.h"
@@ -1435,6 +1438,7 @@ static void bebox_present_frame(void *user)
             .audio_enabled = g_host_audio_enabled,
             .settings_enabled = g_live_enabled,
             .cd_enabled = g_live_enabled,
+            .scsi_cd_present = bebox_optical_slots(m, NULL) != 0,
             .guest_shutdown_available = g_bridge_available &&
                 (g_bridge.shutdown_request || guest_bridge_can_shutdown(&g_bridge)),
             .guest_shutdown_tracking = g_bridge.shutdown_request != 0,
@@ -2148,6 +2152,9 @@ int main(int argc, char **argv)
     if (managed_instance) {
         const int notified = argc >= 5 && !strcmp(argv[3], BEBOX_MANAGER_NOTIFY_ARG);
         if (notified) {
+#if defined(__APPLE__) && defined(BEBOX_HAVE_SDL3)
+            plat_set_manager_parent(getppid());
+#endif
             int fd;
             if (parse_int(BEBOX_MANAGER_NOTIFY_ARG, argv[4], 3, INT_MAX, &fd) != 0 ||
                 fcntl(fd, F_SETFD, FD_CLOEXEC) == -1)

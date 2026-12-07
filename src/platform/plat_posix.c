@@ -9,6 +9,9 @@
 #include "config/guest_tools.h"
 #include "core/native_state.h"
 #include "blink603_version.h"
+#if defined(__APPLE__) && defined(BEBOX_HAVE_SDL3)
+#include "app_menu_macos.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -51,38 +54,57 @@
 #if defined(__APPLE__)
 void plat_apply_dark_appearance_macos(void);
 void plat_dialog_prepare_macos(SDL_Window *window, SDL_Window *owner);
-void plat_install_app_menu_macos(void);
 #endif
 #endif
 
 #if defined(BEBOX_HAVE_SDL3)
-enum { UI_MENU_ABOUT = 1, UI_MENU_PREFERENCES };
 #if defined(__APPLE__)
 static Uint32 app_menu_event_type;
+static SDL_Window *app_menu_manager;
+static int app_menu_manager_running, app_menu_manager_suspended;
+static int app_menu_manager_parent;
+static char app_menu_manager_path[PATH_MAX];
 
-static void ui_push_menu_action(int action)
+void plat_request_menu_macos(int action)
 {
     if (app_menu_event_type && app_menu_event_type != (Uint32)-1) {
-        SDL_Event event = {.user = {.type = app_menu_event_type, .code = action}};
+        SDL_Window *focus = SDL_GetKeyboardFocus();
+        const Uint32 id = focus ? SDL_GetWindowID(focus) : 0;
+        SDL_Event event = {.user = {.type = app_menu_event_type, .windowID = id, .code = action}};
         SDL_PushEvent(&event);
     }
 }
 
-void plat_request_about_macos(void)
+void plat_set_manager_parent(int pid)
 {
-    ui_push_menu_action(UI_MENU_ABOUT);
-}
-
-void plat_request_preferences_macos(void)
-{
-    ui_push_menu_action(UI_MENU_PREFERENCES);
+    app_menu_manager_parent = pid;
 }
 #endif
 
-static int ui_app_menu_action(const SDL_Event *event)
+static int ui_app_menu_action(SDL_Event *event)
 {
 #if defined(__APPLE__)
-    if (app_menu_event_type && event->type == app_menu_event_type) return event->user.code;
+    if (app_menu_event_type && event->type == app_menu_event_type) {
+        const int action = event->user.code;
+        const Uint32 id = event->user.windowID;
+        if (action == UI_MENU_MANAGER) return action;
+        SDL_Window *focus = SDL_GetKeyboardFocus();
+        if (!focus || SDL_GetWindowID(focus) != id || !plat_validate_menu_macos(action, NULL, NULL))
+            return -1;
+        if (action == UI_MENU_CLOSE) {
+            *event = (SDL_Event){.window = {.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED, .windowID = id}};
+            return 0;
+        }
+        if (action >= UI_MENU_CUT && action <= UI_MENU_SELECT_ALL) {
+            static const SDL_Keycode keys[] = {SDLK_X, SDLK_C, SDLK_V, SDLK_A};
+            *event = (SDL_Event){.key = {.type = SDL_EVENT_KEY_DOWN, .timestamp = SDL_GetTicksNS(), .windowID = id,
+                                        .key = keys[action - UI_MENU_CUT], .mod = SDL_KMOD_GUI}};
+            return 0;
+        }
+        return action;
+    }
+#else
+    (void)event;
 #endif
     return 0;
 }
@@ -463,11 +485,17 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
                dialog->pending_close.window.windowID == id ? UI_DIALOG_DISMISSED : UI_DIALOG_ABORTED;
     if (!ui_wait_event(event)) return UI_DIALOG_IDLE;
     const int action = ui_app_menu_action(event);
+#if defined(__APPLE__)
     if (action) {
-        if (action == UI_MENU_ABOUT) ui_run_about(dialog->window, interrupted);
-        else if (action == UI_MENU_PREFERENCES) ui_run_preferences(dialog->window, interrupted, 0);
+        if (action == UI_MENU_MANAGER && app_menu_manager) {
+            SDL_RestoreWindow(dialog->window);
+            ui_modal_focus(dialog->window);
+        }
         return UI_DIALOG_IDLE;
     }
+#else
+    (void)action;
+#endif
     if (event->type == SDL_EVENT_QUIT) {
         dialog->pending_close = *event;
         return UI_DIALOG_ABORTED;
@@ -3435,6 +3463,125 @@ static void dispatch_host_action(host_ui_action action)
     }
 }
 
+#if defined(__APPLE__)
+int plat_validate_menu_macos(int action, int *checked, const char **title)
+{
+    if (checked) *checked = 0;
+    if (title) *title = NULL;
+    SDL_Window *focus = SDL_GetKeyboardFocus();
+    const bool owns_focus = plat_menu_owns_key_window_macos(focus);
+    const bool manager = owns_focus && focus == app_menu_manager && !active_dialog;
+    const bool guest = owns_focus && focus == g_video.win && !active_dialog;
+    const bool selected = manager && *app_menu_manager_path;
+    const bool running = app_menu_manager_running != 0;
+    const bool editable = selected && !running;
+    const host_ui_status *status = &g_video.status;
+
+    if (action >= UI_MENU_MANAGER_ACTION) {
+        switch (action - UI_MENU_MANAGER_ACTION) {
+        case HOST_MANAGER_NEW:
+        case HOST_MANAGER_IMPORT: return manager && !running;
+        case HOST_MANAGER_SEARCH: return manager;
+        case HOST_MANAGER_START:
+            if (title) *title = selected && app_menu_manager_suspended ? "Resume Instance" : "Start Instance";
+            return editable;
+        case HOST_MANAGER_SETTINGS:
+            return editable || (guest && action_enabled(HOST_UI_HARDWARE));
+        default: return 0;
+        }
+    }
+    if (action >= UI_MENU_GUEST_ACTION && action < UI_MENU_GUEST_ACTION + HOST_UI_ACTION_COUNT) {
+        const host_ui_action command = (host_ui_action)(action - UI_MENU_GUEST_ACTION);
+        switch (command) {
+        case HOST_UI_PAUSE:
+            if (title) *title = guest && status->paused ? "Resume" : "Pause";
+            break;
+        case HOST_UI_POWER:
+            if (title) *title = guest && status->powered_off ? "Power On" : "Power Off…";
+            break;
+        case HOST_UI_FULLSCREEN:
+            if (title) *title = guest && plat_video_is_fullscreen() ? "Exit Full Screen" : "Enter Full Screen";
+            break;
+        case HOST_UI_GUEST_SHUTDOWN:
+            if (title) *title = guest && status->guest_shutdown_tracking ?
+                "Stop Tracking Shutdown…" : "Shut Down BeOS…";
+            break;
+        case HOST_UI_GUEST_CLIPBOARD:
+            if (checked) *checked = guest && status->guest_clipboard_sync;
+            break;
+        case HOST_UI_SCALE_FIT:
+        case HOST_UI_SCALE_INTEGER:
+        case HOST_UI_SCALE_ORIGINAL:
+            if (checked) *checked = guest &&
+                g_display_preferences.sizing == (video_sizing)(command - HOST_UI_SCALE_FIT);
+            break;
+        case HOST_UI_CD:
+            if (guest && !status->scsi_cd_present) return 0;
+            break;
+        case HOST_UI_SCREENSHOT:
+            if (guest && !status->display) return 0;
+            break;
+        default: break;
+        }
+        return guest && g_video.has_status && action_enabled(command);
+    }
+
+    switch (action) {
+    case UI_MENU_ABOUT:
+    case UI_MENU_PREFERENCES: return manager || guest;
+    case UI_MENU_CLOSE:
+        return active_dialog ? owns_focus && focus == active_dialog->window : manager || guest;
+    case UI_MENU_MANAGER: return guest || (app_menu_manager && !active_dialog);
+    case UI_MENU_RELEASE_MOUSE: return guest && g_mouse_grabbed;
+    case UI_MENU_INSTANCE_FOLDER: return selected || (guest && g_managed_instance);
+    case UI_MENU_RUN_LOG: {
+        if (!selected && !(guest && g_managed_instance)) return 0;
+        char path[PATH_MAX];
+        struct stat info;
+        return file_picker_join(path, sizeof path, manager ? app_menu_manager_path : ".", "run.log") &&
+               stat(path, &info) == 0 && S_ISREG(info.st_mode);
+    }
+    case UI_MENU_CUT:
+    case UI_MENU_COPY:
+    case UI_MENU_PASTE:
+    case UI_MENU_SELECT_ALL: {
+        struct ui_dialog *dialog = owns_focus ? ui_cached_dialog(focus) : NULL;
+        return dialog && (!active_dialog || active_dialog == dialog) && dialog->text_started;
+    }
+    default: return 0;
+    }
+}
+
+static int ui_run_guest_menu_action(int action)
+{
+    release_mouse_capture();
+    g_video.menu_open = 0;
+    if (action >= UI_MENU_GUEST_ACTION && action < UI_MENU_GUEST_ACTION + HOST_UI_ACTION_COUNT) {
+        dispatch_host_action((host_ui_action)(action - UI_MENU_GUEST_ACTION));
+    } else if (action == UI_MENU_MANAGER_ACTION + HOST_MANAGER_SETTINGS) {
+        dispatch_host_action(HOST_UI_HARDWARE);
+    } else if (action == UI_MENU_PREFERENCES) {
+        return ui_run_preferences(g_video.win, NULL, 0);
+    } else if (action == UI_MENU_ABOUT) {
+        if (g_host_action) g_host_action(g_host_action_user, HOST_UI_ABOUT);
+        else return plat_video_about(NULL);
+    } else if (action == UI_MENU_MANAGER) {
+        if (!plat_show_instance_manager_macos(app_menu_manager_parent))
+            return plat_video_offer("Instance Manager", "Could not open the instance manager.", "OK", NULL, NULL);
+    } else if (action == UI_MENU_INSTANCE_FOLDER || action == UI_MENU_RUN_LOG) {
+        char directory[PATH_MAX], path[PATH_MAX];
+        const int log = action == UI_MENU_RUN_LOG;
+        if (!getcwd(directory, sizeof directory) ||
+            (log && !file_picker_join(path, sizeof path, directory, "run.log")) ||
+            manager_open_path(log ? path : directory) != 0)
+            return plat_video_offer("Blink603", log ? "Could not open the run log." :
+                                    "Could not open the instance folder.", "OK", NULL, NULL);
+    }
+    video_repaint();
+    return 0;
+}
+#endif
+
 static int handle_menu_key(SDL_Scancode key, int down, int repeat)
 {
     if (!down && g_menu_key_down[key]) {
@@ -3519,20 +3666,16 @@ int plat_input_poll(void)
 #if defined(BEBOX_HAVE_SDL3)
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+#if defined(__APPLE__)
         const int action = ui_app_menu_action(&ev);
         if (action) {
-            release_mouse_capture();
-            g_video.menu_open = 0;
-            int result = 0;
-            if (action == UI_MENU_PREFERENCES) result = ui_run_preferences(g_video.win, NULL, 0);
-            else if (g_host_action) g_host_action(g_host_action_user, HOST_UI_ABOUT);
-            else result = plat_video_about(NULL);
-            if (result == -2) {
+            if (action > 0 && ui_run_guest_menu_action(action) == -2) {
                 g_video.open = 0;
                 return -1;
             }
             continue;
         }
+#endif
         switch (ev.type) {
         case SDL_EVENT_QUIT:
             release_mouse_capture();

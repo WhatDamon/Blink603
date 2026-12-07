@@ -521,6 +521,9 @@ int plat_run_instance_manager(const char *executable)
     ui_set_cached_dialog(window, &dialog);
 
     const Uint32 id = SDL_GetWindowID(window);
+#if defined(__APPLE__)
+    app_menu_manager = window;
+#endif
     char message[192] = "", running[BEBOX_INSTANCE_ID_SIZE] = "";
     char running_name[BEBOX_INSTANCE_NAME_SIZE] = "";
     char failed_start[BEBOX_INSTANCE_ID_SIZE] = "", launch_issue[BEBOX_MANAGER_REPORT_CAPACITY] = "";
@@ -649,6 +652,11 @@ int plat_run_instance_manager(const char *executable)
         }
         const int can_add_cd = have_details && !shown[selected]->suspended && manager_cd_drive_slot(&hardware) >= 0;
         const int has_startup_issue = count && *failed_start && !strcmp(failed_start, shown[selected]->id);
+#if defined(__APPLE__)
+        app_menu_manager_running = child != 0;
+        app_menu_manager_suspended = count && shown[selected]->suspended;
+        strcpy(app_menu_manager_path, instance_path);
+#endif
         refilter = 0;
         ui_dialog_text_focus(&dialog, searching ? 1 : 0);
         if (redraw || dialog.text_dirty) {
@@ -685,11 +693,29 @@ int plat_run_instance_manager(const char *executable)
             continue;
         }
         const int menu_action = ui_app_menu_action(&event);
+#if defined(__APPLE__)
         if (menu_action == UI_MENU_ABOUT) {
             command = HOST_MANAGER_ABOUT;
         } else if (menu_action == UI_MENU_PREFERENCES) {
             command = HOST_MANAGER_PREFERENCES;
-        } else if (ui_is_window_event(event.type) && event.window.windowID == id) {
+        } else if (menu_action == UI_MENU_MANAGER) {
+            SDL_RestoreWindow(window);
+            ui_modal_focus(window);
+        } else if (menu_action == UI_MENU_INSTANCE_FOLDER) {
+            command = HOST_MANAGER_FOLDER;
+            menu = 0;
+        } else if (menu_action == UI_MENU_RUN_LOG) {
+            command = HOST_MANAGER_OPEN_LOG;
+            menu = 0;
+        } else if (menu_action >= UI_MENU_MANAGER_ACTION) {
+            command = menu_action - UI_MENU_MANAGER_ACTION;
+            menu = 0;
+            redraw = 1;
+        } else
+#else
+        (void)menu_action;
+#endif
+        if (ui_is_window_event(event.type) && event.window.windowID == id) {
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) close = 1;
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 pressed = 0;
@@ -856,9 +882,10 @@ int plat_run_instance_manager(const char *executable)
                 search_edit = (host_path_edit){strlen(query), 0};
             }
             searching = 1;
-        } else if (command == HOST_MANAGER_NEW && !child) {
+        } else if ((command == HOST_MANAGER_NEW || command == HOST_MANAGER_IMPORT) && !child) {
             searching = 0;
-            const int created = run_instance_wizard(window, root, wanted, manager_interrupted);
+            const int created = run_instance_wizard(window, root, wanted, command == HOST_MANAGER_IMPORT,
+                                                     manager_interrupted);
             if (created == -2) { result = 0; break; }
             if (created < 0) snprintf(message, sizeof message, "Could not open instance setup.");
             else if (created > 0) {
@@ -1000,6 +1027,9 @@ int plat_run_instance_manager(const char *executable)
     if (manager_stop) result = 0;
 
 done:
+#if defined(__APPLE__)
+    app_menu_manager = NULL;
+#endif
     manager_stop_child(child);
     if (startup_fd >= 0) close(startup_fd);
     if (installed_int) sigaction(SIGINT, &old_int, NULL);

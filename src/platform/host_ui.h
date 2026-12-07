@@ -56,7 +56,7 @@ typedef struct {
     unsigned width, height, bpp;
     int paused, muted, audio_enabled;
     int settings_enabled;
-    int cd_enabled;
+    int cd_enabled, scsi_cd_present;
     int powered_off;
     int guest_shutdown_available, guest_shutdown_tracking;
     int guest_clipboard_available, guest_clipboard_online, guest_clipboard_sync, guest_clipboard_busy;
@@ -171,7 +171,7 @@ enum {
     HOST_MANAGER_SETTINGS, HOST_MANAGER_LIBRARY, HOST_MANAGER_FOLDER, HOST_MANAGER_SEARCH,
     HOST_MANAGER_LIBRARY_MENU, HOST_MANAGER_DELETE, HOST_MANAGER_ABOUT,
     HOST_MANAGER_PREFERENCES, HOST_MANAGER_APP_MENU, HOST_MANAGER_INSTANCE_MENU, HOST_MANAGER_ADD_CD,
-    HOST_MANAGER_OPEN_LOG, HOST_MANAGER_BOOT_SETTINGS
+    HOST_MANAGER_OPEN_LOG, HOST_MANAGER_BOOT_SETTINGS, HOST_MANAGER_IMPORT
 };
 typedef struct {
     const uint32_t *pixels;

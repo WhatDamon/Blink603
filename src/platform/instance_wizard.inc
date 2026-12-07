@@ -51,7 +51,7 @@ static int wizard_stepper_action(int action)
 }
 
 static int run_instance_wizard(SDL_Window *owner, const char *root, char *instance_id,
-                               int (*interrupted)(void))
+                               int import_disk, int (*interrupted)(void))
 {
     struct ui_dialog dialog;
     if (!ui_modal_open(&dialog, owner, "New Blink603", HOST_SETUP_WIDTH, HOST_WIZARD_HEIGHT)) return -1;
@@ -63,6 +63,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
     };
     bebox_app_load_rom_directory(wizard.setup[0].firmware, sizeof wizard.setup[0].firmware);
     wizard_page(dialog.window, &wizard, HOST_WIZARD_MACHINE);
+    if (import_disk) wizard.focus = HOST_SETUP_IMPORT;
 
     setup_media_check check = {0};
     SDL_Thread *worker = NULL;
