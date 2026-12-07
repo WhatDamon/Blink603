@@ -357,6 +357,9 @@ def test_voodoo_install(root, work):
     env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config))
     assert subprocess.run(args + ["--status"], capture_output=True, text=True,
                           timeout=15, env=env).stdout == "installed\n"
+    archive.unlink()
+    assert subprocess.run(args + ["--status"], capture_output=True, text=True,
+                          timeout=15, env=env).stdout == "installed\n"
     changed = config / "lib" / "libMesaGL.so"
     original = changed.read_bytes()
     changed.write_bytes(b"user replacement")
@@ -366,6 +369,15 @@ def test_voodoo_install(root, work):
     assert subprocess.run(args + ["--remove"], capture_output=True, timeout=15, env=env).returncode == 0
     assert not installed.exists() and not (driver / "dev" / "thdfx").is_symlink()
     assert not changed.exists()
+
+    with tarfile.open(archive, "w:gz") as payload:
+        payload.add(source, arcname="bebox-tools/3dfx-beos-ppc-1.0")
+    assert subprocess.run(args, capture_output=True, timeout=15, env=env).returncode == 0
+    # Older installers moved the binaries out of the managed directory.
+    (installed / "driver" / "thdfx").unlink()
+    result = subprocess.run(args + ["--remove"], capture_output=True, timeout=15, env=env)
+    assert result.returncode == 0, result.stderr
+    assert not installed.exists() and not (driver / "bin" / "thdfx").exists()
 
 
 if __name__ == "__main__":

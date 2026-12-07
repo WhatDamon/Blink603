@@ -14,7 +14,7 @@ struct voodoo_write_entry {
     uint32_t offset, value, mask;
 };
 
-typedef struct {
+typedef struct voodoo_state {
     uint32_t fbi[0xc0];
     uint32_t fog_table[VOODOO_FOG_WORDS];  /* Effective lookup, including chip aliases. */
     uint32_t tmu[2][0x40];
@@ -37,6 +37,8 @@ typedef struct {
     uint8_t dac_indexed[32];
     unsigned dac_write_pos, dac_read_pos;
     uint8_t dac_readback;
+    void (*buffer_swapped)(void *user);
+    void *buffer_swapped_user;
 } voodoo_state;
 
 /* Front-buffer scanout when the video output is enabled. */
@@ -54,6 +56,7 @@ int voodoo_restore_queued_write(voodoo_state *v, uint32_t offset, uint32_t value
 /* Bus values are in PowerPC byte order. */
 uint32_t voodoo_read(const voodoo_state *v, uint32_t offset, unsigned size,
                      uint8_t init_enable);
+uint32_t voodoo_status(const voodoo_state *v);
 void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
                   uint32_t value, uint8_t init_enable, unsigned tmu_count);
 

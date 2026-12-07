@@ -38,11 +38,15 @@ enum {
     REG_FBI_INIT1 = 0x214 / 4,
     REG_FBI_INIT2 = 0x218 / 4,
     REG_FBI_INIT3 = 0x21c / 4,
+    REG_HSYNC = 0x220 / 4,
     REG_DAC = 0x22c / 4,
     REG_TMU_FIRST = 0x300 / 4,
     TMU_MODE = 0,
     TMU_LOD = 1,
     TMU_BASE = 3,
+    TMU_BASE_1 = 4,
+    TMU_BASE_2 = 5,
+    TMU_BASE_3_8 = 6,
     TMU_INIT1 = 8,
     TMU_INIT1_DISABLE = 1u << 18,
     TMU_NCC0 = 9,
@@ -51,16 +55,29 @@ enum {
 
 enum { LFB_BASE = 0x400000, TEXTURE_BASE = 0x800000 };
 
+enum {
+    INIT_WRITE_ENABLE = 1u,
+    INIT_PCI_FIFO_ENABLE = 2u,
+    FBI_GRAPHICS_RESET = 1u << 1,
+    FBI_FIFO_RESET = 1u << 2,
+    FBI_SWIZZLE_WRITES = 1u << 3,
+    FBI_VIDEO_BLANK = 1u << 12,
+};
+
 void voodoo_reset(voodoo_state *v)
 {
     uint16_t *framebuffer = v->framebuffer;
     uint8_t *texture0 = v->texture_ram[0];
     uint8_t *texture1 = v->texture_ram[1];
+    void (*buffer_swapped)(void *) = v->buffer_swapped;
+    void *buffer_swapped_user = v->buffer_swapped_user;
     free(v->queue);
     memset(v, 0, sizeof(*v));
     v->framebuffer = framebuffer;
     v->texture_ram[0] = texture0;
     v->texture_ram[1] = texture1;
+    v->buffer_swapped = buffer_swapped;
+    v->buffer_swapped_user = buffer_swapped_user;
     v->fbi[REG_FBI_INIT1] = 0xa0;
     v->fbi[REG_FBI_INIT2] = 0x4b000;
     v->dac_indexed[2] = 0x55;
@@ -71,6 +88,12 @@ void voodoo_reset(voodoo_state *v)
 static unsigned buffer_count(const voodoo_state *v)
 {
     return (v->fbi[REG_FBI_INIT2] & 0x10) ? 3 : 2;
+}
+
+static void swap_buffers(voodoo_state *v)
+{
+    v->front_buffer = (v->front_buffer + 1) % buffer_count(v);
+    if (v->buffer_swapped) v->buffer_swapped(v->buffer_swapped_user);
 }
 
 static unsigned stride(const voodoo_state *v)
@@ -111,9 +134,10 @@ int voodoo_render(const voodoo_state *v, uint32_t *argb, size_t stride_px)
         return -1;
     const unsigned pitch = stride(v);
     const uint16_t *front = v->framebuffer + buffer_offset(v, v->front_buffer);
+    const int blank = (v->fbi[REG_FBI_INIT1] & FBI_VIDEO_BLANK) != 0;
     for (unsigned y = 0; y < height; y++) {
         for (unsigned x = 0; x < width; x++) {
-            const uint16_t pixel = front[y * pitch + x];
+            const uint16_t pixel = blank ? 0 : front[y * pitch + x];
             const unsigned r = pixel >> 11;
             const unsigned g = (pixel >> 5) & 63;
             const unsigned b = pixel & 31;
@@ -1016,6 +1040,26 @@ static unsigned total_lines(const voodoo_state *v, unsigned visible)
     return total > visible ? total : visible + 45;
 }
 
+static unsigned video_frame_period(const voodoo_state *v, unsigned clock_hz, unsigned lines)
+{
+    const unsigned hsync = v->fbi[REG_HSYNC];
+    const unsigned vsync = v->fbi[REG_VSYNC];
+    const unsigned pll_control = v->dac_indexed[28];
+    /* Glide programs the ICS DAC's VCLK0 slot for the active video mode. */
+    if (hsync && vsync && (pll_control & 0x27) == 0x20) {
+        const unsigned columns = (hsync & 0xff) + ((hsync >> 16) & 0x3ff) + 2;
+        const unsigned m = (v->dac_indexed[0] & 0x7f) + 2;
+        const unsigned n = (v->dac_indexed[1] & 0x1f) + 2;
+        const unsigned p = (v->dac_indexed[1] >> 5) & 3;
+        const unsigned divisor = (v->dac[6] & 0x20) ? 2 : 1;
+        const uint64_t numerator = (uint64_t)clock_hz * columns * lines * n * (1u << p) * divisor;
+        const uint64_t period = numerator / (14318180u * (uint64_t)m);
+        if (period >= clock_hz / 240 && period <= clock_hz / 20)
+            return (unsigned)period;
+    }
+    return clock_hz / 60;
+}
+
 static unsigned scanline(const voodoo_state *v, unsigned total)
 {
     if (!v->frame_period) return 0;
@@ -1023,7 +1067,7 @@ static unsigned scanline(const voodoo_state *v, unsigned total)
     return (unsigned)(phase * total / v->frame_period);
 }
 
-static uint32_t status_read(const voodoo_state *v)
+uint32_t voodoo_status(const voodoo_state *v)
 {
     const unsigned visible = visible_lines(v);
     const unsigned total = total_lines(v, visible);
@@ -1042,7 +1086,7 @@ static uint32_t register_read(const voodoo_state *v, unsigned reg, uint8_t init_
     if (reg >= REG_TMU_FIRST) return v->tmu[0][reg - REG_TMU_FIRST];
     switch (reg) {
     case REG_STATUS:
-        return status_read(v);
+        return voodoo_status(v);
     case REG_VRETRACE: {
         const unsigned visible = visible_lines(v);
         const unsigned total = total_lines(v, visible);
@@ -1110,15 +1154,23 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
         if (value & 1)
             v->retraces_to_swap = ((value >> 1) & 0xff) + 1;
         else
-            v->front_buffer = (v->front_buffer + 1) % buffer_count(v);
+            swap_buffers(v);
         return;
     case REG_NOP:
         if (value & 1) memset(&v->fbi[REG_PIXELS_IN], 0, 5 * sizeof(uint32_t));
         return;
     case REG_FBI_INIT0: case REG_FBI_INIT1: case REG_FBI_INIT2:
     case REG_FBI_INIT3: case REG_FBI_INIT4:
-        if (!(init_enable & 1)) return;
+        if (!(chips & 1) || !(init_enable & INIT_WRITE_ENABLE)) return;
         v->fbi[reg] = value;
+        if (reg == REG_FBI_INIT0) {
+            if (value & (FBI_GRAPHICS_RESET | FBI_FIFO_RESET))
+                v->queue_head = v->queue_count = v->queued_swaps = 0;
+            if (value & FBI_GRAPHICS_RESET) {
+                v->retraces_to_swap = 0;
+                memset(&v->fbi[REG_PIXELS_IN], 0, 5 * sizeof(uint32_t));
+            }
+        }
         if (v->front_buffer >= buffer_count(v)) v->front_buffer = 0;
         return;
     case REG_DAC:
@@ -1143,6 +1195,20 @@ static int is_swap(uint32_t offset)
     return offset < LFB_BASE && ((offset >> 2) & 0xff) == REG_SWAP;
 }
 
+static int immediate_register(uint32_t offset)
+{
+    if (offset >= LFB_BASE) return 0;
+    switch ((offset >> 2) & 0xff) {
+    case REG_FBI_INIT0: case REG_FBI_INIT1: case REG_FBI_INIT2:
+    case REG_FBI_INIT3: case REG_FBI_INIT4:
+    case REG_BACK_PORCH: case REG_VIDEO_DIMENSIONS: case REG_HSYNC: case REG_VSYNC:
+    case REG_DAC:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static unsigned mip_dimension(unsigned base, unsigned level)
 {
     const unsigned dimension = base >> level;
@@ -1155,7 +1221,11 @@ static uint32_t texture_level_base(const uint32_t *regs, unsigned level,
     const uint32_t lod = regs[TMU_LOD];
     const unsigned split = (lod >> 19) & 1;
     const unsigned parity = (lod >> 18) & 1;
-    uint32_t base = (regs[TMU_BASE] & 0x7ffff) * 8;
+    static const unsigned base_register[] = {
+        TMU_BASE, TMU_BASE_1, TMU_BASE_2, TMU_BASE_3_8,
+    };
+    const unsigned base_index = (lod & (1u << 24)) ? (level < 3 ? level : 3) : 0;
+    uint32_t base = (regs[base_register[base_index]] & 0x7ffff) * 8;
     /* Split chains consume space only for their selected parity. The
      * aperture still accepts writes for either parity at the computed base. */
     for (unsigned i = 0; i < level; i++) {
@@ -1245,19 +1315,19 @@ void voodoo_tick(voodoo_state *v, unsigned clocks, unsigned clock_hz,
     v->clocks += clocks;
     if (v->clocks < v->next_retrace) return;
 
-    /* Service the display at the first scheduler tick, then
-     * at the active-to-blanking boundary of each 60 Hz frame. */
-    v->frame_period = clock_hz / 60;
-    if (!v->frame_period) return;
+    /* Service the display at the first scheduler tick and then at each
+     * active-to-blanking boundary. */
     const unsigned visible = visible_lines(v);
     const unsigned total = total_lines(v, visible);
+    v->frame_period = video_frame_period(v, clock_hz, total);
+    if (!v->frame_period) return;
     v->frame_start = v->clocks - v->clocks % v->frame_period;
     v->next_retrace = v->frame_start + (uint64_t)visible * v->frame_period / total;
     if (v->next_retrace <= v->clocks) v->next_retrace += v->frame_period;
 
     if (v->retraces_to_swap) {
         if (--v->retraces_to_swap) return;
-        v->front_buffer = (v->front_buffer + 1) % buffer_count(v);
+        swap_buffers(v);
     }
     while (v->queue_count && !v->retraces_to_swap) {
         const struct voodoo_write_entry entry = v->queue[v->queue_head];
@@ -1298,12 +1368,16 @@ void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
         return;
     }
     const unsigned shift = (offset & 3u) * 8;
-    const struct voodoo_write_entry entry = {
+    struct voodoo_write_entry entry = {
         .offset = offset & ~3u,
         .value = reverse_bytes(value, size) << shift,
         .mask = (UINT32_MAX >> ((4 - size) * 8)) << shift,
     };
-    if (v->retraces_to_swap || v->queue_count)
+    if (offset < LFB_BASE && (offset & 0x100000u) &&
+        (v->fbi[REG_FBI_INIT0] & FBI_SWIZZLE_WRITES))
+        entry.value = reverse_bytes(entry.value, 4);
+    if ((v->retraces_to_swap || v->queue_count) &&
+        (init_enable & INIT_PCI_FIFO_ENABLE) && !immediate_register(offset))
         enqueue_write(v, entry);
     else
         execute_write(v, entry, init_enable, tmu_count);

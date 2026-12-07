@@ -145,7 +145,7 @@ int main()
         if (voodooInstalled) {
             if (Alert("Remove the installed Voodoo driver?", "Cancel", "Remove") != 1) return 0;
         } else {
-            if (Alert("Voodoo is experimental. Tests on BeOS R4.5.2 and R5.0.3 produced black frames.",
+            if (Alert("Voodoo is experimental. Compatibility varies by BeOS release and application.",
                       "Cancel", "Install") != 1) return 0;
         }
         const bool ok = RunInstaller(command, voodooInstalled ? " voodoo --remove" : " voodoo",

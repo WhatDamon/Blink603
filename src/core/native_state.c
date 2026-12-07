@@ -319,6 +319,10 @@ static void pci_state(stream *s, machine *m)
             memcmp(cfg, f->cfg, 4)) { s->failed = 1; return; }
         seen |= 1u << (devnum / 8);
         f->devnum = devnum;
+        if (f->is_voodoo) {
+            cfg[0x0e] = f->cfg[0x0e];
+            cfg[0x0f] = f->cfg[0x0f];
+        }
         memcpy(f->cfg, cfg, sizeof cfg);
     }
     if (s->reading && !s->failed) machine_pci_sync_devices(m);

@@ -8,6 +8,8 @@
 #define PCI_MAX_DEV    8
 #define PCI_CFG_SIZE   0x100u
 
+struct voodoo_state;
+
 typedef struct {
     /* PCI byte order. Legacy functions keep COMMAND and BARs in internal order. */
     uint8_t  cfg[PCI_CFG_SIZE];
@@ -25,6 +27,7 @@ typedef struct {
     int      count;
     uint32_t config_address;
     int      verbose;
+    const struct voodoo_state *voodoo;
 } pci_bus;
 
 void pci_reset(pci_bus *b);
@@ -35,7 +38,7 @@ void pci_add(pci_bus *b, const char *name,
              uint8_t revision, uint8_t base_class, uint8_t subclass,
              unsigned devnum);
 
-int pci_add_voodoo(pci_bus *b);
+int pci_add_voodoo(pci_bus *b, const struct voodoo_state *v);
 int pci_add_bbvideo(pci_bus *b);
 int pci_select_s3(pci_bus *b);
 

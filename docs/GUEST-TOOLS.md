@@ -22,7 +22,8 @@ in **Preferences → Screen**. [Driver compatibility](COMPATIBILITY.md#guest-too
 Use **Update** or **Restore** for bbvideo. Restore any available backup
 before removing the Guest Tools copy. After **Remove**, select a working
 display adapter for bbvideo or disable Voodoo before the next boot. Voodoo
-removal stops if an installed file has been replaced.
+removal stops if an installed file has been replaced. Older Voodoo
+installations may need the full Guest Tools disc for file verification.
 
 ## Guest Daemon
 

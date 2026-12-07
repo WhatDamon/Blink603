@@ -2626,7 +2626,8 @@ int machine_enable_voodoo(machine *m, unsigned tmu_count)
         uint16_t *framebuffer = calloc(VOODOO_FB_PIXELS, sizeof(*framebuffer));
         uint8_t *texture0 = calloc(VOODOO_TEXTURE_BYTES, 1);
         uint8_t *texture1 = calloc(VOODOO_TEXTURE_BYTES, 1);
-        const int slot = framebuffer && texture0 && texture1 ? pci_add_voodoo(&m->pci) : -1;
+        const int slot = framebuffer && texture0 && texture1
+                       ? pci_add_voodoo(&m->pci, &m->voodoo) : -1;
         if (slot < 0) {
             free(texture1);
             free(texture0);

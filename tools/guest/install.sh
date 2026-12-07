@@ -41,13 +41,13 @@ config=/boot/home/config
 root=$config/blink603-tools
 archive=
 if [ "$component" = voodoo ]; then
-    if archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
-        if [ "$action" = status ]; then
-            if [ -d "$root/voodoo" ]; then echo installed; else echo available; fi
-            exit 0
-        fi
-    else
-        if [ "$action" = status ]; then echo unavailable; exit 0; fi
+    if [ "$action" = status ]; then
+        if [ -d "$root/voodoo" ] && [ ! -L "$root/voodoo" ]; then echo installed
+        elif find_cd_file DRIVERS/VOODOO/TOOLS.TGZ >/dev/null; then echo available
+        else echo unavailable; fi
+        exit 0
+    fi
+    if [ "$action" = install ] && ! archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
         echo "This Guest Tools CD does not contain the Voodoo tools." >&2
         exit 1
     fi
@@ -354,15 +354,23 @@ if [ "$component" = voodoo ]; then
         echo "No managed Voodoo installation was found." >&2
         exit 1
     fi
-    gunzip -t "$archive"
-    # BeOS tar needs parent directories when extracting individual members.
-    mkdir -p "$driver/driver" "$driver/lib/voodoo1" "$driver/opengl/lib" "$driver/tests/voodoo1"
-    (cd "$lock" && gunzip -c "$archive" | tar xf - \
-        "$member/LICENSE-3DFX.txt" "$member/opengl/COPYRIGHT-Mesa.txt" \
-        "$member/driver/thdfx" "$member/lib/voodoo1/lib3DfxGlide2X.so" \
-        "$member/opengl/lib/libMesaGL.so" "$member/opengl/lib/libMesaGLU.so" \
-        "$member/opengl/lib/libGL.so" "$member/tests/voodoo1/glidereset" \
-        "$member/opengl/voodoo") || exit 1
+    if [ "$action" = remove ] && [ -f "$root/voodoo/driver/thdfx" ]; then
+        driver=$root/voodoo
+    else
+        if [ "$action" = remove ] && ! archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
+            echo "Insert a Guest Tools CD with the Voodoo archive to verify this installation." >&2
+            exit 1
+        fi
+        gunzip -t "$archive"
+        # BeOS tar needs parent directories when extracting individual members.
+        mkdir -p "$driver/driver" "$driver/lib/voodoo1" "$driver/opengl/lib" "$driver/tests/voodoo1"
+        (cd "$lock" && gunzip -c "$archive" | tar xf - \
+            "$member/LICENSE-3DFX.txt" "$member/opengl/COPYRIGHT-Mesa.txt" \
+            "$member/driver/thdfx" "$member/lib/voodoo1/lib3DfxGlide2X.so" \
+            "$member/opengl/lib/libMesaGL.so" "$member/opengl/lib/libMesaGLU.so" \
+            "$member/opengl/lib/libGL.so" "$member/tests/voodoo1/glidereset" \
+            "$member/opengl/voodoo") || exit 1
+    fi
 else
     mkdir -p "$driver"
 fi
@@ -381,7 +389,7 @@ install_file()
     check_destination "$2"
     installed="${2#"$config"/} $installed"
     chmod "$3" "$1"
-    mv "$1" "$2"
+    copy_preserving_metadata "$1" "$2"
 }
 
 copy_cd_source()

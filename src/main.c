@@ -1309,12 +1309,11 @@ static int display_write_ppm(const machine *m, const display_mode *mode, const c
     return ok ? 0 : -1;
 }
 
-/* In headless tests, select a scanout by visible buffer changes so an
- * animated frame can be compared across implementations. */
+/* Capture completed Voodoo swaps even when several occur between host frames. */
 static struct {
     const char *path;
     unsigned long first, last, flips;
-    unsigned width, height, front;
+    unsigned width, height;
     int saved, failed;
 } g_flip_shot;
 
@@ -1327,16 +1326,11 @@ static void bebox_capture_flip(void *user)
         g_flip_shot.width = 0;
         return;
     }
-    const unsigned front = m->voodoo.front_buffer;
     if (mode.width != g_flip_shot.width || mode.height != g_flip_shot.height) {
         g_flip_shot.width = mode.width;
         g_flip_shot.height = mode.height;
-        g_flip_shot.front = front;
         g_flip_shot.flips = 0;
-        return;
     }
-    if (front == g_flip_shot.front) return;
-    g_flip_shot.front = front;
     const unsigned long flip = ++g_flip_shot.flips;
     if (flip < g_flip_shot.first) return;
     const char *path = g_flip_shot.path;
@@ -3094,8 +3088,9 @@ cold_boot:
                 bebox_show_welcome(cfg_path);
         }
         m.present_frame = bebox_present_frame;
-    } else if (g_flip_shot.path) {
-        m.present_frame = bebox_capture_flip;
+    } else if (g_flip_shot.path && m.voodoo_tmu_count) {
+        m.voodoo.buffer_swapped = bebox_capture_flip;
+        m.voodoo.buffer_swapped_user = &m;
     }
 
     bebox_install_stop_handlers();
