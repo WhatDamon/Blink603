@@ -902,11 +902,57 @@ def interrupted(_signum, _frame):
     raise KeyboardInterrupt
 
 
+def check_bundled_guest_tools(binary, work, env):
+    """Insert the packaged disc from a working directory outside the archive."""
+    tools = binary.parent.parent / "share" / "blink603" / "guest-tools"
+    iso = tools / "Blink603-Guest-Tools.iso"
+    manifest = dict(line.split("=", 1) for line in (tools / "manifest.txt").read_text().splitlines())
+    probe = work / "instance"
+    probe.mkdir()
+    (probe / "name").write_text("Bundled Guest Tools\n")
+    (probe / "probe.rom").write_bytes(bytes(256) + bytes.fromhex("48000000"))
+    (probe / "bebox.cfg").write_text("romdump = probe.rom\nnosound = yes\nscsi3 = empty-cd\n")
+    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+
+    def xdo(*args):
+        return subprocess.run(["xdotool", *args], env=env, text=True,
+                              capture_output=True, timeout=5)
+
+    def window(title, child):
+        deadline = time.monotonic() + 10
+        while child.poll() is None and time.monotonic() < deadline:
+            found = xdo("search", "--onlyvisible", "--name", f"^{title}$").stdout.splitlines()
+            if found:
+                return found[0]
+            time.sleep(0.05)
+        raise AssertionError(f"{title} did not appear")
+
+    def key(win, *keys):
+        xdo("windowfocus", win, "key", "--delay", "120", *keys).check_returncode()
+
+    with (work / "guest.log").open("wb") as log, subprocess.Popen(
+            [binary, "-instance", probe], cwd=work, env=env, stdout=log,
+            stderr=subprocess.STDOUT) as guest:
+        try:
+            win = window("Bundled Guest Tools - Blink603", guest)
+            key(win, "F4", "Up", "Right", "Return")
+            install = window("Install Guest Tools", guest)
+            key(install, "Left", "Return")
+            window("Guest Tools Disc Inserted", guest)
+            pinned = probe / "guest-tools" / f"{manifest['sha256']}.iso"
+            assert pinned.read_bytes() == iso.read_bytes()
+            assert not (Path(env["XDG_DATA_HOME"]) / "blink603" / "guest-tools").exists()
+        finally:
+            stop_child(guest)
+
+
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
     offline = sys.argv[2] == "--offline"
-    source = Path(sys.argv[3] if offline else sys.argv[2]).resolve()
-    if not source.is_file() or not all(shutil.which(tool) for tool in ("Xvfb", "xauth", "xdotool")):
+    bundled = sys.argv[2] == "--bundled-guest-tools"
+    source = None if bundled else Path(sys.argv[3] if offline else sys.argv[2]).resolve()
+    if ((source is not None and not source.is_file()) or
+            not all(shutil.which(tool) for tool in ("Xvfb", "xauth", "xdotool"))):
         sys.exit(77)
     signal.signal(signal.SIGTERM, interrupted)
     with tempfile.TemporaryDirectory() as directory:
@@ -928,9 +974,12 @@ if __name__ == "__main__":
                        PATH=f"{work}{os.pathsep}{os.environ['PATH']}")
             env.pop("BEBOX_INSTANCES_DIR", None)
             try:
-                exercise(binary, image, work, env, offline=offline)
+                if bundled:
+                    check_bundled_guest_tools(binary, work, env)
+                else:
+                    exercise(binary, image, work, env, offline=offline)
             except Exception:
-                logs = [work / "manager.log", *Path(env["XDG_DATA_HOME"]).rglob("run.log")]
+                logs = [work / "manager.log", work / "guest.log", *Path(env["XDG_DATA_HOME"]).rglob("run.log")]
                 for log in logs:
                     if log.is_file():
                         print(log.name, log.read_text(errors="replace")[-4000:], file=sys.stderr)

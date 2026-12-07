@@ -55,6 +55,62 @@ def test_stage(cmake, root, work):
     assert not resource.exists()
 
 
+def test_linux_bundle(cmake, root, work):
+    source = work / "local.iso"
+    notices = work / "notices.txt"
+    binary = work / "blink603"
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    version = work / "blink603-version.txt"
+    version.write_text("0.1.0+source\n")
+    output = work / "packages"
+    name = "Blink603-0.1.0+source-linux-x86_64"
+    archive = output / f"{name}.tar.gz"
+
+    def build(*options):
+        return subprocess.run([
+            cmake, f"-DBLINK_BINARY={binary}", f"-DBLINK603_VERSION_FILE={version}",
+            f"-DBLINK_LINUX_OUTPUT={output}", "-DBLINK_LINUX_ARCH=x86_64",
+            *options, "-P", str(root / "packaging/linux/Bundle.cmake"),
+        ], capture_output=True, text=True, timeout=15)
+
+    missing = build()
+    assert missing.returncode != 0 and "Guest Tools ISO" in missing.stderr, missing.stderr
+    assert not archive.exists()
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    args = (f"-DBLINK603_GUEST_TOOLS_ISO={source}", "-DBLINK603_GUEST_TOOLS_VERSION=1.0.0",
+            f"-DBLINK603_GUEST_TOOLS_NOTICES={notices}")
+    invalid = build(*args, f"-DBLINK603_GUEST_TOOLS_SHA256={'0' * 64}")
+    assert invalid.returncode != 0 and "SHA-256" in invalid.stderr, invalid.stderr
+    assert not archive.exists()
+    unpinned = build(*args)
+    assert unpinned.returncode != 0 and "SHA-256" in unpinned.stderr, unpinned.stderr
+    assert not archive.exists()
+
+    result = build(*args, f"-DBLINK603_GUEST_TOOLS_SHA256={digest}")
+    assert result.returncode == 0, result.stderr
+    expected = {
+        "bin/blink603": binary.read_bytes(),
+        "share/blink603/guest-tools/Blink603-Guest-Tools.iso": source.read_bytes(),
+        "share/blink603/guest-tools/manifest.txt": f"version=1.0.0\nsha256={digest}\n".encode(),
+        "share/blink603/guest-tools/NOTICE.txt": notices.read_bytes(),
+        "share/icons/hicolor/scalable/apps/blink603.svg": (root / "assets/icons/Blink603.svg").read_bytes(),
+        "share/doc/blink603/LICENSE": (root / "LICENSE").read_bytes(),
+        "share/doc/blink603/BeBox-MIT.txt": (root / "src/hobbit/vendor/LICENSE").read_bytes(),
+        "share/doc/blink603/Atkinson-Hyperlegible-OFL.txt":
+            (root / "assets/fonts/Atkinson-Hyperlegible-OFL.txt").read_bytes(),
+    }
+    with tarfile.open(archive, "r:gz") as package:
+        for path, contents in expected.items():
+            assert package.extractfile(f"{name}/{path}").read() == contents, path
+        assert package.getmember(f"{name}/bin/blink603").mode & 0o111 == 0o111
+        desktop = package.extractfile(f"{name}/share/applications/blink603.desktop").read()
+        assert b"Exec=blink603\n" in desktop and b"Icon=blink603\n" in desktop
+        for path in ("README.txt", "share/doc/blink603/THIRD-PARTY-NOTICES.md",
+                     "share/doc/blink603/ACKNOWLEDGEMENTS.md"):
+            assert package.getmember(f"{name}/{path}").size > 0
+
+
 def test_bbvideo_only(cli, work):
     result = subprocess.run([sys.executable, str(cli), "--help"], capture_output=True,
                             text=True, timeout=15)
@@ -318,6 +374,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="blink603-tools-package-") as temp:
         work = Path(temp)
         test_stage(cmake, root, work)
+        test_linux_bundle(cmake, root, work)
         cli = root / "tools" / "guest" / "build_cd.py"
         test_bbvideo_only(cli, work)
         test_guest_app_payload(cli, work)

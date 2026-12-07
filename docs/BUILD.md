@@ -32,7 +32,7 @@ cmake --build --preset release
 ./build-release/blink603
 ```
 
-The package names above are for Debian 13. Add these packages as needed.
+The development package names above are for Debian 13. Add these packages as needed.
 
 | Feature | Debian package |
 | --- | --- |
@@ -40,10 +40,13 @@ The package names above are for Debian 13. Add these packages as needed.
 | System font fallback | `libpango1.0-dev`, with `fonts-noto-cjk` if needed |
 | XDG portal file chooser | `libglib2.0-dev` |
 
-Download the default Linux x86_64 archive from the CI run summary. It uses
-host libraries and targets Debian 13 with SDL 3.2. To also package an Ubuntu
-26.04 build with SDL 3.4, enable `package_linux_sdl34` when running CI
-manually. Run `ldd ./blink603` to inspect missing libraries.
+Download the Linux x86_64 desktop archive from the CI run summary. Extract
+the whole directory and run `./bin/blink603` from it. Keep `bin/` and
+`share/` together so Blink603 can find the bundled Guest Tools disc.
+`README.txt` describes the application menu entry and bundled notices.
+The default archive uses host libraries and targets Debian 13 with SDL 3.2.
+Enable `package_linux_sdl34` when running CI manually to also package
+Ubuntu 26.04 with SDL 3.4. Run `ldd ./bin/blink603` to inspect missing libraries.
 
 ## Build the Guest Tools ISO
 
@@ -71,10 +74,11 @@ Use `--bbvideo-only` to omit the upstream Voodoo archive. Full discs
 preserve the archive and its 3dfx Glide and Mesa notices. Use
 `--cirrus cirrus4mb.sh` to include the optional R4.5.2 patch on a full disc.
 
-## Include a Guest Tools ISO in a release package
+## Build desktop distribution packages
 
-Use an ISO approved for redistribution and its accompanying notices. Set
-the version to the value in `VERSION.TXT` on the disc.
+Use an ISO approved for redistribution and its accompanying notices. Prepare
+the disc with the prebuilt Setup, Diagnostics, Guest Daemon, and bbvideo
+components. Set the version to the value in `VERSION.TXT` on the disc.
 
 ```sh
 cmake --preset release \
@@ -84,10 +88,26 @@ cmake --preset release \
   -DBLINK603_GUEST_TOOLS_SHA256=EXPECTED_SHA256
 ```
 
-Build `macos_app` to embed the ISO in `Contents/Resources/GuestTools/`.
-For a Linux archive, build `guest_tools_resources` and include
-`share/blink603/guest-tools/` alongside the executable. Omit these CMake
-options to package without an ISO.
+On Linux, run `cmake --build --preset release --target linux_package`.
+The resulting tar.gz in `build-release/` contains the executable, ISO,
+desktop entry, application icon, and legal files. On macOS, build
+`macos_app` to embed the ISO in `Contents/Resources/GuestTools/`.
+
+Set these repository variables to enable distribution from the main branch
+in Actions.
+
+| Repository variable | Manual CI input | Value |
+| --- | --- | --- |
+| `BLINK603_GUEST_TOOLS_URL` | `guest_tools_url` | HTTPS URL of the approved ISO |
+| `BLINK603_GUEST_TOOLS_VERSION` | `guest_tools_version` | Version from the disc |
+| `BLINK603_GUEST_TOOLS_SHA256` | `guest_tools_sha256` | Expected ISO digest |
+| `BLINK603_GUEST_TOOLS_NOTICES_URL` | `guest_tools_notices_url` | HTTPS URL of the distribution notice |
+
+On a manual run, supply all four inputs to override the repository defaults.
+CI verifies the disc once, passes it to both platforms, and checks that the
+archives contain the same ISO and notices. The run summary lists the disc
+version and digest. Missing or invalid inputs fail the distribution job.
+Pull requests without a configured disc still run source and packaging tests.
 
 ## Development builds and tests
 

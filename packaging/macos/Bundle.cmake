@@ -42,7 +42,7 @@ string(REPLACE " · [Hobbit source provenance](../src/hobbit/README.md)" ""
        acknowledgements "${acknowledgements}")
 string(REPLACE " · [S3 copyright notice](../src/core/s3.c)" ""
        acknowledgements "${acknowledgements}")
-string(REPLACE " · [Glyph atlas details](../assets/fonts/README.md)" ""
+string(REPLACE " · [Glyph atlas](../assets/fonts/README.md)" ""
        acknowledgements "${acknowledgements}")
 string(REPLACE " [Build guide](BUILD.md)" "" acknowledgements "${acknowledgements}")
 string(REPLACE "(../src/hobbit/vendor/LICENSE)" "(BeBox-MIT.txt)"

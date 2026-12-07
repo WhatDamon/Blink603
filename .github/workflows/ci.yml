@@ -27,8 +27,78 @@ permissions:
   contents: read
 
 jobs:
+  guest-tools:
+    name: Prepare Guest Tools for distribution
+    if: github.event_name != 'pull_request' || vars.BLINK603_GUEST_TOOLS_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.prepare.outputs.version }}
+      sha256: ${{ steps.prepare.outputs.sha256 }}
+    steps:
+      - name: Download and verify the distribution disc
+        id: prepare
+        env:
+          INPUT_URL: ${{ inputs.guest_tools_url }}
+          INPUT_VERSION: ${{ inputs.guest_tools_version }}
+          INPUT_SHA256: ${{ inputs.guest_tools_sha256 }}
+          INPUT_NOTICES: ${{ inputs.guest_tools_notices_url }}
+          GUEST_TOOLS_URL: ${{ vars.BLINK603_GUEST_TOOLS_URL }}
+          GUEST_TOOLS_VERSION: ${{ vars.BLINK603_GUEST_TOOLS_VERSION }}
+          GUEST_TOOLS_SHA256: ${{ vars.BLINK603_GUEST_TOOLS_SHA256 }}
+          GUEST_TOOLS_NOTICES_URL: ${{ vars.BLINK603_GUEST_TOOLS_NOTICES_URL }}
+        run: |
+          if [[ -n "${INPUT_URL}${INPUT_VERSION}${INPUT_SHA256}${INPUT_NOTICES}" ]]; then
+            GUEST_TOOLS_URL=$INPUT_URL
+            GUEST_TOOLS_VERSION=$INPUT_VERSION
+            GUEST_TOOLS_SHA256=$INPUT_SHA256
+            GUEST_TOOLS_NOTICES_URL=$INPUT_NOTICES
+          fi
+          if [[ "$GUEST_TOOLS_URL" != https://* || "$GUEST_TOOLS_NOTICES_URL" != https://* ||
+                ! "$GUEST_TOOLS_SHA256" =~ ^[[:xdigit:]]{64}$ ||
+                ! "$GUEST_TOOLS_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,62}$ ]]; then
+            echo "Configure all four Guest Tools repository variables or provide all four workflow inputs." >&2
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+          guest_tools="$RUNNER_TEMP/blink603-guest-tools"
+          mkdir -p "$guest_tools"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 60 --output "$guest_tools/Blink603-Guest-Tools.iso" -- "$GUEST_TOOLS_URL"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 60 --output "$guest_tools/NOTICE.txt" -- "$GUEST_TOOLS_NOTICES_URL"
+          test -s "$guest_tools/NOTICE.txt"
+          iso="$guest_tools/Blink603-Guest-Tools.iso"
+          sha256="${GUEST_TOOLS_SHA256,,}"
+          printf '%s  %s\n' "$sha256" "$iso" | sha256sum --check
+          test "$(bsdtar -xOf "$iso" VERSION.TXT)" = "$GUEST_TOOLS_VERSION"
+          component="$RUNNER_TEMP/guest-tools-component"
+          for path in SETUP DIAGNOSE SERVICES/BRIDGE DRIVERS/BBVIDEO/BBVIDEO.BIN; do
+            bsdtar -xOf "$iso" "$path" > "$component"
+            if [[ "$(head -c 12 "$component")" != 'Joy!peffpwpc' ]]; then
+              echo "Missing PowerPC PEF in the Guest Tools ISO at $path." >&2
+              exit 1
+            fi
+          done
+          {
+            echo "version=$GUEST_TOOLS_VERSION"
+            echo "sha256=$sha256"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Share verified Guest Tools with the packaging jobs
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-tools-input-run.${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blink603-guest-tools/
+          if-no-files-found: error
+
   test-and-build:
     name: ${{ matrix.name }}
+    needs: guest-tools
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container || '' }}
     defaults:
@@ -37,7 +107,9 @@ jobs:
     timeout-minutes: 30
     env:
       BLINK603_PR_NUMBER: ${{ github.event.pull_request.number }}
-      BLINK_ARTIFACT: ${{ matrix.artifact || (github.event_name == 'workflow_dispatch' && inputs.package_linux_sdl34 && matrix.manual_artifact) || '' }}
+      BLINK_ARTIFACT: ${{ needs.guest-tools.result == 'success' && (matrix.artifact || (github.event_name == 'workflow_dispatch' && inputs.package_linux_sdl34 && matrix.manual_artifact)) || '' }}
+      GUEST_TOOLS_VERSION: ${{ needs.guest-tools.outputs.version }}
+      GUEST_TOOLS_SHA256: ${{ needs.guest-tools.outputs.sha256 }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +124,7 @@ jobs:
             container: ubuntu:26.04
             sdl_branch: '3.4'
             manual_artifact: linux-x86_64-sdl3.4
+            package_suffix: -sdl3.4
           - name: macOS arm64
             runner: macos-26
             arch: arm64
@@ -71,7 +144,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates cmake curl git ninja-build pkg-config python3 zlib1g-dev \
-            libsdl3-dev libslirp-dev libglib2.0-dev libpango1.0-dev fonts-noto-cjk libx11-dev xvfb xauth xdotool openbox x11-utils
+            libsdl3-dev libslirp-dev libglib2.0-dev libpango1.0-dev fonts-noto-cjk libx11-dev xvfb xauth xdotool openbox x11-utils \
+            desktop-file-utils
           pkg-config --exists 'gio-2.0 >= 2.52'
           case "$(pkg-config --modversion sdl3)" in
             "$SDL_BRANCH".*) ;;
@@ -119,37 +193,36 @@ jobs:
           SDL_VIDEO_DRIVER: dummy
         run: ctest --preset dev --parallel 4
 
-      - name: Configure release build
+      - name: Download verified Guest Tools
         if: env.BLINK_ARTIFACT != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.guest-tools.outputs.artifact_id }}
+          path: ${{ runner.temp }}/blink603-guest-tools
+
+      - name: Configure packaged build
+        if: runner.os == 'macOS' || env.BLINK_ARTIFACT != ''
         env:
-          GUEST_TOOLS_URL: ${{ inputs.guest_tools_url }}
-          GUEST_TOOLS_VERSION: ${{ inputs.guest_tools_version }}
-          GUEST_TOOLS_SHA256: ${{ inputs.guest_tools_sha256 }}
-          GUEST_TOOLS_NOTICES_URL: ${{ inputs.guest_tools_notices_url }}
+          LINUX_PACKAGE_SUFFIX: ${{ matrix.package_suffix }}
         run: |
           options=("-DBLINK603_BUILD_NUMBER=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT")
-          if [[ -n "${GUEST_TOOLS_URL}${GUEST_TOOLS_VERSION}${GUEST_TOOLS_SHA256}${GUEST_TOOLS_NOTICES_URL}" ]]; then
-            if [[ "$GUEST_TOOLS_URL" != https://* || "$GUEST_TOOLS_NOTICES_URL" != https://* ||
-                  ! "$GUEST_TOOLS_SHA256" =~ ^[[:xdigit:]]{64}$ || -z "$GUEST_TOOLS_VERSION" ]]; then
-              echo "Provide both Guest Tools HTTPS URLs, the version, and its SHA-256." >&2
-              exit 1
-            fi
+          if [[ -n "$BLINK_ARTIFACT" ]]; then
             guest_tools="$RUNNER_TEMP/blink603-guest-tools"
-            mkdir -p "$guest_tools"
-            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --max-time 120 --output "$guest_tools/Blink603-Guest-Tools.iso" -- "$GUEST_TOOLS_URL"
-            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --max-time 120 --output "$guest_tools/NOTICE.txt" -- "$GUEST_TOOLS_NOTICES_URL"
+            test -s "$guest_tools/Blink603-Guest-Tools.iso"
+            test -s "$guest_tools/NOTICE.txt"
             options+=("-DBLINK603_GUEST_TOOLS_ISO=$guest_tools/Blink603-Guest-Tools.iso"
                       "-DBLINK603_GUEST_TOOLS_VERSION=$GUEST_TOOLS_VERSION"
                       "-DBLINK603_GUEST_TOOLS_NOTICES=$guest_tools/NOTICE.txt"
                       "-DBLINK603_GUEST_TOOLS_SHA256=$GUEST_TOOLS_SHA256")
           fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            options+=("-DBLINK603_LINUX_PACKAGE_SUFFIX=$LINUX_PACKAGE_SUFFIX")
+          fi
           cmake --preset release "${options[@]}"
 
-      - name: Build Linux executable
+      - name: Build Linux desktop package
         if: runner.os == 'Linux' && env.BLINK_ARTIFACT != ''
-        run: cmake --build --preset release --target guest_tools_resources --parallel 4
+        run: cmake --build --preset release --target linux_package --parallel 4
 
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
@@ -172,6 +245,8 @@ jobs:
           commit="$(git rev-parse HEAD)"
           test "$commit" = "$GITHUB_SHA"
           revision="$(git rev-parse --short=12 HEAD)"
+          extracted=$(mktemp -d "$RUNNER_TEMP/blink603-package.XXXXXX")
+          trap 'rm -rf "$extracted"' EXIT
           if [[ "$RUNNER_OS" == macOS ]]; then
             app=build-release/Blink603.app
             version="$("$app/Contents/MacOS/blink603" --version)"
@@ -179,21 +254,25 @@ jobs:
             test "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" = "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
             archive="build-release/Blink603-$version-$BLINK_ARTIFACT.zip"
             ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+            ditto -x -k "$archive" "$extracted"
+            app="$extracted/Blink603.app"
+            resources="$app/Contents/Resources"
+            binary="$app/Contents/MacOS/blink603"
+            guest_tools="$resources/GuestTools"
+            legal="$resources/Legal"
+            test -s "$resources/Blink603.icns" || test -s "$resources/Assets.car"
+            codesign --verify --deep --strict "$app"
           else
             version="$(build-release/blink603 --version)"
-            archive="build-release/Blink603-$version-$BLINK_ARTIFACT.tar.gz"
-            extracted=$(mktemp -d "$RUNNER_TEMP/blink603-linux.XXXXXX")
-            trap 'rm -rf "$extracted"' EXIT
-            notices=(LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt)
-            contents=(blink603)
-            guest_tools=share/blink603/guest-tools
-            if [[ -d "build-release/$guest_tools" ]]; then contents+=("$guest_tools"); fi
-            tar -czf "$archive" -C build-release "${contents[@]}" -C .. "${notices[@]}"
+            name="Blink603-$version-$BLINK_ARTIFACT"
+            archive="build-release/$name.tar.gz"
             tar -xzf "$archive" -C "$extracted"
-            for notice in "${notices[@]}"; do
-              cmp "$notice" "$extracted/$notice"
-            done
-            binary="$extracted/blink603"
+            app="$extracted/$name"
+            binary="$app/bin/blink603"
+            guest_tools="$app/share/blink603/guest-tools"
+            legal="$app/share/doc/blink603"
+            cmp assets/icons/Blink603.svg "$app/share/icons/hicolor/scalable/apps/blink603.svg"
+            desktop-file-validate "$app/share/applications/blink603.desktop"
             LC_ALL=C readelf -h "$binary" | grep -E 'Machine:.*X86-64'
             readelf -d "$binary" | grep 'NEEDED.*libSDL3\.so'
             libraries="$(ldd "$binary")"
@@ -201,13 +280,21 @@ jobs:
             if [[ "$libraries" == *'not found'* ]]; then
               exit 1
             fi
-            test "$("$binary" --version)" = "$version"
-            (cd "$extracted" && ./blink603 -noconfig -h)
-            if [[ -d "build-release/$guest_tools" ]]; then
-              cmp "build-release/$guest_tools/Blink603-Guest-Tools.iso" "$extracted/$guest_tools/Blink603-Guest-Tools.iso"
-              cmp "build-release/$guest_tools/manifest.txt" "$extracted/$guest_tools/manifest.txt"
-              cmp "build-release/$guest_tools/NOTICE.txt" "$extracted/$guest_tools/NOTICE.txt"
-            fi
+          fi
+          input="$RUNNER_TEMP/blink603-guest-tools"
+          cmp "$input/Blink603-Guest-Tools.iso" "$guest_tools/Blink603-Guest-Tools.iso"
+          cmp "$input/NOTICE.txt" "$guest_tools/NOTICE.txt"
+          printf 'version=%s\nsha256=%s\n' "$GUEST_TOOLS_VERSION" "$GUEST_TOOLS_SHA256" |
+            cmp - "$guest_tools/manifest.txt"
+          cmp LICENSE "$legal/LICENSE"
+          cmp src/hobbit/vendor/LICENSE "$legal/BeBox-MIT.txt"
+          cmp assets/fonts/Atkinson-Hyperlegible-OFL.txt "$legal/Atkinson-Hyperlegible-OFL.txt"
+          test -s "$legal/THIRD-PARTY-NOTICES.md"
+          test -s "$legal/ACKNOWLEDGEMENTS.md"
+          test "$("$binary" --version)" = "$version"
+          (cd "$extracted" && "$binary" -noconfig -h)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            timeout 45s python3 -B tests/integration/instance_manager_test.py "$binary" --bundled-guest-tools
           fi
           metadata="g$revision"
           if [[ -n "$BLINK603_PR_NUMBER" ]]; then
@@ -253,6 +340,7 @@ jobs:
             printf '[Download %s](%s)\n\n' "${BUILD_ARCHIVE##*/}" "$ARTIFACT_URL"
             printf -- '- Target: %s\n' "$baseline"
             printf -- '- SDL: %s\n' "$(pkg-config --modversion sdl3)"
+            printf -- '- Guest Tools: %s (SHA-256 `%s`)\n' "$GUEST_TOOLS_VERSION" "$GUEST_TOOLS_SHA256"
             printf -- '- Commit: `%s`\n' "$BUILD_COMMIT"
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -14,6 +14,7 @@ set(BLINK603_GUEST_TOOLS_ISO "" CACHE FILEPATH "Guest Tools ISO to include in re
 set(BLINK603_GUEST_TOOLS_VERSION "" CACHE STRING "Version of the Guest Tools ISO")
 set(BLINK603_GUEST_TOOLS_NOTICES "" CACHE FILEPATH "Distribution notices for the Guest Tools ISO")
 set(BLINK603_GUEST_TOOLS_SHA256 "" CACHE STRING "Expected SHA-256 of the Guest Tools ISO")
+set(BLINK603_LINUX_PACKAGE_SUFFIX "" CACHE STRING "Suffix for an alternate Linux package build")
 
 find_package(Git QUIET)
 set(version_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -203,6 +204,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageGuestTools.cmake"
         DEPENDS blink603
         VERBATIM)
+    if(SDL3_FOUND)
+        set(_linux_arch "${CMAKE_SYSTEM_PROCESSOR}")
+        if(_linux_arch MATCHES "^(amd64|AMD64)$")
+            set(_linux_arch x86_64)
+        elseif(_linux_arch STREQUAL "arm64")
+            set(_linux_arch aarch64)
+        endif()
+        add_custom_target(linux_package
+            COMMAND ${CMAKE_COMMAND}
+                "-DBLINK_BINARY=$<TARGET_FILE:blink603>"
+                "-DBLINK603_VERSION_FILE=${version_dir}/blink603-version.txt"
+                "-DBLINK_LINUX_OUTPUT=$<TARGET_FILE_DIR:blink603>"
+                "-DBLINK_LINUX_ARCH=${_linux_arch}${BLINK603_LINUX_PACKAGE_SUFFIX}"
+                "-DBLINK603_GUEST_TOOLS_ISO=${BLINK603_GUEST_TOOLS_ISO}"
+                "-DBLINK603_GUEST_TOOLS_VERSION=${BLINK603_GUEST_TOOLS_VERSION}"
+                "-DBLINK603_GUEST_TOOLS_NOTICES=${BLINK603_GUEST_TOOLS_NOTICES}"
+                "-DBLINK603_GUEST_TOOLS_SHA256=${BLINK603_GUEST_TOOLS_SHA256}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/Bundle.cmake"
+            DEPENDS blink603
+            VERBATIM)
+    endif()
 endif()
 
 if(APPLE AND SDL3_FOUND AND SLIRP_FOUND)

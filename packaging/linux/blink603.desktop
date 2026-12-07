@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Blink603
+Comment=Emulate PowerPC and Hobbit BeBox computers
+Exec=blink603
+Icon=blink603
+Terminal=false
+Categories=System;Emulator;
