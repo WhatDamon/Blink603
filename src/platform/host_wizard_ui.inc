@@ -123,9 +123,9 @@ int host_wizard_hit(const host_wizard_view *view, int x, int y, int *direction)
     return -1;
 }
 
-size_t host_wizard_name_caret_at(const char *name, host_path_edit edit, int x)
+host_text_span host_wizard_name_span(void)
 {
-    return dialog_caret_at(name, edit, WIZARD_VALUE_X, WIZARD_RIGHT, x);
+    return dialog_text_span(WIZARD_VALUE_X, WIZARD_RIGHT);
 }
 
 static void wizard_stepper(struct panel p, wizard_control c, const bebox_machine_setup *setup, int focused)

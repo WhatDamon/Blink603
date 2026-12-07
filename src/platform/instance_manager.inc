@@ -682,8 +682,9 @@ int plat_run_instance_manager(const char *executable)
         }
 
         SDL_Event event;
-        if (!ui_wait_event(&event) || ui_dialog_text_event(&dialog, &event)) continue;
+        if (!ui_dialog_wait_event(&dialog, &event) || ui_dialog_text_event(&dialog, &event)) continue;
         SDL_ConvertEventToRenderCoordinates(dialog.renderer, &event);
+        if (ui_text_drag_event(&dialog, &event)) continue;
         int command = 0, close = event.type == SDL_EVENT_QUIT;
         const char *launch_id = NULL;
         int resume = 0, try_hard_disk = 0;
@@ -810,6 +811,13 @@ int plat_run_instance_manager(const char *executable)
                 ? host_manager_menu_hit(menu, width, height, event.button.x, event.button.y)
                 : host_manager_hit(width, height, event.button.x, event.button.y, &row, has_startup_issue);
             if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (!menu && hit == HOST_MANAGER_SEARCH) {
+                    searching = 1;
+                    pressed = 0;
+                    ui_text_drag_begin(&dialog, 1, query, &search_edit,
+                                       host_manager_search_span(), event.button.x);
+                    continue;
+                }
                 pressed = hit;
                 pressed_row = row;
             } else {
@@ -875,12 +883,7 @@ int plat_run_instance_manager(const char *executable)
                 searching = 0;
             }
         } else if (command == HOST_MANAGER_SEARCH) {
-            if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                const size_t caret = host_manager_search_caret_at(query, search_edit, event.button.x);
-                search_edit = (host_path_edit){caret, caret};
-            } else {
-                search_edit = (host_path_edit){strlen(query), 0};
-            }
+            search_edit = (host_path_edit){.caret = strlen(query)};
             searching = 1;
         } else if ((command == HOST_MANAGER_NEW || command == HOST_MANAGER_IMPORT) && !child) {
             searching = 0;

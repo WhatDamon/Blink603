@@ -211,6 +211,11 @@ struct ui_dialog {
     Uint64 text_started, composition_ended;
     SDL_Scancode composition_key;
     bool text_dirty;
+    const char *drag_value;
+    host_path_edit *drag_edit;
+    host_text_span drag_span;
+    int drag_x;
+    Uint64 drag_scroll_at;
 };
 
 static bool ui_init_video(void)
@@ -239,6 +244,7 @@ static void ui_dialog_clear_preedit(struct ui_dialog *dialog)
 
 static void ui_dialog_text_stop(struct ui_dialog *dialog)
 {
+    dialog->drag_edit = NULL;
     if (dialog->window && SDL_TextInputActive(dialog->window)) {
         SDL_ClearComposition(dialog->window);
         SDL_StopTextInput(dialog->window);
@@ -256,6 +262,69 @@ static void ui_dialog_text_focus(struct ui_dialog *dialog, unsigned field)
     if (dialog->text_field == field) return;
     ui_dialog_text_stop(dialog);
     dialog->text_field = field;
+}
+
+static void ui_text_drag_begin(struct ui_dialog *dialog, unsigned field, const char *value,
+                               host_path_edit *edit, host_text_span span, int x)
+{
+    if (dialog->text_field != field)
+        *edit = (host_path_edit){.caret = strlen(value)};
+    ui_dialog_text_focus(dialog, field);
+    host_path_pointer(value, edit, span, x, 0, 0);
+    dialog->drag_value = value;
+    dialog->drag_edit = edit;
+    dialog->drag_span = span;
+    dialog->drag_x = x;
+    dialog->drag_scroll_at = 0;
+    dialog->text_dirty = true;
+}
+
+static void ui_text_drag_scroll(struct ui_dialog *dialog)
+{
+    if (!dialog->drag_edit) return;
+    const int x = dialog->drag_x;
+    const host_text_span span = dialog->drag_span;
+    const Uint64 now = SDL_GetTicks();
+    if (x >= (int)span.x && x < (int)(span.x + span.width)) {
+        dialog->drag_scroll_at = 0;
+        return;
+    }
+    if (now < dialog->drag_scroll_at) return;
+    dialog->drag_scroll_at = now + 45;
+    if (host_path_pointer(dialog->drag_value, dialog->drag_edit, span, x, 1, 1))
+        dialog->text_dirty = true;
+}
+
+/* SDL supplies drag motion and button-up to the initiating window. */
+static bool ui_text_drag_event(struct ui_dialog *dialog, const SDL_Event *event)
+{
+    if (!dialog->drag_edit) return false;
+    const Uint32 id = SDL_GetWindowID(dialog->window);
+    if (event->type == SDL_EVENT_MOUSE_MOTION && event->motion.windowID == id) {
+        if (!(event->motion.state & SDL_BUTTON_LMASK)) {
+            dialog->drag_edit = NULL;
+            return false;
+        }
+        const int x = (int)event->motion.x;
+        if (x != dialog->drag_x) {
+            dialog->drag_x = x;
+            if (host_path_pointer(dialog->drag_value, dialog->drag_edit, dialog->drag_span, x, 1, 0))
+                dialog->text_dirty = true;
+        }
+        return true;
+    }
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_UP && event->button.button == SDL_BUTTON_LEFT) {
+        if (event->button.windowID == id && (int)event->button.x != dialog->drag_x &&
+            host_path_pointer(dialog->drag_value, dialog->drag_edit, dialog->drag_span,
+                              (int)event->button.x, 1, 0))
+            dialog->text_dirty = true;
+        dialog->drag_edit = NULL;
+        return true;
+    }
+    if (event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_TEXT_INPUT ||
+        event->type == SDL_EVENT_DROP_FILE)
+        dialog->drag_edit = NULL;
+    return false;
 }
 
 static bool ui_dialog_text_event(struct ui_dialog *dialog, const SDL_Event *event)
@@ -462,18 +531,25 @@ static int ui_modal_open(struct ui_dialog *dialog, SDL_Window *owner, const char
     return 1;
 }
 
-static int ui_wait_event(SDL_Event *event)
+static int ui_wait_event(SDL_Event *event, unsigned timeout)
 {
     const char *driver = SDL_GetCurrentVideoDriver();
-    if (!driver || strcmp(driver, "x11") != 0) return SDL_WaitEventTimeout(event, 100);
+    if (!driver || strcmp(driver, "x11") != 0) return SDL_WaitEventTimeout(event, timeout);
 
     /* SDL's X11 wait can send a wakeup event to a window as a modal closes.
      * Polling avoids the stale window that can make Xlib exit with BadWindow. */
-    const Uint64 deadline = SDL_GetTicks() + 100;
+    const Uint64 deadline = SDL_GetTicks() + timeout;
     do {
         if (SDL_PollEvent(event)) return 1;
         SDL_Delay(8);
     } while (SDL_GetTicks() < deadline);
+    return 0;
+}
+
+static int ui_dialog_wait_event(struct ui_dialog *dialog, SDL_Event *event)
+{
+    if (ui_wait_event(event, dialog->drag_edit ? 25 : 100)) return 1;
+    ui_text_drag_scroll(dialog);
     return 0;
 }
 
@@ -483,7 +559,7 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
     if (dialog->pending_close.type)
         return dialog->pending_close.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
                dialog->pending_close.window.windowID == id ? UI_DIALOG_DISMISSED : UI_DIALOG_ABORTED;
-    if (!ui_wait_event(event)) return UI_DIALOG_IDLE;
+    if (!ui_dialog_wait_event(dialog, event)) return UI_DIALOG_IDLE;
     const int action = ui_app_menu_action(event);
 #if defined(__APPLE__)
     if (action) {
@@ -520,11 +596,14 @@ static int ui_modal_wait(struct ui_dialog *dialog, SDL_Event *event, int (*inter
     }
     if ((event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_MOUSE_BUTTON_UP) &&
         event->button.windowID != id) {
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_UP && event->button.button == SDL_BUTTON_LEFT)
+            dialog->drag_edit = NULL;
         if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) ui_modal_focus(dialog->window);
         return UI_DIALOG_IDLE;
     }
     if (ui_dialog_text_event(dialog, event)) return UI_DIALOG_IDLE;
     SDL_ConvertEventToRenderCoordinates(dialog->renderer, event);
+    if (ui_text_drag_event(dialog, event)) return UI_DIALOG_IDLE;
     return UI_DIALOG_EVENT;
 }
 
@@ -1310,28 +1389,6 @@ static void media_path_insert(char *path, size_t capacity, host_path_edit *edit,
     error[0] = 0;
 }
 
-static size_t media_path_previous(const char *path, size_t caret)
-{
-#ifdef BEBOX_HAVE_SYSTEM_TEXT
-    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
-        if (*p >= 128) return host_system_grapheme(path, caret, -1);
-#endif
-    if (caret)
-        do { --caret; } while (caret && ((unsigned char)path[caret] & 0xc0) == 0x80);
-    return caret;
-}
-
-static size_t media_path_next(const char *path, size_t caret)
-{
-#ifdef BEBOX_HAVE_SYSTEM_TEXT
-    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
-        if (*p >= 128) return host_system_grapheme(path, caret, 1);
-#endif
-    if (path[caret])
-        do { ++caret; } while (((unsigned char)path[caret] & 0xc0) == 0x80);
-    return caret;
-}
-
 /* Returns whether this key belongs to the editor instead of dialog navigation. */
 static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
                           SDL_Keycode key, unsigned mods, char *error, size_t error_size)
@@ -1341,7 +1398,7 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
     host_path_range(*edit, end, &from, &to);
     if (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
         if (key == SDLK_A) {
-            *edit = (host_path_edit){end, 0};
+            *edit = (host_path_edit){.caret = end};
             return 1;
         }
         if (key == SDLK_V) {
@@ -1368,18 +1425,19 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
     switch (key) {
     case SDLK_HOME: edit->caret = 0; break;
     case SDLK_END: edit->caret = end; break;
-    case SDLK_LEFT: edit->caret = !extend && from != to ? from : media_path_previous(path, edit->caret); break;
-    case SDLK_RIGHT: edit->caret = !extend && from != to ? to : media_path_next(path, edit->caret); break;
+    case SDLK_LEFT: edit->caret = !extend && from != to ? from : host_path_character(path, edit->caret, -1); break;
+    case SDLK_RIGHT: edit->caret = !extend && from != to ? to : host_path_character(path, edit->caret, 1); break;
     case SDLK_BACKSPACE:
     case SDLK_DELETE:
         if (from == to) {
-            edit->anchor = key == SDLK_BACKSPACE ? media_path_previous(path, from) : media_path_next(path, to);
+            edit->anchor = host_path_character(path, from, key == SDLK_BACKSPACE ? -1 : 1);
         }
         media_path_insert(path, capacity, edit, "", 0, error, error_size);
         return 1;
     default: return 0;
     }
     if (!extend) edit->anchor = edit->caret;
+    edit->keep_view = 0;
     return 1;
 }
 
@@ -1389,7 +1447,7 @@ static int guest_text_dialog(char *draft, size_t size, int (*interrupted)(void))
     if (!g_video.win || !ui_modal_open(&dialog, g_video.win, "Send Text to BeOS",
                                         HOST_GUEST_TEXT_WIDTH, HOST_GUEST_TEXT_HEIGHT)) return -1;
     const Uint32 id = SDL_GetWindowID(dialog.window);
-    host_path_edit edit = {strlen(draft), strlen(draft)};
+    host_path_edit edit = {.caret = strlen(draft), .anchor = strlen(draft)};
     unsigned focus = HOST_GUEST_TEXT_FIELD;
     int pressed = -1, result = 0;
     char error[96] = "";
@@ -1425,14 +1483,17 @@ static int guest_text_dialog(char *draft, size_t size, int (*interrupted)(void))
         } else if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
                    event.button.windowID == id && event.button.button == SDL_BUTTON_LEFT) {
             const int hit = host_guest_text_hit(event.button.x, event.button.y);
-            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) pressed = hit;
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                pressed = hit;
+                if (hit == HOST_GUEST_TEXT_FIELD) {
+                    focus = HOST_GUEST_TEXT_FIELD;
+                    pressed = -1;
+                    ui_text_drag_begin(&dialog, 1, draft, &edit, host_guest_text_span(), event.button.x);
+                }
+            }
             else if (hit >= 0 && hit == pressed) {
                 focus = (unsigned)hit;
                 activate = hit;
-                if (hit == HOST_GUEST_TEXT_FIELD) {
-                    const size_t caret = host_guest_text_caret_at(draft, edit, event.button.x);
-                    edit = (host_path_edit){caret, caret};
-                }
             }
         }
         if (activate == HOST_GUEST_TEXT_CANCEL) break;
@@ -1641,6 +1702,7 @@ static void setup_suggest_name(char name[BEBOX_INSTANCE_NAME_SIZE], host_path_ed
         const bool selected_all = edit->anchor == 0 && edit->caret != 0;
         edit->caret = strlen(name);
         edit->anchor = selected_all ? 0 : edit->caret;
+        edit->keep_view = 0;
     }
 }
 
@@ -1723,7 +1785,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 snprintf(check.error, sizeof check.error, "Could not begin checking the media. Select it again.");
             }
         }
-        if (managed && !custom_name)
+        if (managed && !custom_name && dialog.drag_edit != &name_edit)
             setup_suggest_name(name, &name_edit, setup.image, checked ? check.media.volume : NULL);
         const char *media_status = !*setup.image ? "" : !checked ? "Checking the selected media..." :
             check.result != 0 ? check.error : requires_firmware ?
@@ -1783,6 +1845,17 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             const int hit = recovery ? host_recovery_hit(event.button.x, event.button.y)
                                      : host_setup_hit(event.button.x, event.button.y, &direction, &setup, form, advanced);
             if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (hit == HOST_SETUP_IMAGE || hit == HOST_SETUP_NAME) {
+                    selected = (unsigned)hit;
+                    pressed = -1;
+                    if (hit == HOST_SETUP_IMAGE)
+                        ui_text_drag_begin(&dialog, hit + 1, setup.image, &edit,
+                                           host_path_span(HOST_SETUP_WIDTH), event.button.x);
+                    else
+                        ui_text_drag_begin(&dialog, hit + 1, name, &name_edit,
+                                           host_setup_name_span(), event.button.x);
+                    continue;
+                }
                 pressed = hit;
                 pressed_direction = direction;
                 continue;
@@ -1799,12 +1872,6 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
             else if (direction) {
                 setup_change(&setup, selected, direction);
                 error[0] = 0;
-            } else if (selected == 0) {
-                edit.caret = host_path_caret_at(setup.image, edit, HOST_SETUP_WIDTH, event.button.x);
-                edit.anchor = edit.caret;
-            } else if (selected == HOST_SETUP_NAME) {
-                name_edit.caret = host_setup_name_caret_at(name, name_edit, event.button.x);
-                name_edit.anchor = name_edit.caret;
             }
         } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
             const SDL_Keycode key = event.key.key;
@@ -1879,7 +1946,7 @@ static int run_setup(SDL_Window *owner, const char *config_path, char *replaceme
                 ++check_revision;
                 if (!firmware) {
                     if (setup.hobbit) setup.source = BEBOX_SETUP_SOURCE_DISK;
-                    edit = (host_path_edit){strlen(setup.image), strlen(setup.image)};
+                    edit = (host_path_edit){.caret = strlen(setup.image), .anchor = strlen(setup.image)};
                     selected = HOST_SETUP_IMAGE;
                 }
             } else if (choice < 0) {
@@ -2243,7 +2310,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     const Uint32 id = SDL_GetWindowID(window);
     unsigned selected = 0;
     host_path_edit edit = page == HOST_HARDWARE_GENERAL ?
-        (host_path_edit){strlen(appearance.name), select_name ? 0 : strlen(appearance.name)} : (host_path_edit){0};
+        (host_path_edit){.caret = strlen(appearance.name), .anchor = select_name ? 0 : strlen(appearance.name)} : (host_path_edit){0};
     const char *error = "";
     char boot_error[256];
     int pressed_page = -1, pressed_row = -1, pressed_choice = -1;
@@ -2387,6 +2454,17 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 pressed_page = tab;
                 pressed_row = hit;
                 pressed_choice = choice;
+                if (hit >= 0 && choice == -1) {
+                    char *value = instance_settings_field(&candidate, &connection, &appearance,
+                                                          page, hit, &capacity);
+                    if (value) {
+                        selected = (unsigned)hit;
+                        pressed_page = pressed_row = pressed_choice = -1;
+                        error = "";
+                        ui_text_drag_begin(&dialog, 1 + (unsigned)page * 32 + selected, value, &edit,
+                                           host_hardware_path_span(page, selected), event.button.x);
+                    }
+                }
                 continue;
             }
             if (tab >= 0 && tab == pressed_page) {
@@ -2403,7 +2481,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 field = instance_settings_field(&candidate, &connection, &appearance, page, selected, &capacity);
                 if (new_focus) {
                     const size_t end = field ? strlen(field) : 0;
-                    edit = (host_path_edit){end, end};
+                    edit = (host_path_edit){.caret = end, .anchor = end};
                 }
                 if (field) {
                     if (choice == 2) {
@@ -2412,9 +2490,6 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                         field[0] = 0;
                         if (page == HOST_HARDWARE_BOOT) candidate.romdump[0] = 0;
                         edit = (host_path_edit){0};
-                    } else {
-                        edit.caret = host_hardware_path_caret_at(page, selected, field, edit, event.button.x);
-                        edit.anchor = edit.caret;
                     }
                 } else if (!activate && choice >= 0) {
                     if (page == HOST_HARDWARE_DISPLAY) {
@@ -2461,7 +2536,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             const char *next_field = instance_settings_field(&candidate, &connection, &appearance,
                                                              page, selected, &capacity);
             const size_t end = next_field ? strlen(next_field) : 0;
-            edit = (host_path_edit){end, end};
+            edit = (host_path_edit){.caret = end, .anchor = end};
             error = "";
         }
         if (browse) {
@@ -2490,7 +2565,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
             if (choice > 0) {
                 if (page == HOST_HARDWARE_BOOT) candidate.romdump[0] = 0;
                 if (directory) bebox_instance_relativize_path(directory, field);
-                edit = (host_path_edit){strlen(field), strlen(field)};
+                edit = (host_path_edit){.caret = strlen(field), .anchor = strlen(field)};
                 error = "";
             } else if (choice < 0) {
                 error = "Could not open the file picker.";
@@ -2542,7 +2617,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 if (selected != rows) { result = 0; break; }
                 if (!bebox_instance_valid_name(appearance.name)) {
                     selected = HOST_GENERAL_NAME;
-                    edit = (host_path_edit){strlen(appearance.name), 0};
+                    edit = (host_path_edit){.caret = strlen(appearance.name), .anchor = 0};
                     error = "Enter an instance name.";
                     continue;
                 }
@@ -2603,7 +2678,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
                 if (plat_joystick_validate(candidate.joystick) != 0) {
                     page = HOST_HARDWARE_CONNECTIONS;
                     selected = HOST_CONNECTION_GAMEPORTS;
-                    edit = (host_path_edit){strlen(candidate.joystick), strlen(candidate.joystick)};
+                    edit = (host_path_edit){.caret = strlen(candidate.joystick), .anchor = strlen(candidate.joystick)};
                     error = "Use comma-separated device indices or -.";
                     continue;
                 }
@@ -2896,16 +2971,19 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
             if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 pressed = hit;
                 pressed_drive = hit_drive;
+                if (hit == HOST_CD_PATH) {
+                    selected = HOST_CD_PATH;
+                    pressed = -1;
+                    ui_text_drag_begin(&dialog, 1, path, &edit,
+                                       host_path_span(HOST_CD_WIDTH), event.button.x);
+                }
                 continue;
             }
             const int clicked = hit >= 0 && hit == pressed && hit_drive == pressed_drive;
             pressed = -1;
             if (!clicked || (hit == HOST_CD_EJECT && !slots[drive].mounted)) continue;
             selected = (unsigned)hit;
-            if (hit == HOST_CD_PATH) {
-                edit.caret = host_path_caret_at(path, edit, HOST_CD_WIDTH, event.button.x);
-                edit.anchor = edit.caret;
-            } else if (hit == HOST_CD_DRIVE) {
+            if (hit == HOST_CD_DRIVE) {
                 drive = hit_drive;
                 error[0] = 0;
             } else {
@@ -2919,7 +2997,7 @@ int plat_run_cd_picker(const plat_cd_slot *slots, unsigned count,
                                                path, sizeof path, interrupted);
             if (choice == -2) { result = -2; break; }
             if (choice > 0) {
-                edit = (host_path_edit){strlen(path), strlen(path)};
+                edit = (host_path_edit){.caret = strlen(path), .anchor = strlen(path)};
                 error[0] = 0;
                 selected = HOST_CD_PATH;
             } else if (choice < 0) {

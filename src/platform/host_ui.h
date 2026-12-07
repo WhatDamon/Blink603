@@ -109,22 +109,28 @@ enum {
 enum { HOST_RECOVERY_IMAGE, HOST_RECOVERY_BROWSE, HOST_RECOVERY_CANCEL, HOST_RECOVERY_RETRY, HOST_RECOVERY_ROWS };
 typedef struct {
     size_t caret, anchor;  /* byte offsets into the committed value */
+    size_t view_start;
+    int keep_view;
 } host_path_edit;
+typedef struct { unsigned x, width; } host_text_span;
 
 enum { HOST_GUEST_TEXT_WIDTH = 548, HOST_GUEST_TEXT_HEIGHT = 156 };
 enum { HOST_GUEST_TEXT_FIELD, HOST_GUEST_TEXT_CANCEL, HOST_GUEST_TEXT_SEND, HOST_GUEST_TEXT_CONTROLS };
 void host_guest_text_draw(host_ui_canvas canvas, const char *value, host_path_edit edit,
                           unsigned selected, const char *error);
 int host_guest_text_hit(int x, int y);
-size_t host_guest_text_caret_at(const char *value, host_path_edit edit, int x);
+host_text_span host_guest_text_span(void);
 
 
 void host_path_range(host_path_edit edit, size_t length, size_t *from, size_t *to);
 int host_path_replace(char *value, size_t capacity, host_path_edit *edit, const char *text, int replace);
 host_ime_view host_ime_editing(const char *text, int start, int length);
-size_t host_manager_search_caret_at(const char *value, host_path_edit edit, int x);
-size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x);
-size_t host_setup_name_caret_at(const char *name, host_path_edit edit, int x);
+size_t host_path_character(const char *value, size_t offset, int direction);
+int host_path_pointer(const char *value, host_path_edit *edit, host_text_span span,
+                      int x, int extend, int scroll);
+host_text_span host_manager_search_span(void);
+host_text_span host_path_span(unsigned width);
+host_text_span host_setup_name_span(void);
 typedef struct {
     const char *name, *media_status;
     host_path_edit name_edit;
@@ -161,7 +167,7 @@ const char *host_wizard_page_title(host_wizard_page page);
 void host_wizard_draw(host_ui_canvas canvas, const host_wizard_view *view);
 int host_wizard_hit(const host_wizard_view *view, int x, int y, int *direction);
 int host_wizard_enabled(const host_wizard_view *view, int id);
-size_t host_wizard_name_caret_at(const char *name, host_path_edit edit, int x);
+host_text_span host_wizard_name_span(void);
 
 enum {
     HOST_MANAGER_WIDTH = 870, HOST_MANAGER_HEIGHT = 514,
@@ -278,8 +284,7 @@ int host_hardware_row_visible(host_hardware_page page, unsigned row, host_settin
 int host_hardware_control_hit(host_hardware_page page, host_settings_mode mode, int hobbit,
                               int pending, int x, int y, int *choice);
 int host_hardware_field_has_browser(host_hardware_page page, unsigned row);
-size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const char *value,
-                                  host_path_edit edit, int x);
+host_text_span host_hardware_path_span(host_hardware_page page, unsigned row);
 void host_hardware_draw(host_ui_canvas canvas, const struct bebox_hardware_settings *settings,
                         const bebox_live_settings *runtime, host_settings_mode mode,
                         host_hardware_page page, unsigned selected, host_path_edit edit, const char *error,

@@ -80,6 +80,11 @@ def exercise(binary, image, work, env, *, offline):
         xdo("windowfocus", win, "mousemove", "--window", win, str(x), str(y),
             "sleep", "0.12", "click", "1")
 
+    def drag(win, start, end, y):
+        xdo("windowfocus", win, "mousemove", "--window", win, str(start), str(y),
+            "sleep", "0.12", "mousedown", "1", "sleep", "0.12",
+            "mousemove", "--window", win, str(end), str(y), "sleep", "0.12", "mouseup", "1")
+
     def submit_setup(setup, x, y, created, message):
         # Preflight runs in the background. The action becomes available
         # after the check, which can take longer on a busy test host.
@@ -145,7 +150,7 @@ def exercise(binary, image, work, env, *, offline):
             name = "Setup test"
         else:
             click(setup, 300, 105)
-            key(setup, "ctrl+a")
+            drag(setup, 600, 228, 105)
             type_text(name)
         x, y = (540 if start_now else 370), 437
         instance = submit_setup(setup, x, y, lambda: next((d for d in root.glob("instance-*")
@@ -562,6 +567,8 @@ def exercise(binary, image, work, env, *, offline):
         (second / "bebox_0001.bmp").write_bytes(bmp_header + bytes(16))
         (second / "bebox_0002.bmp").write_bytes(bmp_header + (b"\x50\x80\x17" * 2 + bytes(2)) * 2)
         key(win, "Home", "ctrl+f")
+        type_text("temporary")
+        drag(win, 14, 185, 67)
         type_text("bEoS b")
         key(win, "Down", "Up")
         xdo("windowsize", "--sync", win, "760", "448")

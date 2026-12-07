@@ -668,6 +668,7 @@ int host_path_replace(char *value, size_t capacity, host_path_edit *edit, const 
     memmove(value + from + length, value + to, used - to + 1);
     memcpy(value + from, input, length);
     edit->caret = edit->anchor = from + length;
+    edit->keep_view = 0;
     return 1;
 }
 
@@ -685,39 +686,74 @@ static unsigned path_span_width(const char *value, size_t start, size_t end)
     return width;
 }
 
-/* The draw and mouse hit use the same caret-relative horizontal viewport. */
+size_t host_path_character(const char *value, size_t offset, int direction)
+{
+    if (direction < 0 ? !offset : !value[offset]) return offset;
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    if (needs_system_text(value, strlen(value))) {
+        const size_t next = host_system_grapheme(value, offset, direction);
+        if (next != offset) return next;
+    }
+#endif
+    return direction < 0 ? dialog_prev_char(value, offset) : dialog_next_char(value, offset);
+}
+
 static size_t path_view_start(const char *path, size_t caret, unsigned room)
 {
     size_t start = caret;
     while (start) {
-        const size_t previous = dialog_prev_char(path, start);
+        const size_t previous = host_path_character(path, start, -1);
         if (path_span_width(path, previous, caret) >= room) break;
         start = previous;
     }
     return start;
 }
 
-static size_t dialog_caret_at(const char *path, host_path_edit edit, unsigned left, unsigned right, int x)
+/* The renderer and pointer use the same visible range. */
+static size_t field_view_start(const char *value, host_path_edit edit, unsigned room)
 {
-    const unsigned room = right - left - 2 * DIALOG_PATH_PAD;
-    size_t start = path_view_start(path, edit.caret, room), offset = start;
-    const int target = x - (int)left - DIALOG_PATH_PAD;
-    if (target <= 0) return start;
+    if (edit.keep_view) {
+        const size_t start = edit.view_start < edit.caret ? edit.view_start : edit.caret;
+        if (path_span_width(value, start, edit.caret) < room) return start;
+    }
+    return path_view_start(value, edit.caret, room);
+}
+
+int host_path_pointer(const char *value, host_path_edit *edit, host_text_span span,
+                      int x, int extend, int scroll)
+{
+    const size_t length = strlen(value);
+    if (edit->caret > length) edit->caret = length;
+    const size_t start = field_view_start(value, *edit, span.width);
+    const int target = x - (int)span.x;
+    size_t offset = start;
     unsigned before = 0;
-    while (path[offset]) {
-        const size_t next = dialog_next_char(path, offset);
-        const unsigned after = path_span_width(path, start, next);
-        if (after >= room || (unsigned)target < before + (after - before) / 2) break;
+    while (target > 0 && value[offset]) {
+        const size_t next = host_path_character(value, offset, 1);
+        const unsigned after = path_span_width(value, start, next);
+        if (after >= span.width || (unsigned)target < (before + after) / 2) break;
         before = after;
         offset = next;
     }
-    return offset;
+    if (scroll && target < 0) offset = host_path_character(value, offset, -1);
+    if (scroll && target >= (int)span.width) offset = host_path_character(value, offset, 1);
+    const int changed = offset != edit->caret || (!extend && offset != edit->anchor);
+    edit->view_start = start;
+    edit->keep_view = 1;
+    edit->caret = offset;
+    edit->view_start = field_view_start(value, *edit, span.width);
+    if (!extend) edit->anchor = offset;
+    return changed;
 }
 
-size_t host_path_caret_at(const char *path, host_path_edit edit, unsigned width, int x)
+static host_text_span dialog_text_span(unsigned left, unsigned right)
 {
-    return dialog_caret_at(path, edit, SETUP_LEFT,
-                           width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP, x);
+    return (host_text_span){left + DIALOG_PATH_PAD, right - left - 2 * DIALOG_PATH_PAD};
+}
+
+host_text_span host_path_span(unsigned width)
+{
+    return dialog_text_span(SETUP_LEFT, width - SETUP_LEFT - DIALOG_BROWSE_WIDTH - DIALOG_BROWSE_GAP);
 }
 
 /* Draw the editing overlay without changing the committed field value. */
@@ -746,13 +782,18 @@ static void draw_field_value(struct panel p, unsigned x, unsigned y, unsigned ro
             marked_start = low;
             marked_end = low + marked;
             edit.caret = low + ime->caret;
+            edit.keep_view = 0;
             selected_start = edit.caret;
             selected_end = edit.caret + ime->selection;
             composing = 1;
         }
     }
 
-    const size_t start = path_view_start(value, focused ? edit.caret : length, room);
+    if (!focused) {
+        edit.caret = length;
+        edit.keep_view = 0;
+    }
+    const size_t start = field_view_start(value, edit, room);
     const unsigned offset = path_span_width(value, start, focused ? edit.caret : length);
     p.width = x + room;
     if (focused && p.text_area)
@@ -781,8 +822,8 @@ static void draw_field_value(struct panel p, unsigned x, unsigned y, unsigned ro
 static void dialog_text_field(struct panel p, unsigned left, unsigned y, unsigned right, const char *path,
                               const char *placeholder, host_path_edit edit, int focused)
 {
-    const unsigned x = left + DIALOG_PATH_PAD;
-    const unsigned room = right - x - DIALOG_PATH_PAD;
+    const host_text_span span = dialog_text_span(left, right);
+    const unsigned x = span.x, room = span.width;
     dialog_box(p, left, y, right - left, DIALOG_PATH_HEIGHT,
                focused ? dialog_accent : dialog_border, dialog_bg);
     const unsigned text_y = y + (DIALOG_PATH_HEIGHT - DESKTOP_TEXT_HEIGHT) / 2;
@@ -845,9 +886,9 @@ enum {
     MANAGED_CANCEL_X = MANAGED_CREATE_X - DESKTOP_GAP - MANAGED_CANCEL_WIDTH
 };
 
-size_t host_setup_name_caret_at(const char *name, host_path_edit edit, int x)
+host_text_span host_setup_name_span(void)
 {
-    return dialog_caret_at(name, edit, MANAGED_VALUE_X, MANAGED_RIGHT, x);
+    return dialog_text_span(MANAGED_VALUE_X, MANAGED_RIGHT);
 }
 
 unsigned host_setup_height(const bebox_machine_setup *setup, const host_setup_preview *preview, int advanced)
@@ -1154,9 +1195,9 @@ int host_guest_text_hit(int x, int y)
     return -1;
 }
 
-size_t host_guest_text_caret_at(const char *value, host_path_edit edit, int x)
+host_text_span host_guest_text_span(void)
 {
-    return dialog_caret_at(value, edit, GUEST_TEXT_LEFT, GUEST_TEXT_RIGHT, x);
+    return dialog_text_span(GUEST_TEXT_LEFT, GUEST_TEXT_RIGHT);
 }
 
 void host_recovery_draw(host_ui_canvas canvas, const char *image,

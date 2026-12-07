@@ -98,7 +98,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             }
         }
         const int media_ready = *setup->image && checked && check.result == 0;
-        if (media_ready && !wizard.custom_name &&
+        if (media_ready && !wizard.custom_name && dialog.drag_edit != &wizard.name_edit &&
             !(wizard.focus == HOST_SETUP_NAME && dialog.ime.text))
             setup_suggest_name(wizard.name, &wizard.name_edit, setup->image, check.media.volume);
         char boot_error[256] = "";
@@ -173,6 +173,17 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
                    event.button.windowID == window_id && event.button.button == SDL_BUTTON_LEFT) {
             const int hit = host_wizard_hit(&view, event.button.x, event.button.y, &direction);
             if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (hit == HOST_SETUP_IMAGE || hit == HOST_SETUP_NAME) {
+                    wizard.focus = hit;
+                    pressed = -1;
+                    if (hit == HOST_SETUP_IMAGE)
+                        ui_text_drag_begin(&dialog, hit + 1, setup->image, path_edit,
+                                           host_path_span(HOST_SETUP_WIDTH), event.button.x);
+                    else
+                        ui_text_drag_begin(&dialog, hit + 1, wizard.name, &wizard.name_edit,
+                                           host_wizard_name_span(), event.button.x);
+                    continue;
+                }
                 pressed = hit;
                 pressed_direction = direction;
                 continue;
@@ -238,14 +249,6 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             break;
         case HOST_SETUP_IMAGE:
         case HOST_SETUP_NAME:
-            if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (action == HOST_SETUP_IMAGE)
-                    path_edit->caret = host_path_caret_at(setup->image, *path_edit, HOST_SETUP_WIDTH, event.button.x);
-                else
-                    wizard.name_edit.caret = host_wizard_name_caret_at(wizard.name, wizard.name_edit, event.button.x);
-                if (action == HOST_SETUP_IMAGE) path_edit->anchor = path_edit->caret;
-                else wizard.name_edit.anchor = wizard.name_edit.caret;
-            }
             break;
         case HOST_SETUP_BROWSE:
         case HOST_SETUP_FIRMWARE: {
@@ -260,7 +263,7 @@ static int run_instance_wizard(SDL_Window *owner, const char *root, char *instan
             if (picked == -2) { result = -2; goto finished; }
             if (picked < 0) snprintf(error, sizeof error, "Could not open the file picker.");
             if (picked > 0 && !firmware) {
-                *path_edit = (host_path_edit){strlen(setup->image), strlen(setup->image)};
+                *path_edit = (host_path_edit){.caret = strlen(setup->image), .anchor = strlen(setup->image)};
                 wizard.focus = HOST_SETUP_IMAGE;
                 checked = 0;
             }

@@ -521,6 +521,48 @@ static void test_text_edit_commit(void)
     CHECK_EQ(edit.anchor, 10);
 }
 
+static void test_text_pointer_selection(void)
+{
+    const host_text_span span = {20, 240};
+    char mixed[40] = "中あ한𠀀";
+    const size_t end = strlen(mixed);
+    host_path_edit edit = {0};
+    host_path_pointer(mixed, &edit, span, 260, 0, 0);
+    CHECK_EQ(edit.caret, end);
+    host_path_pointer(mixed, &edit, span, 20, 1, 0);
+    CHECK_EQ(edit.anchor, end);
+    CHECK_EQ(edit.caret, 0);
+    CHECK(host_path_replace(mixed, sizeof mixed, &edit, "new", 0));
+    CHECK(strcmp(mixed, "new") == 0);
+#ifdef BEBOX_HAVE_SYSTEM_TEXT
+    const char composed[] = "A\u0301";
+    host_path_pointer(composed, &edit, span, 20, 0, 0);
+    host_path_pointer(composed, &edit, (host_text_span){20, 1}, 21, 1, 1);
+    CHECK_EQ(edit.caret, strlen(composed));
+    CHECK_EQ(edit.anchor, 0);
+#endif
+
+    const char path[] = "abcdefghijklmnopqrstuvwxyz";
+    const host_text_span narrow = {20, 40};
+    edit = (host_path_edit){0};
+    host_path_pointer(path, &edit, narrow, 20, 0, 0);
+    host_path_pointer(path, &edit, narrow, 59, 1, 0);
+    CHECK(edit.caret > 0 && edit.caret < sizeof path - 1);
+    const size_t inside = edit.caret;
+    CHECK_EQ(edit.view_start, 0);
+    for (unsigned i = 0; i < sizeof path; ++i)
+        host_path_pointer(path, &edit, narrow, 61, 1, 1);
+    CHECK_EQ(edit.caret, sizeof path - 1);
+    CHECK_EQ(edit.anchor, 0);
+    CHECK(edit.view_start > inside);
+    host_path_pointer(path, &edit, narrow, 20, 1, 0);
+    CHECK(edit.caret > 0 && edit.caret < sizeof path - 1);
+    for (unsigned i = 0; i < sizeof path; ++i)
+        host_path_pointer(path, &edit, narrow, 19, 1, 1);
+    CHECK_EQ(edit.caret, 0);
+    CHECK_EQ(edit.view_start, 0);
+}
+
 static void test_ime_editing_offsets(void)
 {
     host_ime_view ime = host_ime_editing("a𠀀한", 1, 1);
@@ -711,6 +753,7 @@ int main(void)
     test_manager_layout();
     test_preferences_layout();
     test_text_edit_commit();
+    test_text_pointer_selection();
     test_ime_editing_offsets();
 #ifdef BEBOX_HAVE_SYSTEM_TEXT
     test_cjk_font_fallback();

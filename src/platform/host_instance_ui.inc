@@ -208,11 +208,9 @@ static void manager_short_text(struct panel p, unsigned x, unsigned y, const cha
     }
 }
 
-size_t host_manager_search_caret_at(const char *value, host_path_edit edit, int x)
+host_text_span host_manager_search_span(void)
 {
-    const unsigned left = manager_search.x + 8;
-    const unsigned right = manager_search.x + manager_search.w - 8;
-    return dialog_caret_at(value, edit, left - DIALOG_PATH_PAD, right + DIALOG_PATH_PAD, x);
+    return (host_text_span){manager_search.x + 8, manager_search.w - 16};
 }
 
 static void manager_edit_field(struct panel p, struct settings_box box, const char *value,
@@ -225,11 +223,7 @@ static void manager_edit_field(struct panel p, struct settings_box box, const ch
         text(p, x, box.y + 7, placeholder, dialog_muted);
         return;
     }
-    if (!focused) {
-        manager_short_text(p, x, box.y + 7, value, dialog_ink);
-        return;
-    }
-    draw_field_value(p, x, box.y + 7, room, value, edit, 1);
+    draw_field_value(p, x, box.y + 7, room, value, edit, focused);
 }
 
 static void manager_path_text(struct panel p, unsigned x, unsigned y, const char *path)

@@ -485,43 +485,16 @@ static void hardware_stepper(struct panel p, struct settings_box box, const char
     settings_centered(p, box, value, dialog_ink);
 }
 
-/* Keep the caret visible and reserve room for the leading ellipsis when scrolled. */
-static size_t hardware_path_start(const char *value, size_t caret, unsigned *room, unsigned *x)
-{
-    size_t start = path_view_start(value, caret, *room);
-    if (start) {
-        const unsigned ellipsis = text_width("...");
-        *room -= ellipsis;
-        *x += ellipsis;
-        start = path_view_start(value, caret, *room);
-    }
-    return start;
-}
-
 static unsigned hardware_path_room(struct settings_box box, int browse)
 {
     return hardware_clear_box(box, browse).x - box.x - 2 * HW_FIELD_PAD;
 }
 
-size_t host_hardware_path_caret_at(host_hardware_page page, unsigned row, const char *value,
-                                  host_path_edit edit, int x)
+host_text_span host_hardware_path_span(host_hardware_page page, unsigned row)
 {
     const struct settings_box box = hardware_value_box(row);
-    unsigned room = hardware_path_room(box, host_hardware_field_has_browser(page, row));
-    unsigned left = box.x + HW_FIELD_PAD;
-    const size_t start = path_view_start(value, edit.caret, room);
-    size_t caret = start;
-    if (x <= (int)left) return caret;
-
-    unsigned before = 0;
-    while (value[caret]) {
-        const size_t next = dialog_next_char(value, caret);
-        const unsigned after = path_span_width(value, start, next);
-        if (after >= room || (unsigned)x - left < before + (after - before) / 2) break;
-        before = after;
-        caret = next;
-    }
-    return caret;
+    return (host_text_span){box.x + HW_FIELD_PAD,
+        hardware_path_room(box, host_hardware_field_has_browser(page, row))};
 }
 
 static void hardware_field_action(struct panel p, struct settings_box box, const char *label)
@@ -536,21 +509,11 @@ static void hardware_path(struct panel p, struct settings_box box, const char *v
 {
     settings_frame(p, box, dialog_surface, focused ? dialog_accent : dialog_border);
     const unsigned y = settings_text_y(box);
-    const unsigned left = box.x + HW_FIELD_PAD;
-    const unsigned room = hardware_path_room(box, browse);
+    const host_text_span span = {box.x + HW_FIELD_PAD, hardware_path_room(box, browse)};
+    const unsigned left = span.x, room = span.width;
     if (!*value && (!focused || !p.ime || !p.ime->text || !*p.ime->text))
         text(p, left + (focused ? 4 : 0), y, placeholder, dialog_muted);
-    if (*value || focused) {
-        if (focused) draw_field_value(p, left, y, room, value, edit, 1);
-        else {
-            unsigned x = left, width = room;
-            const size_t start = hardware_path_start(value, strlen(value), &width, &x);
-            struct panel clipped = p;
-            clipped.width = left + room;
-            if (start) text(clipped, left, y, "...", dialog_muted);
-            text(clipped, x, y, value + start, dialog_ink);
-        }
-    }
+    if (*value || focused) draw_field_value(p, left, y, room, value, edit, focused);
     if (*value) hardware_field_action(p, hardware_clear_box(box, browse), "Clear");
     if (browse)
         hardware_field_action(p, hardware_edge_box(box, HW_BROWSE_WIDTH, 1), "Browse...");
