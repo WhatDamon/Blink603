@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      package_linux_sdl34:
+        description: Also package Linux x86_64 for Ubuntu 26.04 with SDL 3.4
+        type: boolean
+        default: false
       guest_tools_url:
         description: HTTPS URL for the Guest Tools ISO approved for redistribution
         type: string
@@ -33,6 +37,7 @@ jobs:
     timeout-minutes: 30
     env:
       BLINK603_PR_NUMBER: ${{ github.event.pull_request.number }}
+      BLINK_ARTIFACT: ${{ matrix.artifact || (github.event_name == 'workflow_dispatch' && inputs.package_linux_sdl34 && matrix.manual_artifact) || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +51,7 @@ jobs:
             runner: ubuntu-24.04
             container: ubuntu:26.04
             sdl_branch: '3.4'
+            manual_artifact: linux-x86_64-sdl3.4
           - name: macOS arm64
             runner: macos-26
             arch: arm64
@@ -78,6 +84,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify Git checkout in Linux container
+        if: runner.os == 'Linux'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
         run: |
@@ -108,7 +120,7 @@ jobs:
         run: ctest --preset dev --parallel 4
 
       - name: Configure release build
-        if: matrix.artifact != ''
+        if: env.BLINK_ARTIFACT != ''
         env:
           GUEST_TOOLS_URL: ${{ inputs.guest_tools_url }}
           GUEST_TOOLS_VERSION: ${{ inputs.guest_tools_version }}
@@ -136,11 +148,8 @@ jobs:
           cmake --preset release "${options[@]}"
 
       - name: Build Linux executable
-        if: runner.os == 'Linux' && matrix.artifact != ''
-        run: |
-          cmake --build --preset release --target guest_tools_resources --parallel 4
-          readelf -d ./build-release/blink603 | grep 'NEEDED.*libSDL3\.so'
-          ./build-release/blink603 -noconfig -h
+        if: runner.os == 'Linux' && env.BLINK_ARTIFACT != ''
+        run: cmake --build --preset release --target guest_tools_resources --parallel 4
 
       - name: Build and verify macOS app
         if: runner.os == 'macOS'
@@ -157,11 +166,12 @@ jobs:
           build-release/Blink603.app/Contents/MacOS/blink603 -noconfig -h
 
       - name: Package versioned build
-        if: matrix.artifact != ''
+        if: env.BLINK_ARTIFACT != ''
         id: package
-        env:
-          BLINK_ARTIFACT: ${{ matrix.artifact }}
         run: |
+          commit="$(git rev-parse HEAD)"
+          test "$commit" = "$GITHUB_SHA"
+          revision="$(git rev-parse --short=12 HEAD)"
           if [[ "$RUNNER_OS" == macOS ]]; then
             app=build-release/Blink603.app
             version="$("$app/Contents/MacOS/blink603" --version)"
@@ -172,35 +182,79 @@ jobs:
           else
             version="$(build-release/blink603 --version)"
             archive="build-release/Blink603-$version-$BLINK_ARTIFACT.tar.gz"
+            extracted=$(mktemp -d "$RUNNER_TEMP/blink603-linux.XXXXXX")
+            trap 'rm -rf "$extracted"' EXIT
+            notices=(LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt)
             contents=(blink603)
             guest_tools=share/blink603/guest-tools
             if [[ -d "build-release/$guest_tools" ]]; then contents+=("$guest_tools"); fi
-            tar -czf "$archive" -C build-release "${contents[@]}" \
-              -C .. LICENSE src/hobbit/vendor/LICENSE assets/fonts/Atkinson-Hyperlegible-OFL.txt
-            extracted=$(mktemp -d "$RUNNER_TEMP/blink603-linux.XXXXXX")
-            trap 'rm -rf "$extracted"' EXIT
+            tar -czf "$archive" -C build-release "${contents[@]}" -C .. "${notices[@]}"
             tar -xzf "$archive" -C "$extracted"
-            test "$("$extracted/blink603" --version)" = "$version"
-            "$extracted/blink603" -noconfig -h
+            for notice in "${notices[@]}"; do
+              cmp "$notice" "$extracted/$notice"
+            done
+            binary="$extracted/blink603"
+            LC_ALL=C readelf -h "$binary" | grep -E 'Machine:.*X86-64'
+            readelf -d "$binary" | grep 'NEEDED.*libSDL3\.so'
+            libraries="$(ldd "$binary")"
+            printf '%s\n' "$libraries"
+            if [[ "$libraries" == *'not found'* ]]; then
+              exit 1
+            fi
+            test "$("$binary" --version)" = "$version"
+            (cd "$extracted" && ./blink603 -noconfig -h)
             if [[ -d "build-release/$guest_tools" ]]; then
               cmp "build-release/$guest_tools/Blink603-Guest-Tools.iso" "$extracted/$guest_tools/Blink603-Guest-Tools.iso"
               cmp "build-release/$guest_tools/manifest.txt" "$extracted/$guest_tools/manifest.txt"
               cmp "build-release/$guest_tools/NOTICE.txt" "$extracted/$guest_tools/NOTICE.txt"
             fi
           fi
+          metadata="g$revision"
+          if [[ -n "$BLINK603_PR_NUMBER" ]]; then
+            metadata="pr.$BLINK603_PR_NUMBER.$metadata"
+          fi
+          if [[ "${version#*+}" != "$metadata" ]]; then
+            printf 'Build version %s does not identify checkout %s.\n' "$version" "$commit" >&2
+            exit 1
+          fi
           {
             echo "artifact=blink603-$version-$BLINK_ARTIFACT-run.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
             echo "archive=$archive"
+            echo "commit=$commit"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload build
-        if: matrix.artifact != ''
+        if: env.BLINK_ARTIFACT != ''
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.artifact }}
           path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
           compression-level: 0
+
+      - name: Add download link to run summary
+        if: env.BLINK_ARTIFACT != ''
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          BUILD_ARCHIVE: ${{ steps.package.outputs.archive }}
+          BUILD_COMMIT: ${{ steps.package.outputs.commit }}
+        run: |
+          test -n "$ARTIFACT_URL"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            source /etc/os-release
+            baseline="$PRETTY_NAME ($(getconf GNU_LIBC_VERSION))"
+          else
+            minimum="$(plutil -extract LSMinimumSystemVersion raw -o - build-release/Blink603.app/Contents/Info.plist)"
+            baseline="macOS $minimum or later"
+          fi
+          {
+            printf '### %s\n\n' "$BLINK_ARTIFACT"
+            printf '[Download %s](%s)\n\n' "${BUILD_ARCHIVE##*/}" "$ARTIFACT_URL"
+            printf -- '- Target: %s\n' "$baseline"
+            printf -- '- SDL: %s\n' "$(pkg-config --modversion sdl3)"
+            printf -- '- Commit: `%s`\n' "$BUILD_COMMIT"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   headless:
     name: Linux headless

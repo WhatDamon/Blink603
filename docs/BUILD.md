@@ -40,8 +40,10 @@ The package names above are for Debian 13. Add these packages as needed.
 | System font fallback | `libpango1.0-dev`, with `fonts-noto-cjk` if needed |
 | XDG portal file chooser | `libglib2.0-dev` |
 
-The Linux release archive uses host libraries and targets Debian 13
-(glibc 2.41). Run `ldd ./blink603` to inspect missing libraries.
+Download the default Linux x86_64 archive from the CI run summary. It uses
+host libraries and targets Debian 13 with SDL 3.2. To also package an Ubuntu
+26.04 build with SDL 3.4, enable `package_linux_sdl34` when running CI
+manually. Run `ldd ./blink603` to inspect missing libraries.
 
 ## Build the Guest Tools ISO
 
