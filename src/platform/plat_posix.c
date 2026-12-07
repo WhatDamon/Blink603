@@ -327,6 +327,23 @@ static bool ui_text_drag_event(struct ui_dialog *dialog, const SDL_Event *event)
     return false;
 }
 
+static bool ui_composition_commit_queued(Uint32 window)
+{
+    SDL_Event queued[16];
+    const int count = SDL_PeepEvents(queued, SDL_arraysize(queued), SDL_PEEKEVENT,
+                                     SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    for (int i = 0; i < count; ++i) {
+        const SDL_Event *event = &queued[i];
+        if (event->type == SDL_EVENT_TEXT_INPUT && event->text.windowID == window) return true;
+        if ((event->type == SDL_EVENT_KEY_DOWN && event->key.windowID == window) ||
+            (event->type == SDL_EVENT_WINDOW_FOCUS_LOST && event->window.windowID == window) ||
+            (event->type == SDL_EVENT_TEXT_EDITING && event->edit.windowID == window &&
+             event->edit.text && *event->edit.text))
+            break;
+    }
+    return false;
+}
+
 static bool ui_dialog_text_event(struct ui_dialog *dialog, const SDL_Event *event)
 {
     const Uint32 id = SDL_GetWindowID(dialog->window);
@@ -363,13 +380,24 @@ static bool ui_dialog_text_event(struct ui_dialog *dialog, const SDL_Event *even
         return false;
     }
 
+#if defined(__APPLE__)
+    /* Cocoa hands SDL the physical key as well as firing an AppKit menu equivalent.
+     * The translated menu event has no scancode. Only that event edits the field. */
+    if (app_menu_event_type && app_menu_event_type != (Uint32)-1 &&
+        event->key.scancode != SDL_SCANCODE_UNKNOWN &&
+        (event->key.mod & SDL_KMOD_GUI) &&
+        !(event->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT))) {
+        const SDL_Keycode key = event->key.key;
+        if (key == SDLK_A || key == SDLK_C || key == SDLK_V || key == SDLK_X)
+            return true;
+    }
+#endif
+
     /* A backend can clear preedit before forwarding the key that ended it.
      * Raw timestamps and an already queued commit cover both arrival orders. */
-    SDL_Event queued;
     const bool ending = dialog->composition_ended &&
         (event->key.timestamp <= dialog->composition_ended ||
-         (SDL_PeepEvents(&queued, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1 &&
-          queued.type == SDL_EVENT_TEXT_INPUT && queued.text.windowID == id));
+         ui_composition_commit_queued(id));
     dialog->composition_ended = 0;
     if (dialog->ime.text || ending || (event->key.repeat && event->key.scancode == dialog->composition_key)) {
         dialog->composition_key = event->key.scancode;
@@ -1423,10 +1451,18 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
 
     const bool extend = (mods & SDL_KMOD_SHIFT) != 0;
     switch (key) {
-    case SDLK_HOME: edit->caret = 0; break;
-    case SDLK_END: edit->caret = end; break;
-    case SDLK_LEFT: edit->caret = !extend && from != to ? from : host_path_character(path, edit->caret, -1); break;
-    case SDLK_RIGHT: edit->caret = !extend && from != to ? to : host_path_character(path, edit->caret, 1); break;
+    case SDLK_HOME:
+    case SDLK_END:
+        host_path_move(path, edit, key == SDLK_HOME ? -1 : 1, 1, extend);
+        return 1;
+    case SDLK_LEFT:
+    case SDLK_RIGHT:
+#if defined(__APPLE__)
+        host_path_move(path, edit, key == SDLK_LEFT ? -1 : 1, (mods & SDL_KMOD_GUI) != 0, extend);
+#else
+        host_path_move(path, edit, key == SDLK_LEFT ? -1 : 1, 0, extend);
+#endif
+        return 1;
     case SDLK_BACKSPACE:
     case SDLK_DELETE:
         if (from == to) {
@@ -1436,9 +1472,6 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
         return 1;
     default: return 0;
     }
-    if (!extend) edit->anchor = edit->caret;
-    edit->keep_view = 0;
-    return 1;
 }
 
 static int guest_text_dialog(char *draft, size_t size, int (*interrupted)(void))
@@ -3624,7 +3657,12 @@ int plat_validate_menu_macos(int action, int *checked, const char **title)
     case UI_MENU_PASTE:
     case UI_MENU_SELECT_ALL: {
         struct ui_dialog *dialog = owns_focus ? ui_cached_dialog(focus) : NULL;
-        return dialog && (!active_dialog || active_dialog == dialog) && dialog->text_started;
+        if (!dialog || (active_dialog && active_dialog != dialog) || !dialog->text_started ||
+            !dialog->text_area.w || dialog->text_area.composing || dialog->ime.text)
+            return 0;
+        if (action == UI_MENU_PASTE) return SDL_HasClipboardText();
+        if (action == UI_MENU_SELECT_ALL) return dialog->text_area.has_text;
+        return dialog->text_area.has_selection;
     }
     default: return 0;
     }

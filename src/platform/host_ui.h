@@ -71,7 +71,10 @@ typedef struct {
 
 void plat_video_present_ui(const host_ui_status *status);
 
-typedef struct { unsigned x, y, w, h, caret; } host_text_area;
+typedef struct {
+    unsigned x, y, w, h, caret;
+    int has_text, has_selection, composing;
+} host_text_area;
 typedef struct { const char *text; size_t caret, selection; } host_ime_view;
 
 /* Pixel storage and stride are physical. The layout is in logical pixels. */
@@ -126,6 +129,7 @@ void host_path_range(host_path_edit edit, size_t length, size_t *from, size_t *t
 int host_path_replace(char *value, size_t capacity, host_path_edit *edit, const char *text, int replace);
 host_ime_view host_ime_editing(const char *text, int start, int length);
 size_t host_path_character(const char *value, size_t offset, int direction);
+void host_path_move(const char *value, host_path_edit *edit, int direction, int to_edge, int extend);
 int host_path_pointer(const char *value, host_path_edit *edit, host_text_span span,
                       int x, int extend, int scroll);
 host_text_span host_manager_search_span(void);

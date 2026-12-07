@@ -682,7 +682,9 @@ int plat_run_instance_manager(const char *executable)
         }
 
         SDL_Event event;
-        if (!ui_dialog_wait_event(&dialog, &event) || ui_dialog_text_event(&dialog, &event)) continue;
+        if (!ui_dialog_wait_event(&dialog, &event)) continue;
+        const int menu_action = ui_app_menu_action(&event);
+        if (ui_dialog_text_event(&dialog, &event)) continue;
         SDL_ConvertEventToRenderCoordinates(dialog.renderer, &event);
         if (ui_text_drag_event(&dialog, &event)) continue;
         int command = 0, close = event.type == SDL_EVENT_QUIT;
@@ -693,7 +695,6 @@ int plat_run_instance_manager(const char *executable)
             redraw = 1;
             continue;
         }
-        const int menu_action = ui_app_menu_action(&event);
 #if defined(__APPLE__)
         if (menu_action == UI_MENU_ABOUT) {
             command = HOST_MANAGER_ABOUT;

@@ -627,7 +627,10 @@ def exercise(binary, image, work, env, *, offline):
         naming = window("Blink603 Instance Settings")
         assert window("Blink603 Instances") == win
         xdo("windowfocus", naming)
-        type_text("BeOS A renamed")
+        type_text("BeOS A old")
+        key(naming, "shift+Left", "shift+Left", "shift+Left", "ctrl+c", "ctrl+x", "ctrl+v")
+        key(naming, "shift+Left", "shift+Left", "shift+Left")
+        type_text("renamed")
         key(naming, "Return")
         wait_for(lambda: (first / "name").read_text().strip() == "BeOS A renamed", "rename")
         key(win, "Escape")

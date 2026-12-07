@@ -521,6 +521,28 @@ static void test_text_edit_commit(void)
     CHECK_EQ(edit.anchor, 10);
 }
 
+static void test_text_keyboard_selection(void)
+{
+    char value[40] = "A中あ한B";
+    const size_t end = strlen(value);
+    host_path_edit edit = {.caret = end, .anchor = end};
+    host_path_move(value, &edit, -1, 0, 1);
+    host_path_move(value, &edit, -1, 0, 1);
+    CHECK_EQ(edit.caret, end - 4);
+    CHECK_EQ(edit.anchor, end);
+    host_path_move(value, &edit, 1, 0, 0);
+    CHECK_EQ(edit.caret, end);
+    CHECK_EQ(edit.anchor, end);
+    host_path_move(value, &edit, -1, 1, 1);
+    CHECK_EQ(edit.caret, 0);
+    CHECK_EQ(edit.anchor, end);
+    host_path_move(value, &edit, 1, 0, 1);
+    CHECK_EQ(edit.caret, 1);
+    CHECK_EQ(edit.anchor, end);
+    CHECK(host_path_replace(value, sizeof value, &edit, "新かな한", 0));
+    CHECK(strcmp(value, "A新かな한") == 0);
+}
+
 static void test_text_pointer_selection(void)
 {
     const host_text_span span = {20, 240};
@@ -584,13 +606,26 @@ static void test_ime_caret_geometry(void)
     CHECK(pixels != NULL);
     if (!pixels) return;
     host_text_area area = {0};
-    const host_ime_view ime = {"中文", 3, 0};
-    host_ui_canvas canvas = {pixels, WIDTH, 1, &area, &ime};
-    host_manager_view view = {.query = "", .searching = 1,
+    const host_ime_view ime = {"日本한", 3, 0};
+    host_ui_canvas canvas = {pixels, WIDTH, 1, &area, NULL};
+    char query[32] = "A中文B";
+    host_manager_view view = {.query = query, .searching = 1, .search_edit = {.caret = 7, .anchor = 1},
                               .running = "", .running_name = "", .message = "", .library = "",
                               .instance_path = ""};
     host_manager_draw(canvas, WIDTH, HEIGHT, &view);
+    CHECK(area.has_selection);
+    canvas.ime = &ime;
+    host_manager_draw(canvas, WIDTH, HEIGHT, &view);
     CHECK(area.w > 0 && area.h > 0 && area.caret > 0 && area.caret < area.w);
+    CHECK(area.composing);
+    CHECK(strcmp(query, "A中文B") == 0);
+    CHECK_EQ(view.search_edit.caret, 7);
+    CHECK_EQ(view.search_edit.anchor, 1);
+    canvas.ime = NULL;
+    host_manager_draw(canvas, WIDTH, HEIGHT, &view);
+    CHECK(!area.composing && area.has_selection);
+    CHECK(host_path_replace(query, sizeof query, &view.search_edit, ime.text, 0));
+    CHECK(strcmp(query, "A日本한B") == 0);
     view.searching = 0;
     area = (host_text_area){0};
     host_manager_draw(canvas, WIDTH, HEIGHT, &view);
@@ -753,6 +788,7 @@ int main(void)
     test_manager_layout();
     test_preferences_layout();
     test_text_edit_commit();
+    test_text_keyboard_selection();
     test_text_pointer_selection();
     test_ime_editing_offsets();
 #ifdef BEBOX_HAVE_SYSTEM_TEXT

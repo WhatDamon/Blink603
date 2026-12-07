@@ -698,6 +698,18 @@ size_t host_path_character(const char *value, size_t offset, int direction)
     return direction < 0 ? dialog_prev_char(value, offset) : dialog_next_char(value, offset);
 }
 
+void host_path_move(const char *value, host_path_edit *edit, int direction, int to_edge, int extend)
+{
+    const size_t length = strlen(value);
+    size_t from, to;
+    host_path_range(*edit, length, &from, &to);
+    if (to_edge) edit->caret = direction < 0 ? 0 : length;
+    else if (!extend && from != to) edit->caret = direction < 0 ? from : to;
+    else edit->caret = host_path_character(value, edit->caret < length ? edit->caret : length, direction);
+    if (!extend) edit->anchor = edit->caret;
+    edit->keep_view = 0;
+}
+
 static size_t path_view_start(const char *path, size_t caret, unsigned room)
 {
     size_t start = caret;
@@ -797,7 +809,9 @@ static void draw_field_value(struct panel p, unsigned x, unsigned y, unsigned ro
     const unsigned offset = path_span_width(value, start, focused ? edit.caret : length);
     p.width = x + room;
     if (focused && p.text_area)
-        *p.text_area = (host_text_area){x, y, room, DESKTOP_TEXT_HEIGHT, offset < room ? offset : room - 1};
+        *p.text_area = (host_text_area){.x = x, .y = y, .w = room, .h = DESKTOP_TEXT_HEIGHT,
+            .caret = offset < room ? offset : room - 1,
+            .has_text = length != 0, .has_selection = low != high, .composing = composing};
     if (focused && selected_end > start && selected_end > selected_start) {
         const unsigned first = path_span_width(value, start, selected_start > start ? selected_start : start);
         const unsigned last = path_span_width(value, start, selected_end);
