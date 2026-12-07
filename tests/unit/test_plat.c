@@ -731,8 +731,10 @@ static void test_preferences_layout(void)
 {
     enum { WIDTH = HOST_PREFERENCES_WIDTH, HEIGHT = HOST_PREFERENCES_HEIGHT };
     static uint32_t pixels[HEIGHT][WIDTH];
-    host_preferences_draw((host_ui_canvas){.pixels = &pixels[0][0], .stride = WIDTH, .scale = 1},
-                          "/roms", "/instances", 1, HOST_PREFERENCES_BROWSE, "");
+    host_text_area area = {0};
+    const host_ui_canvas canvas = {.pixels = &pixels[0][0], .stride = WIDTH, .scale = 1, .text_area = &area};
+    host_preferences_draw(canvas, "/roms", "/instances", 1,
+                          HOST_PREFERENCES_BROWSE, (host_path_edit){0}, "");
     const uint32_t background = pixels[10][0];
     const int rows[] = {43, 145};
     const int actions[] = {HOST_PREFERENCES_BROWSE, HOST_PREFERENCES_LIBRARY};
@@ -745,7 +747,21 @@ static void test_preferences_layout(void)
         CHECK_EQ(host_preferences_hit(478, y), actions[i]);
         CHECK_EQ(host_preferences_hit(478, y + 31), actions[i]);
         CHECK_EQ(host_preferences_hit(478, y + 32), 0);
+        const int path = host_preferences_hit(26, y + 16);
+        CHECK(path != 0 && path != actions[i]);
+        CHECK_EQ(host_preferences_hit(26, y + 31), path);
+        CHECK_EQ(host_preferences_hit(26, y + 32), 0);
     }
+    CHECK_EQ(host_preferences_hit(26, rows[0] + 16), HOST_PREFERENCES_ROM_PATH);
+    CHECK_EQ(host_preferences_hit(26, rows[1] + 16), HOST_PREFERENCES_LIBRARY_PATH);
+
+    const uint32_t unselected = pixels[160][26];
+    host_preferences_draw(canvas, "/roms", "/instances", 0,
+                          HOST_PREFERENCES_LIBRARY_PATH, (host_path_edit){.caret = 10}, "");
+    CHECK(pixels[160][26] != unselected);
+    CHECK(area.has_text && area.has_selection);
+    CHECK_EQ(area.x, host_preferences_path_span(HOST_PREFERENCES_LIBRARY_PATH).x);
+    CHECK_EQ(area.w, host_preferences_path_span(HOST_PREFERENCES_LIBRARY_PATH).width);
 }
 
 static void test_setup_layout(void)

@@ -488,36 +488,52 @@ static const struct settings_box preference_buttons[] = {
     [HOST_PREFERENCES_LIBRARY] = {478, 145, 104, DIALOG_BUTTON_HEIGHT},
 };
 
-static void preference_path(struct panel p, struct settings_box button, const char *value)
+static struct settings_box preference_path_box(int field)
 {
-    enum { LEFT = 18, GAP = 10, TEXT_PAD = 8 };
-    const unsigned right = button.x - GAP;
-    dialog_box(p, LEFT, button.y, right - LEFT, button.h, dialog_border, dialog_surface);
-    p.width = right - TEXT_PAD;
-    const unsigned text_y = button.y + (button.h - DESKTOP_TEXT_HEIGHT) / 2;
-    if (*value) manager_path_text(p, LEFT + TEXT_PAD, text_y, value);
-    else text(p, LEFT + TEXT_PAD, text_y, "No folder selected", dialog_muted);
+    const unsigned action = field == HOST_PREFERENCES_ROM_PATH ?
+        HOST_PREFERENCES_BROWSE : HOST_PREFERENCES_LIBRARY;
+    const struct settings_box button = preference_buttons[action];
+    return (struct settings_box){18, button.y, button.x - 18 - 10, button.h};
+}
+
+host_text_span host_preferences_path_span(int field)
+{
+    const struct settings_box box = preference_path_box(field);
+    return (host_text_span){box.x + 8, box.w - 16};
+}
+
+static void preference_path(struct panel p, int field, const char *value, host_path_edit edit, int focused)
+{
+    const struct settings_box box = preference_path_box(field);
+    const host_text_span span = host_preferences_path_span(field);
+    dialog_box(p, box.x, box.y, box.w, box.h,
+               focused ? dialog_accent : dialog_border, dialog_surface);
+    const unsigned text_y = box.y + (box.h - DESKTOP_TEXT_HEIGHT) / 2;
+    if (!*value) text(p, span.x + (focused ? 4 : 0), text_y, "No folder selected", dialog_muted);
+    draw_field_value(p, span.x, text_y, span.width, value, edit, focused);
 }
 
 int host_preferences_hit(int x, int y)
 {
     for (int action = HOST_PREFERENCES_BROWSE; action <= HOST_PREFERENCES_LIBRARY; ++action)
         if (settings_contains(preference_buttons[action], x, y)) return action;
+    for (int field = HOST_PREFERENCES_ROM_PATH; field <= HOST_PREFERENCES_LIBRARY_PATH; ++field)
+        if (settings_contains(preference_path_box(field), x, y)) return field;
     return 0;
 }
 
 void host_preferences_draw(host_ui_canvas canvas, const char *directory, const char *library,
-                           int library_editable, int focused, const char *error)
+                           int library_editable, int focused, host_path_edit edit, const char *error)
 {
     const struct panel p = {canvas.pixels, canvas.stride, HOST_PREFERENCES_WIDTH,
-                            HOST_PREFERENCES_HEIGHT, canvas.scale, canvas.text_area, canvas.ime};
+                            HOST_PREFERENCES_HEIGHT, canvas.scale, canvas.text_area, NULL};
     rectangle(p, 0, 0, p.width, p.height, dialog_bg);
     draw_be_accent(p);
     text(p, 18, 19, "BeBox ROM folder", dialog_ink);
-    preference_path(p, preference_buttons[HOST_PREFERENCES_BROWSE], directory);
+    preference_path(p, HOST_PREFERENCES_ROM_PATH, directory, edit, focused == HOST_PREFERENCES_ROM_PATH);
     text(p, 18, 82, "Prefills the ROM folder when creating an instance.", dialog_muted);
     text(p, 18, 120, "Instance library", dialog_ink);
-    preference_path(p, preference_buttons[HOST_PREFERENCES_LIBRARY], library);
+    preference_path(p, HOST_PREFERENCES_LIBRARY_PATH, library, edit, focused == HOST_PREFERENCES_LIBRARY_PATH);
     if (*error) manager_short_text(p, 18, 101, error, dialog_error);
     dialog_footer(p, 198);
     static const char *const labels[] = {

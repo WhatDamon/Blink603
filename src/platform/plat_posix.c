@@ -210,7 +210,7 @@ struct ui_dialog {
     unsigned text_field;
     Uint64 text_started, composition_ended;
     SDL_Scancode composition_key;
-    bool text_dirty;
+    bool text_dirty, text_read_only;
     const char *drag_value;
     host_path_edit *drag_edit;
     host_text_span drag_span;
@@ -370,7 +370,8 @@ static bool ui_dialog_text_event(struct ui_dialog *dialog, const SDL_Event *even
     }
 
     if ((event->type != SDL_EVENT_KEY_DOWN && event->type != SDL_EVENT_KEY_UP) ||
-        event->key.windowID != id || !dialog->text_started)
+        event->key.windowID != id ||
+        (!dialog->text_started && !(dialog->text_field && dialog->text_read_only)))
         return false;
 
     if (event->type == SDL_EVENT_KEY_UP) {
@@ -424,7 +425,8 @@ static host_ui_canvas ui_dialog_begin(struct ui_dialog *dialog)
 static void ui_dialog_update_text_area(struct ui_dialog *dialog)
 {
     const host_text_area area = dialog->text_area;
-    if (!dialog->text_field || !area.w || SDL_GetKeyboardFocus() != dialog->window) return;
+    if (!dialog->text_field || dialog->text_read_only || !area.w ||
+        SDL_GetKeyboardFocus() != dialog->window) return;
 
     float left, top, right, bottom, caret, unused;
     if (!SDL_RenderCoordinatesToWindow(dialog->renderer, area.x, area.y, &left, &top) ||
@@ -1417,18 +1419,40 @@ static void media_path_insert(char *path, size_t capacity, host_path_edit *edit,
     error[0] = 0;
 }
 
+static int copy_text_range(const char *value, size_t from, size_t to)
+{
+    if (from == to) return 0;
+    char *selection = SDL_strndup(value + from, to - from);
+    const bool copied = selection && SDL_SetClipboardText(selection);
+    SDL_free(selection);
+    return copied;
+}
+
+static int text_selection_key(const char *value, host_path_edit *edit, SDL_Keycode key, unsigned mods)
+{
+    if ((mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && key == SDLK_A) {
+        *edit = (host_path_edit){.caret = strlen(value)};
+        return 1;
+    }
+    const bool extend = (mods & SDL_KMOD_SHIFT) != 0;
+    bool to_edge = key == SDLK_HOME || key == SDLK_END;
+    if (!to_edge && key != SDLK_LEFT && key != SDLK_RIGHT) return 0;
+#if defined(__APPLE__)
+    to_edge |= (mods & SDL_KMOD_GUI) != 0;
+#endif
+    host_path_move(value, edit, key == SDLK_LEFT || key == SDLK_HOME ? -1 : 1, to_edge, extend);
+    return 1;
+}
+
 /* Returns whether this key belongs to the editor instead of dialog navigation. */
 static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
                           SDL_Keycode key, unsigned mods, char *error, size_t error_size)
 {
+    if (text_selection_key(path, edit, key, mods)) return 1;
     const size_t end = strlen(path);
     size_t from, to;
     host_path_range(*edit, end, &from, &to);
     if (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
-        if (key == SDLK_A) {
-            *edit = (host_path_edit){.caret = end};
-            return 1;
-        }
         if (key == SDLK_V) {
             char *paste = SDL_GetClipboardText();
             if (paste && *paste)
@@ -1437,32 +1461,13 @@ static int media_path_key(char *path, size_t capacity, host_path_edit *edit,
             return 1;
         }
         if (key == SDLK_C || key == SDLK_X) {
-            if (from != to) {
-                const char saved = path[to];
-                path[to] = 0;
-                const bool copied = SDL_SetClipboardText(path + from);
-                path[to] = saved;
-                if (copied && key == SDLK_X)
-                    media_path_insert(path, capacity, edit, "", 0, error, error_size);
-            }
+            if (copy_text_range(path, from, to) && key == SDLK_X)
+                media_path_insert(path, capacity, edit, "", 0, error, error_size);
             return 1;
         }
     }
 
-    const bool extend = (mods & SDL_KMOD_SHIFT) != 0;
     switch (key) {
-    case SDLK_HOME:
-    case SDLK_END:
-        host_path_move(path, edit, key == SDLK_HOME ? -1 : 1, 1, extend);
-        return 1;
-    case SDLK_LEFT:
-    case SDLK_RIGHT:
-#if defined(__APPLE__)
-        host_path_move(path, edit, key == SDLK_LEFT ? -1 : 1, (mods & SDL_KMOD_GUI) != 0, extend);
-#else
-        host_path_move(path, edit, key == SDLK_LEFT ? -1 : 1, 0, extend);
-#endif
-        return 1;
     case SDLK_BACKSPACE:
     case SDLK_DELETE:
         if (from == to) {
@@ -3657,9 +3662,11 @@ int plat_validate_menu_macos(int action, int *checked, const char **title)
     case UI_MENU_PASTE:
     case UI_MENU_SELECT_ALL: {
         struct ui_dialog *dialog = owns_focus ? ui_cached_dialog(focus) : NULL;
-        if (!dialog || (active_dialog && active_dialog != dialog) || !dialog->text_started ||
+        if (!dialog || (active_dialog && active_dialog != dialog) || !dialog->text_field ||
+            (!dialog->text_started && !dialog->text_read_only) ||
             !dialog->text_area.w || dialog->text_area.composing || dialog->ime.text)
             return 0;
+        if (dialog->text_read_only && (action == UI_MENU_PASTE || action == UI_MENU_CUT)) return 0;
         if (action == UI_MENU_PASTE) return SDL_HasClipboardText();
         if (action == UI_MENU_SELECT_ALL) return dialog->text_area.has_text;
         return dialog->text_area.has_selection;

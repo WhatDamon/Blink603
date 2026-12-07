@@ -94,13 +94,18 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int a
     const char *override = getenv("BEBOX_INSTANCES_DIR");
     const int library_editable = allow_library && (!override || !*override);
     int focused = HOST_PREFERENCES_BROWSE, pressed = 0, redraw = 1, result = 0;
+    host_path_edit edit = {0};
+    dialog.text_read_only = true;
     const Uint32 id = SDL_GetWindowID(dialog.window);
 
     while (!interrupted || !interrupted()) {
-        if (redraw) {
+        const char *value = focused == HOST_PREFERENCES_ROM_PATH ? directory :
+                            focused == HOST_PREFERENCES_LIBRARY_PATH ? library : NULL;
+        ui_dialog_text_focus(&dialog, value ? (unsigned)focused : 0);
+        if (redraw || dialog.text_dirty) {
             host_ui_canvas canvas = ui_dialog_begin(&dialog);
             if (!canvas.pixels) { result = -1; break; }
-            host_preferences_draw(canvas, directory, library, library_editable, focused, error);
+            host_preferences_draw(canvas, directory, library, library_editable, focused, edit, error);
             if (ui_dialog_present(&dialog) != 0) { result = -1; break; }
             redraw = 0;
         }
@@ -112,22 +117,43 @@ static int ui_run_preferences(SDL_Window *owner, int (*interrupted)(void), int a
         int action = 0;
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == id) {
             const SDL_Keycode key = event.key.key;
+            const unsigned mods = event.key.mod;
             if (key == SDLK_ESCAPE) break;
+            if (value && text_selection_key(value, &edit, key, mods)) {
+                redraw = 1;
+                continue;
+            }
+            if (value && key == SDLK_C && (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+                size_t from, to;
+                host_path_range(edit, strlen(value), &from, &to);
+                copy_text_range(value, from, to);
+                continue;
+            }
             if (key == SDLK_TAB) {
-                const int reverse = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                const int reverse = (mods & SDL_KMOD_SHIFT) != 0;
                 do {
                     if (reverse) focused = focused == HOST_PREFERENCES_BROWSE
-                        ? HOST_PREFERENCES_LIBRARY : focused - 1;
-                    else focused = focused == HOST_PREFERENCES_LIBRARY
+                        ? HOST_PREFERENCES_LIBRARY_PATH : focused - 1;
+                    else focused = focused == HOST_PREFERENCES_LIBRARY_PATH
                         ? HOST_PREFERENCES_BROWSE : focused + 1;
                 } while ((focused == HOST_PREFERENCES_CLEAR && !*directory) ||
                          (focused == HOST_PREFERENCES_LIBRARY && !library_editable));
+                const char *next_value = focused == HOST_PREFERENCES_ROM_PATH ? directory : library;
+                edit = (host_path_edit){.caret = strlen(next_value), .anchor = strlen(next_value)};
                 redraw = 1;
-            } else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
+            } else if (!value && !event.key.repeat &&
+                       (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) {
                 action = focused;
             }
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
             pressed = host_preferences_hit(event.button.x, event.button.y);
+            if (pressed == HOST_PREFERENCES_ROM_PATH || pressed == HOST_PREFERENCES_LIBRARY_PATH) {
+                focused = pressed;
+                const char *path = focused == HOST_PREFERENCES_ROM_PATH ? directory : library;
+                ui_text_drag_begin(&dialog, focused, path, &edit,
+                                   host_preferences_path_span(focused), event.button.x);
+                pressed = 0;
+            }
         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) {
             const int hit = host_preferences_hit(event.button.x, event.button.y);
             if (hit == pressed) action = hit;

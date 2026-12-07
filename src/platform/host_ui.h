@@ -208,11 +208,12 @@ void host_manager_draw(host_ui_canvas canvas, unsigned width, unsigned height,
 enum { HOST_PREFERENCES_WIDTH = 600, HOST_PREFERENCES_HEIGHT = 256 };
 enum {
     HOST_PREFERENCES_BROWSE = 1, HOST_PREFERENCES_CLEAR, HOST_PREFERENCES_CANCEL, HOST_PREFERENCES_SAVE,
-    HOST_PREFERENCES_LIBRARY
+    HOST_PREFERENCES_LIBRARY, HOST_PREFERENCES_ROM_PATH, HOST_PREFERENCES_LIBRARY_PATH
 };
 int host_preferences_hit(int x, int y);
+host_text_span host_preferences_path_span(int field);
 void host_preferences_draw(host_ui_canvas canvas, const char *directory, const char *library,
-                           int library_editable, int focused, const char *error);
+                           int library_editable, int focused, host_path_edit edit, const char *error);
 enum { HOST_ABOUT_WIDTH = 424, HOST_ABOUT_HEIGHT = 256, HOST_ABOUT_ICON_X = 24,
        HOST_ABOUT_ICON_Y = 24, HOST_ABOUT_ICON_SIZE = 64 };
 void host_about_draw(host_ui_canvas canvas, const char *build, const char *host, const char *sdl);
