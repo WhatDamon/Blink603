@@ -77,6 +77,20 @@ endif()
 
 set(BLINK603_TEST_DISK "" CACHE FILEPATH "User-supplied installed BeOS PowerPC disk image for guest tests")
 set(BLINK603_VOODOO_TEST_ISO "" CACHE FILEPATH "Full Guest Tools ISO for the Voodoo media tests")
+if(BLINK603_VOODOO_TEST_ISO AND
+   (NOT EXISTS "${BLINK603_VOODOO_TEST_ISO}" OR IS_DIRECTORY "${BLINK603_VOODOO_TEST_ISO}"))
+    message(FATAL_ERROR "BLINK603_VOODOO_TEST_ISO must point to an existing ISO file")
+endif()
+
+function(blink_voodoo_guest_tests disk suffix)
+    blink_integration_test(voodoo_guest_clear${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" test00 -voodoo1tmu)
+    blink_integration_test(voodoo_guest_texture${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" test17 -voodoo)
+    set_tests_properties(voodoo_guest_clear${suffix} voodoo_guest_texture${suffix} PROPERTIES
+        LABELS "integration;media" TIMEOUT 240)
+endfunction()
+
 if(BLINK603_TEST_DISK)
     if(NOT EXISTS "${BLINK603_TEST_DISK}" OR IS_DIRECTORY "${BLINK603_TEST_DISK}")
         message(FATAL_ERROR "BLINK603_TEST_DISK must point to an existing disk image")
@@ -98,15 +112,7 @@ if(BLINK603_TEST_DISK)
     set_tests_properties(guest_share PROPERTIES LABELS "integration;media" TIMEOUT 300)
 
     if(BLINK603_VOODOO_TEST_ISO)
-        if(NOT EXISTS "${BLINK603_VOODOO_TEST_ISO}" OR IS_DIRECTORY "${BLINK603_VOODOO_TEST_ISO}")
-            message(FATAL_ERROR "BLINK603_VOODOO_TEST_ISO must point to an existing ISO file")
-        endif()
-        blink_integration_test(voodoo_guest_clear voodoo_guest "${BLINK603_TEST_DISK}"
-            "${BLINK603_VOODOO_TEST_ISO}" test00 -voodoo1tmu)
-        blink_integration_test(voodoo_guest_texture voodoo_guest "${BLINK603_TEST_DISK}"
-            "${BLINK603_VOODOO_TEST_ISO}" test17 -voodoo)
-        set_tests_properties(voodoo_guest_clear voodoo_guest_texture PROPERTIES
-            LABELS "integration;media" TIMEOUT 240)
+        blink_voodoo_guest_tests("${BLINK603_TEST_DISK}" "")
     endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
@@ -125,4 +131,7 @@ if(BLINK603_R503_TEST_DISK)
     endif()
     blink_integration_test(desktop_r503 desktop_boot "${BLINK603_R503_TEST_DISK}" r503)
     set_tests_properties(desktop_r503 PROPERTIES LABELS "integration;media" TIMEOUT 300)
+    if(BLINK603_VOODOO_TEST_ISO)
+        blink_voodoo_guest_tests("${BLINK603_R503_TEST_DISK}" "_r503")
+    endif()
 endif()

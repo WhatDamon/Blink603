@@ -134,9 +134,9 @@ To run media checks, use disposable copies of installed guest disks.
 | BeOS R5.0.3 PowerPC | CMake `-DBLINK603_R503_TEST_DISK=/path/to/disk.img` | `-R '^desktop_r503$'` |
 | Hobbit | Environment `BLINK603_HOBBIT_TEST_DISK=/path/to/disk.img` | `-R '^hobbit$'` |
 
-To check Voodoo clear and texture rendering on R4.5.2, configure
-`BLINK603_TEST_DISK` and point `BLINK603_VOODOO_TEST_ISO` at a full Guest
-Tools disc. Run `ctest --preset dev -R '^voodoo_guest_'`.
+To check Voodoo clear and texture rendering, point `BLINK603_VOODOO_TEST_ISO`
+at a full Guest Tools disc and set the disk option for each BeOS release you
+want to test. Run `ctest --preset dev -R '^voodoo_guest_'`.
 
 ## Troubleshooting
 

@@ -36,8 +36,7 @@ The verified configuration uses 16 MiB RAM and a 120 MiB SCSI disk at ID 0.
 | bbvideo | PR2 | ✓ 8- and 32-bit color. Requests for 15- or 16-bit color use 32-bit. |
 | bbvideo | R3, R4, R4.5.2, R5.0.3 Professional | ✓ 8-, 15-, 16-, and 32-bit color. R3 and R4 use BeBox firmware. |
 | Guest Daemon | R4.5.2 | ✓ Clipboard and normal shutdown request |
-| Voodoo Graphics | R4.5.2 | Experimental. Glide clear and textured rendering pass the media tests. |
-| Voodoo Graphics | R5.0.3 Professional | Experimental. The driver loads. Black output was reported in earlier tests. |
+| Voodoo Graphics | R4.5.2, R5.0.3 Professional | Experimental. The Glide clear and texture samples produce the expected colors after initialization. |
 | Guest Tools | DR6, DR8 | — |
 
 bbvideo provides six presets from 640×480 to 1600×1200 at 60 Hz.
