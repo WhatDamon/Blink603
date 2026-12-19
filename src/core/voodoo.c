@@ -687,24 +687,29 @@ static unsigned blend_factor(unsigned function, unsigned src_alpha, unsigned dst
     }
 }
 
-static uint32_t blend_pixel(uint32_t mode, uint32_t source, uint16_t rgb565_dest,
-                            unsigned dest_alpha)
+static uint32_t blend_pixel(uint32_t mode, uint32_t source, uint32_t before_fog,
+                            uint16_t rgb565_dest, unsigned dest_alpha)
 {
     const unsigned src_alpha = source >> 24;
-    /* Write the fragment's alpha to the auxiliary plane. Only RGB
-     * is modified by alphaMode blending. */
-    uint32_t result = source & 0xff000000u;
+    const unsigned alpha_room = 255 - dest_alpha;
+    const unsigned src_special = 1 + (src_alpha < alpha_room ? src_alpha : alpha_room);
+    const unsigned alpha_src = blend_factor(mode >> 16 & 15, src_alpha, dest_alpha,
+                                            dest_alpha, src_special);
+    const unsigned alpha_dst = blend_factor(mode >> 20 & 15, src_alpha, dest_alpha,
+                                            src_alpha, src_alpha + 1);
+    const unsigned alpha = (src_alpha * alpha_src >> 8) + (dest_alpha * alpha_dst >> 8);
+    uint32_t result = (alpha > 255 ? 255u : alpha) << 24;
     unsigned src_mode = mode >> 8 & 15;
     if (src_mode >= 8 && src_mode <= 14) src_mode = 4;
-    const unsigned src_special = 1 + (src_alpha < 256 - dest_alpha ? src_alpha : 256 - dest_alpha);
     for (unsigned channel = 0; channel < 3; channel++) {
         const unsigned shift = channel * 8;
         const unsigned src = source >> shift & 255;
         const unsigned dst = expand_channel(rgb565_dest, channel == 0 ? 0 : channel == 1 ? 5 : 11,
                                             channel == 1 ? 6 : 5);
         const unsigned src_factor = blend_factor(src_mode, src_alpha, dest_alpha, dst, src_special);
-        /* Destination mode 15 selects zero, including during fog. */
-        const unsigned dst_factor = blend_factor(mode >> 12 & 15, src_alpha, dest_alpha, src, 0);
+        const unsigned unfogged = before_fog >> shift & 255;
+        const unsigned dst_factor = blend_factor(mode >> 12 & 15, src_alpha, dest_alpha,
+                                                 src, unfogged + 1);
         const unsigned out = (src * src_factor >> 8) + (dst * dst_factor >> 8);
         result |= (out > 255 ? 255 : out) << shift;
     }
@@ -749,10 +754,12 @@ static void shade_fragment(voodoo_state *v, uint32_t mode, uint32_t path,
 
     const int valid_color = color_pixel < VOODOO_FB_PIXELS;
     const int valid_aux = aux_pixel < VOODOO_FB_PIXELS;
+    const uint32_t before_fog = color;
     if (v->fbi[REG_FOG_MODE] & 1) color = fog_pixel(v, color, fixed_z, (uint16_t)encoded_w);
     if (alpha_mode & 0x10) {
         const unsigned dst_alpha = (mode & FBZ_ALPHA_PLANES) && valid_aux ? v->framebuffer[aux_pixel] & 255 : 255;
-        color = blend_pixel(alpha_mode, color, valid_color ? v->framebuffer[color_pixel] : 0, dst_alpha);
+        color = blend_pixel(alpha_mode, color, before_fog,
+                            valid_color ? v->framebuffer[color_pixel] : 0, dst_alpha);
     }
     if ((mode & FBZ_COLOR_WRITE) && valid_color)
         v->framebuffer[color_pixel] = rgb565(mode, (color >> 16) & 255, (color >> 8) & 255, color & 255, x, y);

@@ -5,7 +5,8 @@
 #include <string.h>
 
 enum {
-    TRIANGLE = 0x080, COLOR_PATH = 0x104, FBZ_MODE = 0x110,
+    TRIANGLE = 0x080, COLOR_PATH = 0x104, FOG_MODE = 0x108, ALPHA_MODE = 0x10c,
+    FBZ_MODE = 0x110, FOG_COLOR = 0x12c,
     CLIP_X = 0x118, CLIP_Y = 0x11c, COUNTER_RESET = 0x120, FAST_FILL = 0x124,
     SWAP = 0x128, CHROMA_KEY = 0x134, COLOR1 = 0x148,
     CHROMA_FAILURES = 0x150, DEPTH_FAILURES = 0x154,
@@ -341,6 +342,35 @@ static void test_lfb_pipeline(voodoo_state *v)
     CHECK(get(v, PIXELS_OUT) == 4);
 }
 
+static void test_blend_factors(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, FBI_INIT2, 1 << 11, 2);
+    put(v, FBZ_MODE, COLOR_WRITE | AUX_WRITE | ALPHA_PLANES, 2);
+    put(v, LFB_MODE, 5, 2);
+    put(v, LFB, 0x40ffffff, 2);
+    put(v, LFB_MODE, PIPELINE | 5, 2);
+
+    /* Keep destination alpha. Multiply white by the unfogged red
+     * source even though additive green fog makes the source yellow. */
+    put(v, FOG_MODE, 0x21, 2);
+    put(v, FOG_COLOR, 0x00ff00, 2);
+    put(v, ALPHA_MODE, (4 << 20) | (15 << 12) | 0x10, 2);
+    put(v, LFB, 0x80ff0000, 2);
+    CHECK(v->framebuffer[0] == 0xf800);
+    CHECK(v->framebuffer[4096] == 0x40);
+
+    put(v, FOG_MODE, 0, 2);
+    put(v, ALPHA_MODE, (4 << 20) | (4 << 16) | (4 << 8) | 0x10, 2);
+    put(v, LFB, 0x800000ff, 2);
+    CHECK(v->framebuffer[0] == 0x001f && v->framebuffer[4096] == 0xc0);
+    put(v, LFB, 0x800000ff, 2);
+    CHECK(v->framebuffer[4096] == 255);
+    put(v, ALPHA_MODE, (15 << 8) | 0x10, 2);
+    put(v, LFB, 0xffff0000, 2);
+    CHECK(v->framebuffer[0] == 0 && v->framebuffer[4096] == 0);
+}
+
 static void test_register_dispatch(voodoo_state *v)
 {
     voodoo_reset(v);
@@ -542,6 +572,7 @@ int main(void)
         test_clut(&v);
         test_register_dispatch(&v);
         test_lfb_pipeline(&v);
+        test_blend_factors(&v);
         test_lfb_formats(&v);
     }
     voodoo_reset(&v);
