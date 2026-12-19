@@ -93,7 +93,11 @@ int main(int argc, char** argv)
         daemon = "Not installed";
     }
 
-    char report[768];
+    char report[1024];
+    struct stat voodoo;
+    const char* driver = "/boot/home/config/add-ons/kernel/drivers/bin/thdfx";
+    const char* r3Driver = "/boot/beos/system/add-ons/kernel/drivers/thdfx";
+    if (strncmp(release, "BeOS 1 ", 7) == 0) driver = r3Driver;
     sprintf(report, "Blink603 Guest Diagnostics\n"
                     "Guest Tools disc: %s\n"
                     "Guest Daemon: %.63s %s\n\n"
@@ -101,10 +105,18 @@ int main(int argc, char** argv)
                     "Display mode: %s\n"
                     "bbvideo add-on file: %s\n"
                     "Voodoo driver file: %s\n"
+                    "Voodoo device (/dev/3dfx_0): %s\n"
+                    "Glide library: %s\n"
+                    "Mesa GL library: %s\n"
+                    "glidereset: %s\n"
                     "BEBOXSHARE volume: %s",
             BLINK603_GUEST_TOOLS_DISC_ID, daemonVersion, daemon, release, display,
             DriverState("/boot/home/config/add-ons/app_server/bbvideo"),
-            DriverState("/boot/home/config/add-ons/kernel/drivers/bin/thdfx"),
+            DriverState(driver),
+            stat("/dev/3dfx_0", &voodoo) == 0 ? "Present" : "Missing",
+            DriverState("/boot/home/config/lib/lib3DfxGlide2X.so"),
+            DriverState("/boot/home/config/lib/libMesaGL.so"),
+            DriverState("/boot/home/config/bin/glidereset"),
             SharedDiskMounted() ? "Mounted" : "Not mounted");
 
     if (print) puts(report);

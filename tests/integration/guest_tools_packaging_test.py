@@ -117,10 +117,15 @@ def test_bbvideo_only(cli, work):
     assert "--bbvideo-only" in result.stdout
     assert "--setup-binary" in result.stdout
     assert "--diagnostics-binary" in result.stdout
+    assert "--r3-voodoo-binary" in result.stdout
     result = subprocess.run([sys.executable, str(cli), str(work / "missing.iso"),
                              str(work / "output.iso"), "--bbvideo-only", "--cirrus", "patch.sh"],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode != 0 and "--cirrus" in result.stderr, result.stderr
+    result = subprocess.run([sys.executable, str(cli), str(work / "missing.iso"),
+                             str(work / "output.iso"), "--bbvideo-only", "--r3-voodoo-binary", "thdfx"],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "full Guest Tools disc" in result.stderr, result.stderr
 
 
 def test_guest_app_payload(cli, work):
@@ -181,6 +186,7 @@ esac
 """)
     installer = (root / "tools" / "guest" / "install.sh").read_text()
     script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"')
+                      .replace("$(uname -srm)", "BeOS ${TEST_RELEASE:-4.5} BeBox")
                       .replace("/boot/home/config/blink603-tools/Bridge",
                                str(config / "blink603-tools" / "Bridge")))
     finished = work / "reported-finish"
@@ -190,10 +196,17 @@ esac
         return subprocess.run(["sh", str(script), "bridge", *args],
                               capture_output=True, text=True, timeout=10, env=dict(env, **extra_env))
 
+    for release in ("1", "4.0"):
+        assert run("--status", TEST_RELEASE=release).stdout.strip() == "unavailable"
+        assert run("--install", TEST_RELEASE=release).returncode != 0
     assert run("--status").stdout.strip() == "missing"
     assert run("--install").returncode == 0
     installed = config / "blink603-tools" / "Bridge"
     assert installed.read_bytes() == bridge.read_bytes()
+    assert run("--status", TEST_RELEASE="1").stdout.strip() == "remove-only"
+    assert run("--remove", TEST_RELEASE="1").returncode == 0
+    assert not installed.exists()
+    assert run("--install").returncode == 0
     assert installed.stat().st_mode & 0o111
     assert startup.read_bytes().startswith(b"# user commands\necho existing\n")
     assert run("--enable-autostart").returncode == 0
@@ -251,7 +264,8 @@ def test_bbvideo_install(root, work):
     installer = (root / "tools" / "guest" / "install.sh").read_text()
     # Redirect the guest path and exercise the prebuilt add-on route on the host.
     script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"')
-                      .replace("[ -f /boot/develop/etc/makefile-engine ]", "false"))
+                      .replace("[ -f /boot/develop/etc/makefile-engine ]", "false")
+                      .replace("$(uname -srm)", "BeOS 4.5 BeBox"))
     binary = disc / "DRIVERS" / "BBVIDEO" / "BBVIDEO.BIN;1"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"initial add-on")
@@ -327,7 +341,9 @@ def test_voodoo_install(root, work):
     script.parent.mkdir(parents=True)
     config = work / "voodoo-config"
     installer = (root / "tools" / "guest" / "install.sh").read_text()
-    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"'))
+    script.write_text(installer.replace("config=/boot/home/config", 'config="$BLINK603_TEST_GUEST_CONFIG"')
+                      .replace("$(uname -srm)", "BeOS ${TEST_RELEASE:-4.5} BeBox")
+                      .replace("/boot/beos/system", '"$BLINK603_TEST_GUEST_CONFIG/system"'))
     source = work / "voodoo-payload"
     for name in ("LICENSE-3DFX.txt", "opengl/COPYRIGHT-Mesa.txt", "driver/thdfx",
                  "lib/voodoo1/lib3DfxGlide2X.so",
@@ -357,6 +373,9 @@ def test_voodoo_install(root, work):
     env = dict(os.environ, BLINK603_TEST_GUEST_CONFIG=str(config))
     assert subprocess.run(args + ["--status"], capture_output=True, text=True,
                           timeout=15, env=env).stdout == "installed\n"
+    archive.unlink()
+    assert subprocess.run(args + ["--status"], capture_output=True, text=True,
+                          timeout=15, env=env).stdout == "installed\n"
     changed = config / "lib" / "libMesaGL.so"
     original = changed.read_bytes()
     changed.write_bytes(b"user replacement")
@@ -366,6 +385,68 @@ def test_voodoo_install(root, work):
     assert subprocess.run(args + ["--remove"], capture_output=True, timeout=15, env=env).returncode == 0
     assert not installed.exists() and not (driver / "dev" / "thdfx").is_symlink()
     assert not changed.exists()
+
+    with tarfile.open(archive, "w:gz") as payload:
+        payload.add(source, arcname="bebox-tools/3dfx-beos-ppc-1.0")
+    assert subprocess.run(args, capture_output=True, timeout=15, env=env).returncode == 0
+    # Older installers moved the binaries out of the managed directory.
+    (installed / "driver" / "thdfx").unlink()
+    assert subprocess.run(args + ["--upgrade"], capture_output=True, timeout=15, env=env).returncode == 0
+    assert subprocess.run(args + ["--rollback"], capture_output=True, timeout=15, env=env).returncode == 0
+    (installed / "driver" / "thdfx").unlink()
+    result = subprocess.run(args + ["--remove"], capture_output=True, timeout=15, env=env)
+    assert result.returncode == 0, result.stderr
+    assert not installed.exists() and not (driver / "bin" / "thdfx").exists()
+
+    def run(*options, release="1"):
+        return subprocess.run([*args, *options], capture_output=True, text=True, timeout=15,
+                              env=dict(env, TEST_RELEASE=release))
+
+    assert run("--status", release="4.0").stdout == "available\n"
+    assert run("--status", release="5.0").stdout == "available\n"
+    assert run("--status", release="2").stdout == "unavailable\n"
+    system = config / "system"
+    system.mkdir()
+    kernel = system / "kernel_joe"
+    kernel.write_bytes(b"PR2\x00some unrelated R3 bytes")
+    assert run().returncode != 0
+    kernel.write_bytes(b"R3\xc2\xa91991-1998 Be Incorporated")
+    (disc / "VERSION.TXT").write_text("1.2.0\n")
+    assert run("--status").stdout == "unavailable\n"
+    binary = archive.parent / "R3/THDFX;1"
+    binary.parent.mkdir()
+    binary.write_bytes(b"r3 driver")
+    assert run("--status").stdout == "available-r3\n"
+    target = system / "add-ons/kernel/drivers/thdfx"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"unmanaged")
+    assert run().returncode != 0 and target.read_bytes() == b"unmanaged"
+    target.unlink()
+    assert run().returncode == 0
+    assert target.read_bytes() == b"r3 driver" and not (driver / "dev/thdfx").is_symlink()
+    assert run().returncode != 0
+    assert run("--rollback").returncode != 0
+    binary.write_bytes(b"new driver")
+    assert run("--upgrade").returncode == 0
+    assert target.read_bytes() == b"new driver"
+    assert "already installed" in run("--upgrade").stdout
+    target.write_bytes(b"replaced")
+    assert run("--rollback").returncode != 0 and run("--remove").returncode != 0
+    assert target.read_bytes() == b"replaced"
+    target.write_bytes(b"new driver")
+    # Failure after replacing the driver must restore the current files and backup.
+    saved_mesa = installed.with_name("voodoo.previous") / "opengl/lib/libMesaGL.so"
+    mesa_bytes = saved_mesa.read_bytes()
+    saved_mesa.unlink()
+    assert run("--rollback").returncode != 0
+    assert target.read_bytes() == b"new driver" and changed.read_bytes() == original
+    assert (installed / "driver/thdfx").read_bytes() == b"new driver"
+    saved_mesa.write_bytes(mesa_bytes)
+    assert run("--rollback").returncode == 0
+    assert target.read_bytes() == b"r3 driver"
+    archive.unlink()
+    assert run("--remove").returncode == 0
+    assert not target.exists() and not installed.exists()
 
 
 if __name__ == "__main__":

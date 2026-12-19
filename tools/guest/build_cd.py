@@ -61,7 +61,10 @@ def add_guest_app(media, source_name, disc_name, binary, *required_strings, subd
 
 
 def build_cd(source, output, cirrus, bbvideo_binary=None, *,
-             bbvideo_only=False, setup_binary=None, diagnostics_binary=None, bridge_binary=None):
+             bbvideo_only=False, setup_binary=None, diagnostics_binary=None, bridge_binary=None,
+             r3_voodoo_binary=None):
+    if bbvideo_only and r3_voodoo_binary:
+        raise ValueError("The R3 Voodoo driver requires the full Guest Tools disc.")
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     with source.open("rb") as stream:
@@ -83,6 +86,18 @@ def build_cd(source, output, cirrus, bbvideo_binary=None, *,
             subprocess.run(["bsdtar", "-xOf", original, "tools.tgz"], stdout=payload,
                            check=True, timeout=30)
         add_bbvideo_sources(payload_path, media, root)
+        if not bbvideo_only:
+            sources = media / "SOURCE" / "VOODOO" / "R3"
+            sources.mkdir(parents=True)
+            shutil.copyfile(HERE / "r3/thdfx.c", sources / "THDFX.C")
+            if r3_voodoo_binary:
+                driver = r3_voodoo_binary.read_bytes()
+                symbols = (b"3dfx_0", b"R3 Voodoo", b"get_nth_pci_info", b"init_driver")
+                if not driver.startswith(b"Joy!peffpwpc") or not all(s in driver for s in symbols):
+                    raise ValueError("Expected the Blink603 R3 PowerPC thdfx driver.")
+                target = drivers / "VOODOO" / "R3" / "THDFX"
+                target.parent.mkdir()
+                target.write_bytes(driver)
         scripts = media / "SCRIPTS"
         scripts.mkdir()
         shutil.copyfile(HERE / "install.sh", scripts / "INSTALL.SH")
@@ -130,6 +145,7 @@ def main():
     parser.add_argument("--setup-binary", type=Path, help="optional Setup application built on BeOS PowerPC")
     parser.add_argument("--diagnostics-binary", type=Path, help="optional Diagnostics application built on BeOS PowerPC")
     parser.add_argument("--bridge-binary", type=Path, help="optional Guest Daemon built on BeOS PowerPC")
+    parser.add_argument("--r3-voodoo-binary", type=Path, help="thdfx built on BeOS R3 PowerPC")
     parser.add_argument("--bbvideo-only", action="store_true", help="build a CD containing only bbvideo tools")
     args = parser.parse_args()
     if args.bbvideo_only and args.cirrus:
@@ -137,7 +153,8 @@ def main():
     try:
         build_cd(args.source.resolve(), args.output.absolute(), args.cirrus, args.bbvideo_binary,
                  bbvideo_only=args.bbvideo_only, setup_binary=args.setup_binary,
-                 diagnostics_binary=args.diagnostics_binary, bridge_binary=args.bridge_binary)
+                 diagnostics_binary=args.diagnostics_binary, bridge_binary=args.bridge_binary,
+                 r3_voodoo_binary=args.r3_voodoo_binary)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
 

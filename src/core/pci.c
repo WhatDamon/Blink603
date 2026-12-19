@@ -3,6 +3,7 @@
  * internal COMMAND and BAR layout used by the other devices. */
 
 #include "core/pci.h"
+#include "core/voodoo.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -61,13 +62,16 @@ void pci_add(pci_bus *b, const char *name,
     }
 }
 
-int pci_add_voodoo(pci_bus *b)
+int pci_add_voodoo(pci_bus *b, const voodoo_state *v)
 {
     if (b->count >= PCI_MAX_DEV) return -1;
     const int slot = b->count;
     pci_add(b, "voodoo", 0x121a, 0x0001, 2, 0x04, 0x00, 0x70);
     pci_func *f = &b->fn[slot];
     f->is_voodoo = 1;
+    b->voodoo = v;
+    f->cfg[0x0e] = 0;
+    f->cfg[0x0f] = 0;
     memset(f->cfg + 0x10, 0, 0x18);
     f->cfg[0x10] = 8;  /* Prefetchable, 16 MiB BAR. */
     return slot;
@@ -181,7 +185,10 @@ int pci_io_read(const pci_bus *b, uint16_t port, unsigned size, unsigned cpu, ui
         else if (port >= 0xcfc && slot < (unsigned)b->count) {
             const pci_func *f = &b->fn[slot];
             const unsigned lane = reg + i;
-            byte = f->cfg[config_byte_offset(f, lane)];
+            if (f->is_voodoo && lane >= 0x4c && lane < 0x50)
+                byte = (uint8_t)(voodoo_status(b->voodoo) >> (8 * (lane - 0x4c)));
+            else
+                byte = f->cfg[config_byte_offset(f, lane)];
             uint32_t mask, flags;
             if (firmware_bar(f, lane, &mask, &flags)) {
                 const unsigned shift = 8u * (lane & 3u);
@@ -265,7 +272,6 @@ static void accelerator_config_write(pci_func *f, unsigned reg, uint32_t value,
         [0x40] = 0xff, [0x41] = 0xff, [0x42] = 0xff, [0x43] = 0xff,
         [0x44] = 0xff, [0x45] = 0xff, [0x46] = 0xff, [0x47] = 0xff,
         [0x48] = 0xff, [0x49] = 0xff, [0x4a] = 0xff, [0x4b] = 0xff,
-        [0x4c] = 0xff, [0x4d] = 0xff, [0x4e] = 0xff, [0x4f] = 0xff,
     };
     for (unsigned i = 0; i < size && reg + i < PCI_CFG_SIZE; i++) {
         const unsigned offset = reg + i;

@@ -21,6 +21,8 @@
   acknowledgement. [MPC603e user’s manual](https://www.nxp.com/docs/en/reference-manual/MPC603EUM.pdf) · [MPC603e hardware specifications](https://www.nxp.com/docs/en/data-sheet/MPC603EEC.pdf) · [MPC106 user’s manual](https://www.nxp.com/docs/en/reference-manual/MPC106UM.pdf)
 - **Cirrus GD5434** clock synthesis, CRT timing, and retrace status.
   [Alpine Family Technical Reference Manual](https://ftpmirror.your.org/pub/misc/bitsavers/components/cirrusLogic/graphics/Alpine_VGA_Family_CL-GD543X_4X_Technical_Reference_Manual_4ed_Feb95.pdf)
+- **3Dfx Voodoo Graphics** register initialization and ICS DAC video clock.
+  [SST-1 specification](https://ftpmirror.your.org/pub/misc/bitsavers/components/3dfx/Voodoo1_SST-1_Spec_r1.61_199912.pdf) · [Glide SST-1 initialization](https://github.com/sezero/glide/tree/master/glide2x/sst1/init/initvg) · [MAME Voodoo reference](https://github.com/mamedev/mame/blob/master/src/devices/video/voodoo.cpp)
 - **AT&T Hobbit** instructions, exceptions, and address translation.
   [ATT92010 Programmer’s Reference Manual](https://ftpmirror.your.org/pub/misc/bitsavers/components/att/hobbit/ATT92010_Programmers_Reference_Jan93.pdf)
 - **PowerPC BeOS boot** PEF containers and pattern-initialized data.

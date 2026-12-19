@@ -82,10 +82,16 @@ static int ManageDaemon(const char* command, char* message, size_t capacity)
 {
     for (;;) {
         if (!RunInstaller(command, " bridge --status", message, capacity)) return 1;
+        if (strcmp(message, "unavailable\n") == 0) return 0;
+        const bool removeOnly = strcmp(message, "remove-only\n") == 0;
         const bool missing = strcmp(message, "missing\n") == 0;
         const bool autostart = strcmp(message, "autostart\n") == 0;
         const char* action = " bridge --install";
-        if (missing) {
+        if (removeOnly) {
+            if (Alert("Guest Daemon cannot run on this BeOS release. Remove its files and startup entries?",
+                      "Cancel", "Remove") != 1) return 0;
+            action = " bridge --remove";
+        } else if (missing) {
             if (Alert("Install Guest Daemon files?", "Cancel", "Install") != 1) return 0;
         } else {
             const int section = Alert(autostart ? "Guest Daemon starts with BeOS."
@@ -138,18 +144,34 @@ int main()
 
     const bool voodooInstalled = RunInstaller(command, " voodoo --status", message, sizeof message) &&
         strcmp(message, "installed\n") == 0;
-    const bool hasVoodoo = voodooInstalled || strcmp(message, "available\n") == 0;
+    const bool experimental = strcmp(message, "available-r3\n") == 0;
+    const bool hasVoodoo = voodooInstalled || experimental || strcmp(message, "available\n") == 0;
     const int driver = Alert("Choose a display driver.", "Cancel", "bbvideo", hasVoodoo ? "Voodoo" : 0);
     if (driver <= 0) return 0;
     if (driver == 2) {
+        const char* action = " voodoo";
         if (voodooInstalled) {
-            if (Alert("Remove the installed Voodoo driver?", "Cancel", "Remove") != 1) return 0;
+            const int choice = Alert("Manage the installed Voodoo driver.", "Cancel", "Update", "Remove");
+            if (choice <= 0) return 0;
+            if (choice == 2) {
+                if (Alert("Remove the installed Voodoo driver?", "Cancel", "Remove") != 1) return 0;
+                action = " voodoo --remove";
+            } else {
+                const bool backup = BEntry("/boot/home/config/blink603-tools/voodoo.previous").Exists();
+                const int update = Alert("Install from this disc or restore a previous installation?",
+                                         "Cancel", "Install", backup ? "Restore" : 0);
+                if (update <= 0) return 0;
+                action = update == 2 ? " voodoo --rollback" : " voodoo --upgrade";
+            }
         } else {
-            if (Alert("Voodoo is experimental. Tests on BeOS R4.5.2 and R5.0.3 produced black frames.",
-                      "Cancel", "Install") != 1) return 0;
+            const char* prompt = experimental
+                ? "Install the experimental BeOS R3 Voodoo driver?\n\n"
+                  "Keep your desktop display adapter and enable Voodoo after shutdown."
+                : "Install Voodoo Graphics for Glide and Mesa 3D?\n\n"
+                  "After shutdown, enable the Voodoo accelerator and keep your desktop display adapter.";
+            if (Alert(prompt, "Cancel", "Install") != 1) return 0;
         }
-        const bool ok = RunInstaller(command, voodooInstalled ? " voodoo --remove" : " voodoo",
-                                     message, sizeof message);
+        const bool ok = RunInstaller(command, action, message, sizeof message);
         Alert(*message ? message : "Could not change the Voodoo installation.", "Close", 0, 0,
               ok ? B_INFO_ALERT : B_STOP_ALERT);
         return ok ? 0 : 1;

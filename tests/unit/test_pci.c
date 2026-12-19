@@ -57,6 +57,8 @@ int main(void)
     CHECK(machine_enable_bbvideo(&m) == 0);
     select_register(bus, 0x70, 0);
     CHECK(config_data(bus) == 0x1a120100);
+    select_register(bus, 0x70, 0x0c);
+    CHECK((config_data(bus) & 0xffffu) == 0);
     select_register(bus, 0x80, 0);
     CHECK(config_data(bus) == 0xbebe0100);
     select_register(bus, 0x80, 0x0c);
@@ -64,6 +66,13 @@ int main(void)
     select_register(bus, 0x70, 0x10);
     CHECK(pci_io_write(bus, 0xcfc, 4, UINT32_MAX));
     CHECK(config_data(bus) == 0x080000ff);
+
+    select_register(bus, 0x70, 0x4c);
+    CHECK(config_data(bus) == 0x7ff0ff0f);
+    CHECK(pci_io_write(bus, 0xcfc, 4, UINT32_MAX));
+    CHECK(config_data(bus) == 0x7ff0ff0f);
+    voodoo_write(&m.voodoo, 0x128, 4, 0x01000000, 0, 2);
+    CHECK(config_data(bus) == 0xfff3ff1f);
 
     uint8_t byte;
     CHECK(pci_cfg_read(bus, 0xc0000068, &byte) && byte == 0x33);

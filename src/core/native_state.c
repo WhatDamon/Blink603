@@ -12,8 +12,8 @@
 
 #define NATIVE_STATE_MAGIC "BeBoxPrt"
 #define NATIVE_VERSION 30u
+#define NATIVE_VOODOO_VERSION 31u
 #define CHECKPOINT_PAGE 4096u
-#define FIFO_LIMIT (1u << 20)
 
 typedef struct {
     FILE *file;
@@ -79,13 +79,19 @@ static void config(stream *s, native_state_info *info)
 {
     char magic[] = NATIVE_STATE_MAGIC;
     bytes(s, magic, 8);
-    uint32_t version = NATIVE_VERSION;
+    /* Only machines with an SST-1 carry the extended video payload. */
+    uint32_t version = info->tmu_count ? NATIVE_VOODOO_VERSION : NATIVE_VERSION;
     U32(version);
-    if (!s->failed && (memcmp(magic, NATIVE_STATE_MAGIC, 8) || version != NATIVE_VERSION)) {
+    if (!s->failed && (memcmp(magic, NATIVE_STATE_MAGIC, 8) ||
+                       (version != NATIVE_VERSION && version != NATIVE_VOODOO_VERSION))) {
         s->unsupported = s->failed = 1;
         return;
     }
     U32(info->ram_mb); U32(info->clock_hz); U32(info->tmu_count);
+    if (!s->failed && (version == NATIVE_VOODOO_VERSION) != (info->tmu_count != 0)) {
+        s->unsupported = s->failed = 1;
+        return;
+    }
     I32(info->bbvideo); I32(info->net);
     if (info->ram_mb != bebus_round_ram(info->ram_mb) ||
         (info->clock_hz != BEBUS_CLOCK_HZ_603 && info->clock_hz != BEBUS_CLOCK_HZ_603E) ||
@@ -319,6 +325,10 @@ static void pci_state(stream *s, machine *m)
             memcmp(cfg, f->cfg, 4)) { s->failed = 1; return; }
         seen |= 1u << (devnum / 8);
         f->devnum = devnum;
+        if (f->is_voodoo) {
+            cfg[0x0e] = f->cfg[0x0e];
+            cfg[0x0f] = f->cfg[0x0f];
+        }
         memcpy(f->cfg, cfg, sizeof cfg);
     }
     if (s->reading && !s->failed) machine_pci_sync_devices(m);
@@ -427,10 +437,12 @@ static void video_state(stream *s, machine *m)
     }
     U32(v->front_buffer); U64(v->clocks); U64(v->frame_start); U64(v->next_retrace);
     U32(v->frame_period); U32(v->retraces_to_swap); RAW(v->dac); RAW(v->dac_indexed);
+    U8(v->retraces_since_swap); U8(v->clut_programmed); ARRAY(v->clut, U32);
     U32(v->dac_write_pos); U32(v->dac_read_pos); U8(v->dac_readback);
-    uint32_t fifo = v->queue_count <= FIFO_LIMIT ? (uint32_t)v->queue_count : UINT32_MAX;
+    uint32_t fifo = v->queue_count <= VOODOO_QUEUE_LIMIT ? (uint32_t)v->queue_count : UINT32_MAX;
     U32(fifo);
-    if (fifo > FIFO_LIMIT || v->front_buffer > 2 || v->retraces_to_swap > 256 ||
+    if (fifo > VOODOO_QUEUE_LIMIT || v->front_buffer > 2 || v->retraces_to_swap > 256 ||
+        v->clut_programmed > 1 ||
         v->frame_start > v->clocks || !v->framebuffer) { s->failed = 1; return; }
     for (uint32_t i = 0; i < fifo && !s->failed; ++i) {
         struct voodoo_write_entry entry = {0};

@@ -1383,6 +1383,11 @@ int ppc_step(ppc_state *s)
         s->pc = cur + 4;
 
         const int r = ppc_execute(s, insn);
+        if (r == PPC_BUS_RETRY) {
+            /* The scheduler advances devices while the load waits. */
+            s->pc = cur;
+            return 1;
+        }
         if (r == PPC_RD_FAULT) {
             /* The access already redirected execution to the storage exception vector. */
             s->insn_count++;

@@ -76,6 +76,42 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
 endif()
 
 set(BLINK603_TEST_DISK "" CACHE FILEPATH "User-supplied installed BeOS PowerPC disk image for guest tests")
+set(BLINK603_VOODOO_TEST_ISO "" CACHE FILEPATH "Full Guest Tools ISO for the Voodoo media tests")
+if(BLINK603_VOODOO_TEST_ISO AND
+   (NOT EXISTS "${BLINK603_VOODOO_TEST_ISO}" OR IS_DIRECTORY "${BLINK603_VOODOO_TEST_ISO}"))
+    message(FATAL_ERROR "BLINK603_VOODOO_TEST_ISO must point to an existing ISO file")
+endif()
+
+set(BLINK603_R3_TEST_CD "" CACHE FILEPATH "BeOS R3 hybrid installation CD")
+set(BLINK603_R3_TEST_ROM "" CACHE PATH "BeBox firmware directory for R3 tests")
+if(BLINK603_R3_TEST_CD AND BLINK603_R3_TEST_ROM AND BLINK603_VOODOO_TEST_ISO)
+    set(r3_media "${BLINK603_R3_TEST_CD}" "${BLINK603_R3_TEST_ROM}" "${BLINK603_VOODOO_TEST_ISO}")
+    blink_integration_test(voodoo_r3_1tmu voodoo_r3 ${r3_media} -voodoo1tmu)
+    blink_integration_test(voodoo_r3_2tmu voodoo_r3 ${r3_media} -voodoo)
+    set_tests_properties(voodoo_r3_1tmu voodoo_r3_2tmu PROPERTIES
+        TIMEOUT 1050 LABELS "integration;media")
+endif()
+
+function(blink_voodoo_guest_tests disk suffix release)
+    blink_integration_test(voodoo_guest_clear${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" test00 -voodoo1tmu "${release}")
+    blink_integration_test(voodoo_guest_texture${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" test17 -voodoo "${release}")
+    set_tests_properties(voodoo_guest_clear${suffix} voodoo_guest_texture${suffix} PROPERTIES
+        LABELS "integration;media" TIMEOUT 240)
+    blink_integration_test(voodoo_guest_recovery${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" recovery -voodoo1tmu "${release}")
+    blink_integration_test(voodoo_guest_mesa${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" teapot -voodoo "${release}")
+    set_tests_properties(voodoo_guest_recovery${suffix} voodoo_guest_mesa${suffix} PROPERTIES
+        LABELS "integration;media" TIMEOUT 420)
+endfunction()
+
+set(BLINK603_R4_TEST_DISK "" CACHE FILEPATH "BeOS R4 PowerPC disk for Voodoo tests")
+if(BLINK603_R4_TEST_DISK AND BLINK603_VOODOO_TEST_ISO)
+    blink_voodoo_guest_tests("${BLINK603_R4_TEST_DISK}" "_r4" R4)
+endif()
+
 if(BLINK603_TEST_DISK)
     if(NOT EXISTS "${BLINK603_TEST_DISK}" OR IS_DIRECTORY "${BLINK603_TEST_DISK}")
         message(FATAL_ERROR "BLINK603_TEST_DISK must point to an existing disk image")
@@ -96,6 +132,10 @@ if(BLINK603_TEST_DISK)
     blink_integration_test(guest_share guest_share "${BLINK603_TEST_DISK}")
     set_tests_properties(guest_share PROPERTIES LABELS "integration;media" TIMEOUT 300)
 
+    if(BLINK603_VOODOO_TEST_ISO)
+        blink_voodoo_guest_tests("${BLINK603_TEST_DISK}" "" R4.5.2)
+    endif()
+
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
         foreach(name hardware_settings instance_manager)
             blink_integration_test(${name}_x11 ${name} "${BLINK603_TEST_DISK}")
@@ -112,4 +152,7 @@ if(BLINK603_R503_TEST_DISK)
     endif()
     blink_integration_test(desktop_r503 desktop_boot "${BLINK603_R503_TEST_DISK}" r503)
     set_tests_properties(desktop_r503 PROPERTIES LABELS "integration;media" TIMEOUT 300)
+    if(BLINK603_VOODOO_TEST_ISO)
+        blink_voodoo_guest_tests("${BLINK603_R503_TEST_DISK}" "_r503" R5.0.3)
+    endif()
 endif()
