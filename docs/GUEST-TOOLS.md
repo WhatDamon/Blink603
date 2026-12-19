@@ -14,6 +14,11 @@ Install Guest Tools…**. In BeOS, mount **BLINK603_TOOLS** from the desktop's
 
 ## Display drivers
 
+**Before upgrading Blink603**, resume any Voodoo-enabled instance saved
+with checkpoint format 30 in the build that saved it. Save your work and
+shut down BeOS normally. Voodoo instances now require checkpoint format 31
+to restore the accelerator's display and timing state.
+
 Open **SETUP → Display** and choose **bbvideo** or **Voodoo**. After
 installation, shut down BeOS and select **bbvideo** as the display adapter or
 enable the **Voodoo accelerator** before booting. Choose a bbvideo preset
