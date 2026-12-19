@@ -14,7 +14,7 @@ case "$#:${1:-}:${2:-}" in
         component=bridge
         action=${2#--}
         ;;
-    1:voodoo:|2:voodoo:--remove|2:voodoo:--status)
+    1:voodoo:|2:voodoo:--remove|2:voodoo:--status|2:voodoo:--upgrade|2:voodoo:--rollback)
         component=voodoo
         member=bebox-tools/3dfx-beos-ppc-1.0
         if [ "$#" = 2 ]; then action=${2#--}; fi
@@ -40,15 +40,51 @@ find_cd_file()
 config=/boot/home/config
 root=$config/blink603-tools
 archive=
+r3_target=/boot/beos/system/add-ons/kernel/drivers/thdfx
+managed_path()
+{
+    case "$1" in
+        r3-thdfx) printf '%s\n' "$r3_target" ;;
+        *) printf '%s\n' "$config/$1" ;;
+    esac
+}
+
 if [ "$component" = voodoo ]; then
+    # R3's uname reports release 1, also used by earlier BeOS discs.
+    layout=unsupported
+    case "$(uname -srm)" in
+        "BeOS 1 BeBox")
+            if LC_ALL=C grep -q 'R3..1991-1998 Be Incorporated' /boot/beos/system/kernel_joe; then
+                layout=r3
+            fi ;;
+        "BeOS 4.0 BeBox"|"BeOS 4.5 BeBox"|"BeOS 5.0 BeBox") layout=standard ;;
+    esac
+    current=$root/voodoo
+    backup=$root/voodoo.previous
+    available=unavailable
+    if archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
+        if [ "$layout" = standard ]; then
+            available=available
+        elif [ "$layout" = r3 ]; then
+            if r3_binary=$(find_cd_file DRIVERS/VOODOO/R3/THDFX); then
+                available=available-r3
+            elif find_cd_file SOURCE/VOODOO/R3/THDFX.C >/dev/null &&
+                 command -v mwcc >/dev/null && command -v mwldppc >/dev/null; then
+                available=available-r3
+            fi
+        fi
+    fi
     if [ "$action" = status ]; then
-        if [ -d "$root/voodoo" ] && [ ! -L "$root/voodoo" ]; then echo installed
-        elif find_cd_file DRIVERS/VOODOO/TOOLS.TGZ >/dev/null; then echo available
-        else echo unavailable; fi
+        if [ -d "$current" ] && [ ! -L "$current" ]; then echo installed
+        else echo "$available"; fi
         exit 0
     fi
-    if [ "$action" = install ] && ! archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
-        echo "This Guest Tools CD does not contain the Voodoo tools." >&2
+    if [ "$action" != remove ] && [ "$layout" = unsupported ]; then
+        echo "Unsupported BeOS release for Voodoo." >&2
+        exit 1
+    fi
+    if { [ "$action" = install ] || [ "$action" = upgrade ]; } && [ "$available" = unavailable ]; then
+        echo "This Guest Tools CD does not contain the Voodoo tools required for this system." >&2
         exit 1
     fi
 fi
@@ -63,6 +99,21 @@ bridge_finish_begin='# BEGIN Blink603 Guest Daemon shutdown'
 bridge_finish_end='# END Blink603 Guest Daemon shutdown'
 bridge_begin='# BEGIN Blink603 Clipboard Service'
 bridge_end='# END Blink603 Clipboard Service'
+
+bridge_supported=yes
+if [ "$component" = bridge ]; then
+    case "$(uname -srm)" in
+        "BeOS 1 BeBox"|"BeOS 4.0 BeBox")
+            bridge_supported=no
+            case "$action" in
+                status)
+                    if [ -f "$bridge_target" ]; then echo remove-only; else echo unavailable; fi
+                    exit 0 ;;
+                remove|disable-autostart) ;;
+                *) echo "This Guest Daemon cannot run on this BeOS release." >&2; exit 1 ;;
+            esac ;;
+    esac
+fi
 
 if [ "$component" = bridge ] && [ "$action" = status ]; then
     if ! find_cd_file SERVICES/BRIDGE >/dev/null; then echo unavailable
@@ -203,6 +254,7 @@ installed=
 changed=
 removed=
 succeeded=no
+published=no
 cleanup()
 {
     if [ "$succeeded" = no ]; then
@@ -214,14 +266,16 @@ cleanup()
                 rm -f "$restore" || return 1
             fi
         done
+        if [ "$published" = yes ]; then mv "$current" "$lock/failed" || return 1; fi
+        for path in $installed; do rm -f "$(managed_path "$path")" || return 1; done
         for path in $removed; do
-            mv -f "$lock/removed/$path" "$config/$path" || return 1
+            mv -f "$lock/removed/$path" "$(managed_path "$path")" || return 1
         done
-        for path in $installed; do rm -f "$config/$path"; done
     fi
     rm -rf "$lock"
 }
-trap cleanup 0
+# The R3 shell can return the final cleanup command's status to Setup.
+trap 'result=$?; trap - 0; cleanup || exit 1; exit "$result"' 0
 trap 'exit 1' HUP INT TERM
 
 if [ "$component" = bridge ]; then
@@ -271,7 +325,7 @@ if [ "$component" = bridge ]; then
             ;;
     esac
     mkdir -p "$config/boot"
-    if [ "$action" = stop ] || [ "$action" = remove ]; then
+    if [ "$bridge_supported" = yes ] && { [ "$action" = stop ] || [ "$action" = remove ]; }; then
         # Use the disc's controls even when the installed binary predates them.
         binary=$(find_cd_file SERVICES/BRIDGE)
         cp "$binary" "$lock/controller"
@@ -302,7 +356,7 @@ fi
 remove_installed_file()
 {
     mkdir -p "$lock/removed/$(dirname "$1")"
-    mv "$config/$1" "$lock/removed/$1"
+    mv "$(managed_path "$1")" "$lock/removed/$1"
     removed="$1 $removed"
 }
 
@@ -326,7 +380,7 @@ if [ "$component" = bbvideo ] && [ "$action" = remove ]; then
     exit 0
 fi
 
-if [ "$action" = rollback ]; then
+if [ "$component" = bbvideo ] && [ "$action" = rollback ]; then
     previous_bbvideo
     if [ ! -f "$target" ] || [ -L "$target" ] || [ -z "$previous" ]; then
         echo "No previous bbvideo add-on is available to restore." >&2
@@ -343,26 +397,40 @@ if [ "$action" = rollback ]; then
     exit 0
 fi
 
-if [ "$action" = install ] && [ "$component" = voodoo ] &&
-   { [ -e "$root/$component" ] || [ -L "$root/$component" ]; }; then
-    echo "$component is already installed in $root." >&2
-    exit 1
-fi
 driver=$lock/$member
 if [ "$component" = voodoo ]; then
-    if [ "$action" = remove ] && { [ ! -d "$root/voodoo" ] || [ -L "$root/voodoo" ]; }; then
+    if [ "$action" = install ]; then
+        if [ -e "$current" ] || [ -L "$current" ]; then
+            echo "Voodoo is already installed in $current." >&2
+            exit 1
+        fi
+    elif [ ! -d "$current" ] || [ -L "$current" ]; then
         echo "No managed Voodoo installation was found." >&2
         exit 1
     fi
-    if [ "$action" = remove ] && [ -f "$root/voodoo/driver/thdfx" ]; then
-        driver=$root/voodoo
+    if [ -L "$backup" ] || { [ -e "$backup" ] && [ ! -f "$backup/driver/thdfx" ]; }; then
+        echo "Invalid Voodoo backup path." >&2
+        exit 1
+    fi
+    if [ "$action" = remove ]; then
+        # A pre-R3 installer may have put a standard driver on an R3 disk.
+        layout=standard
+        if [ -f "$current/r3" ]; then layout=r3; fi
+    fi
+    if [ "$action" = rollback ]; then
+        driver=$backup
+        if [ ! -f "$driver/driver/thdfx" ]; then
+            echo "No previous Voodoo installation to restore." >&2
+            exit 1
+        fi
+    elif [ "$action" = remove ] && [ -f "$current/driver/thdfx" ]; then
+        driver=$current
     else
-        if [ "$action" = remove ] && ! archive=$(find_cd_file DRIVERS/VOODOO/TOOLS.TGZ); then
-            echo "Insert a Guest Tools CD with the Voodoo archive to verify this installation." >&2
+        if [ -z "$archive" ]; then
+            echo "Insert a full Guest Tools disc to verify this installation." >&2
             exit 1
         fi
         gunzip -t "$archive"
-        # BeOS tar needs parent directories when extracting individual members.
         mkdir -p "$driver/driver" "$driver/lib/voodoo1" "$driver/opengl/lib" "$driver/tests/voodoo1"
         (cd "$lock" && gunzip -c "$archive" | tar xf - \
             "$member/LICENSE-3DFX.txt" "$member/opengl/COPYRIGHT-Mesa.txt" \
@@ -370,6 +438,21 @@ if [ "$component" = voodoo ]; then
             "$member/opengl/lib/libMesaGL.so" "$member/opengl/lib/libMesaGLU.so" \
             "$member/opengl/lib/libGL.so" "$member/tests/voodoo1/glidereset" \
             "$member/opengl/voodoo") || exit 1
+        if [ "$layout" = r3 ]; then
+            rm "$driver/driver/thdfx"
+            if [ -n "$r3_binary" ]; then
+                cp "$r3_binary" "$driver/driver/thdfx"
+            else
+                source=$(find_cd_file SOURCE/VOODOO/R3/THDFX.C)
+                lib=/boot/develop/lib/ppc
+                cp "$source" "$lock/thdfx.c"
+                (cd "$lock" && mwcc -c thdfx.c -I- -I. -O2 -o thdfx.o &&
+                    mwldppc -o thdfx thdfx.o -nodefaults -export all -G "$lib/glue-noinit.a" "$lib/_KERNEL_")
+                mv "$lock/thdfx" "$driver/driver/thdfx"
+            fi
+            touch "$driver/r3"
+        fi
+        if version=$(find_cd_file VERSION.TXT); then cp "$version" "$driver/version"; fi
     fi
 else
     mkdir -p "$driver"
@@ -383,15 +466,6 @@ check_destination()
     fi
 }
 
-install_file()
-{
-    mkdir -p "$(dirname "$2")"
-    check_destination "$2"
-    installed="${2#"$config"/} $installed"
-    chmod "$3" "$1"
-    copy_preserving_metadata "$1" "$2"
-}
-
 copy_cd_source()
 {
     if source=$(find_cd_file "$1"); then
@@ -402,39 +476,80 @@ copy_cd_source()
     return 1
 }
 
-voodoo_files()
+check_voodoo_layout()
 {
-    if [ "$action" = remove ]; then
-        link=$config/add-ons/kernel/drivers/dev/thdfx
-        if [ -e "$link" ] || [ -L "$link" ]; then
-            if [ ! -L "$link" ] || ! cmp -s "$link" "$driver/driver/thdfx"; then
-                echo "The Voodoo device link has changed: $link" >&2
-                exit 1
-            fi
+    if [ "$layout" = r3 ]; then
+        if [ -f "$1/r3" ]; then return; fi
+    elif [ ! -f "$1/r3" ]; then
+        return
+    fi
+    echo "The installed Voodoo layout is incompatible. Remove it before installing." >&2
+    exit 1
+}
+
+remove_voodoo_files()
+{
+    check_voodoo_layout "$1"
+    unchanged=yes
+    if [ "$layout" = standard ] && { [ -e "$link" ] || [ -L "$link" ]; }; then
+        if [ ! -L "$link" ] || ! cmp -s "$link" "$1/driver/thdfx"; then
+            echo "The Voodoo device link has changed: $link" >&2
+            exit 1
         fi
     fi
     while read -r source_path destination_path; do
-        destination=$config/$destination_path
-        if [ "$action" = remove ]; then
-            if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then continue; fi
-            if [ -L "$destination" ] || ! cmp -s "$driver/$source_path" "$destination"; then
-                echo "An installed Voodoo file has changed: $destination" >&2
-                exit 1
-            fi
-        else
-            check_destination "$destination"
+        destination=$(managed_path "$destination_path")
+        if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+            unchanged=no
+            continue
+        fi
+        if [ -L "$destination" ] || ! cmp -s "$1/$source_path" "$destination"; then
+            echo "An installed Voodoo file has changed: $destination" >&2
+            exit 1
+        fi
+        if [ "$action" = upgrade ] && ! cmp -s "$driver/$source_path" "$destination"; then
+            unchanged=no
         fi
     done < "$lock/voodoo-files"
-    if [ "$action" = remove ] && [ -L "$link" ]; then
+    if [ "$action" = upgrade ] && [ "$unchanged" = yes ] &&
+       { [ "$layout" = r3 ] || [ -L "$link" ]; } &&
+       [ -f "$driver/version" ] && cmp -s "$driver/version" "$current/version"; then
+        succeeded=yes
+        echo "This Voodoo version is already installed."
+        exit 0
+    fi
+    if [ "$layout" = standard ] && [ -L "$link" ]; then
         remove_installed_file add-ons/kernel/drivers/dev/thdfx
     fi
     while read -r source_path destination_path; do
-        if [ "$action" = remove ]; then
-            if [ -f "$config/$destination_path" ]; then remove_installed_file "$destination_path"; fi
-        else
-            install_file "$driver/$source_path" "$config/$destination_path" 755
-        fi
+        if [ -f "$(managed_path "$destination_path")" ]; then remove_installed_file "$destination_path"; fi
     done < "$lock/voodoo-files"
+    remove_installed_file blink603-tools/voodoo
+}
+
+install_voodoo_files()
+{
+    check_voodoo_layout "$driver"
+    if [ "$layout" = standard ]; then check_destination "$link"; fi
+    while read -r source_path destination_path; do
+        destination=$(managed_path "$destination_path")
+        check_destination "$destination"
+        if [ ! -f "$driver/$source_path" ] || [ -L "$driver/$source_path" ]; then
+            echo "Invalid Voodoo file: $source_path" >&2
+            exit 1
+        fi
+        mkdir -p "$(dirname "$destination")"
+        installed="$destination_path $installed"
+        copy_preserving_metadata "$driver/$source_path" "$destination"
+        chmod 755 "$destination"
+    done < "$lock/voodoo-files"
+    if [ "$layout" = standard ]; then
+        mkdir -p "$(dirname "$link")"
+        ln -s ../bin/thdfx "$link"
+        installed="add-ons/kernel/drivers/dev/thdfx $installed"
+    fi
+    mv "$driver" "$current"
+    published=yes
 }
 
 case "$component" in
@@ -491,8 +606,13 @@ case "$component" in
         mv -f "$lock/bbvideo.record" "$bbvideo_record"
         ;;
     voodoo)
-        cat > "$lock/voodoo-files" <<'EOF'
-driver/thdfx add-ons/kernel/drivers/bin/thdfx
+        link=$config/add-ons/kernel/drivers/dev/thdfx
+        if [ "$layout" = r3 ]; then
+            echo "driver/thdfx r3-thdfx" > "$lock/voodoo-files"
+        else
+            echo "driver/thdfx add-ons/kernel/drivers/bin/thdfx" > "$lock/voodoo-files"
+        fi
+        cat >> "$lock/voodoo-files" <<'EOF'
 lib/voodoo1/lib3DfxGlide2X.so lib/lib3DfxGlide2X.so
 opengl/lib/libMesaGL.so lib/libMesaGL.so
 opengl/lib/libMesaGLU.so lib/libMesaGLU.so
@@ -500,21 +620,32 @@ opengl/lib/libGL.so lib/voodoo/libGL.so
 tests/voodoo1/glidereset bin/glidereset
 opengl/voodoo bin/voodoo
 EOF
-        link=$config/add-ons/kernel/drivers/dev/thdfx
-        if [ "$action" = install ]; then check_destination "$link"; fi
-        voodoo_files
         if [ "$action" = remove ]; then
-            remove_installed_file blink603-tools/voodoo
+            remove_voodoo_files "$driver"
+            if [ -d "$backup" ]; then remove_installed_file blink603-tools/voodoo.previous; fi
             succeeded=yes
             echo "Voodoo removed. Shut down BeOS and disable the Voodoo accelerator."
             exit 0
         fi
-        mkdir -p "$(dirname "$link")"
-        ln -s ../bin/thdfx "$link"
-        installed="add-ons/kernel/drivers/dev/thdfx $installed"
+        previous_install=$lock/removed/blink603-tools/voodoo
+        if [ "$action" = upgrade ] && [ ! -f "$current/driver/thdfx" ]; then
+            # Early discs moved the payload into place. Verify against the
+            # original upstream archive and retain its files for rollback.
+            check_voodoo_layout "$current"
+            previous_install=$lock/legacy
+            cp -R "$driver" "$previous_install"
+            rm -f "$previous_install/version"
+            remove_voodoo_files "$previous_install"
+        elif [ "$action" != install ]; then
+            remove_voodoo_files "$current"
+        fi
+        install_voodoo_files
+        if [ "$action" = upgrade ]; then
+            if [ -d "$backup" ]; then remove_installed_file blink603-tools/voodoo.previous; fi
+            mv "$previous_install" "$backup"
+        fi
         ;;
 esac
 
-if [ "$component" = voodoo ]; then mv "$driver" "$root/$component"; fi
 succeeded=yes
 echo "$component installed. Restart the guest with the matching device enabled."
