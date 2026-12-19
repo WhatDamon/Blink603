@@ -134,6 +134,8 @@ static void test_register_alias_and_reset(voodoo_state *v)
     voodoo_reset(v);
     put(v, FBI_INIT0, 8, 2);
     voodoo_write(v, COLOR1 | 0x100000, 4, 0x11223344, INIT_WRITE, 2);
+    CHECK(get(v, COLOR1) == 0x44332211);
+    voodoo_write(v, COLOR1 | 0x200000, 4, 0x11223344, INIT_WRITE, 2);
     CHECK(get(v, COLOR1) == 0x11223344);
 
     put(v, SWAP, 3, 2);
@@ -291,6 +293,26 @@ static void test_lfb_pipeline(voodoo_state *v)
     CHECK(get(v, PIXELS_OUT) == 4);
 }
 
+static void test_register_dispatch(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, 0x800 | SWAP, 0, 2);
+    CHECK(v->front_buffer == 0);
+    put(v, 0x800 | 0x20, 4096, 2);
+    CHECK(v->plane[0][0] == 0);
+    put(v, 0x800 | TMU_BASE, 5, 2);
+    CHECK(v->tmu[0][3] == 5 && v->tmu[1][3] == 0);
+    put(v, 0x21c, 1, 2);
+    put(v, SWAP, 1, 2);
+    put(v, 0x800 | SWAP, 1, 2);
+    CHECK((get(v, 0) >> 28) == 1);
+    put(v, 0x200024, 4096, 2);
+    put(v, 0x21c, 0, 2);
+    advance_frame(v);
+    CHECK(v->plane[1][0] == 4096 && v->plane[0][1] == 0);
+    CHECK(v->front_buffer == 1 && (get(v, 0) >> 28) == 0);
+}
+
 int main(void)
 {
     voodoo_state v = {
@@ -307,6 +329,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_register_dispatch(&v);
         test_lfb_pipeline(&v);
         test_lfb_formats(&v);
     }

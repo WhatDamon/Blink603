@@ -280,6 +280,7 @@ static void triangle_setup(voodoo_state *v, unsigned reg, uint32_t value,
     const int floating = reg >= 0x22;
     if (floating) reg -= 0x20;
     if (reg < 8) {
+        if (!(chips & 1)) return;
         const unsigned coordinate = reg - 2;
         v->vertex[coordinate / 2][coordinate % 2] =
             floating ? float_setup(value, 16) : signed_field(value, 16);
@@ -288,6 +289,7 @@ static void triangle_setup(voodoo_state *v, unsigned reg, uint32_t value,
     const unsigned component = reg & 7;
     const unsigned plane = (reg - 8) / 8;
     if (component < 5) {
+        if (!(chips & 1)) return;
         v->plane[plane][component] = floating ? float_setup(value, 4096)
                                  : signed_field(value, component == 3 ? 32 : 24);
         return;
@@ -1135,8 +1137,7 @@ static uint32_t register_read(const voodoo_state *v, unsigned reg, uint8_t init_
     return v->fbi[reg];
 }
 
-static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
-                           uint8_t init_enable, unsigned tmu_count)
+static unsigned register_address(const voodoo_state *v, uint32_t offset)
 {
     unsigned reg = (offset >> 2) & 0xff;
     /* With triRegisterRemap enabled, the alternate write aperture groups
@@ -1148,6 +1149,13 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
             reg = (reg & 0x20) + 8 + slot / 3 + (slot % 3) * 8;
         }
     }
+    return (offset & 0x3c00u) | (reg << 2);
+}
+
+static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
+                           uint8_t init_enable, unsigned tmu_count)
+{
+    const unsigned reg = (offset >> 2) & 0xff;
     const unsigned selector = (offset >> 10) & 15;
     const unsigned chips = selector ? selector : 15;
     if (reg >= REG_TMU_FIRST) {
@@ -1170,6 +1178,11 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
         }
         return;
     }
+    if ((reg >= 2 && reg < 0x20) || (reg >= 0x22 && reg < 0x40)) {
+        triangle_setup(v, reg, value, chips, tmu_count);
+        return;
+    }
+    if (!(chips & 1)) return;
     switch (reg) {
     case REG_STATUS: case REG_VRETRACE:
         return;
@@ -1190,7 +1203,7 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
         return;
     case REG_FBI_INIT0: case REG_FBI_INIT1: case REG_FBI_INIT2:
     case REG_FBI_INIT3: case REG_FBI_INIT4:
-        if (!(chips & 1) || !(init_enable & INIT_WRITE_ENABLE)) return;
+        if (!(init_enable & INIT_WRITE_ENABLE)) return;
         v->fbi[reg] = value;
         if (reg == REG_FBI_INIT0) {
             if (value & (FBI_GRAPHICS_RESET | FBI_FIFO_RESET))
@@ -1207,21 +1220,18 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
         v->fbi[reg] = value;
         return;
     default:
-        if ((reg >= 2 && reg < 0x20) || (reg >= 0x22 && reg < 0x40)) {
-            triangle_setup(v, reg, value, chips, tmu_count);
-            return;
-        }
         if (reg >= REG_PIXELS_IN && reg < REG_PIXELS_IN + 5) return;
         if (reg >= VOODOO_FOG_FIRST_REG && reg < VOODOO_FOG_FIRST_REG + VOODOO_FOG_WORDS)
             v->fog_table[reg - VOODOO_FOG_FIRST_REG] = value;
-        if (chips & 1) v->fbi[reg] = value;
+        v->fbi[reg] = value;
         return;
     }
 }
 
 static int is_swap(uint32_t offset)
 {
-    return offset < LFB_BASE && ((offset >> 2) & 0xff) == REG_SWAP;
+    const unsigned selector = (offset >> 10) & 15;
+    return offset < LFB_BASE && (!selector || (selector & 1)) && ((offset >> 2) & 0xff) == REG_SWAP;
 }
 
 static int immediate_register(uint32_t offset)
@@ -1402,9 +1412,12 @@ void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
         .value = reverse_bytes(value, size) << shift,
         .mask = (UINT32_MAX >> ((4 - size) * 8)) << shift,
     };
-    if (offset < LFB_BASE && (offset & 0x100000u) &&
-        (v->fbi[REG_FBI_INIT0] & FBI_SWIZZLE_WRITES))
-        entry.value = reverse_bytes(entry.value, 4);
+    if (offset < LFB_BASE) {
+        /* Resolve both SST-1 address aliases when the PCI write is accepted. */
+        if ((offset & 0x200000u) && (v->fbi[REG_FBI_INIT0] & FBI_SWIZZLE_WRITES))
+            entry.value = reverse_bytes(entry.value, 4);
+        entry.offset = register_address(v, offset);
+    }
     if ((v->retraces_to_swap || v->queue_count) &&
         (init_enable & INIT_PCI_FIFO_ENABLE) && !immediate_register(offset))
         enqueue_write(v, entry);
