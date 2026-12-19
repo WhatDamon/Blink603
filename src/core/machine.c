@@ -1401,6 +1401,14 @@ static void mach_cpu_clock(machine *m, ppc_state *cpu, unsigned index)
     if (ppc_dec_tick(cpu, 1)) m->dec_irqs[index]++;
 }
 
+/* A full SST-1 FIFO holds the shared bus until the display catches up.
+ * Keep time bases and decrementers running during these wait states. */
+static int mach_video_wait(const machine *m)
+{
+    return m->voodoo_tmu_count && m->voodoo.queue_count &&
+           voodoo_fifo_full(&m->voodoo);
+}
+
 static void mach_kbc_reset_cpu(machine *m)
 {
     if (!m->kbc.reset_requested) return;
@@ -1697,6 +1705,13 @@ static int mach_run_slice(machine *m, ppc_state *s, uint32_t clocks, int cpu_ind
     while (budget > 0) {
         if (m->stop || s->exit_code) break;
 
+        if (mach_video_wait(m)) {
+            for (unsigned i = 0; i < budget; ++i)
+                mach_cpu_clock(m, s, (unsigned)cpu_index);
+            total += (int)budget;
+            break;
+        }
+
         mach_deliver_interrupt(m, s, (unsigned)cpu_index);
 
         /* The peer and devices run at slice boundaries. Only DEC can
@@ -1871,11 +1886,16 @@ int machine_step(machine *m)
     if (m->stop) return 0;
     mach_kbc_reset_cpu(m);
 
-    mach_deliver_interrupt(m, &m->cpu, 0);
-    if (m->cpu1_started) mach_deliver_interrupt(m, &m->cpu1, 1);
+    const int waiting = mach_video_wait(m);
+    if (!waiting) {
+        mach_deliver_interrupt(m, &m->cpu, 0);
+        if (m->cpu1_started) mach_deliver_interrupt(m, &m->cpu1, 1);
+    }
 
     /* An unimplemented instruction has already advanced PC. Stop CPU1 at that failure. */
-    if (m->cpu1_started) {
+    if (m->cpu1_started && waiting) {
+        mach_cpu_clock(m, &m->cpu1, 1);
+    } else if (m->cpu1_started) {
         m->cur_cpu = 1;
         const uint32_t c1_prev = m->cpu1.pc;
         const int r1 = mach_execute_instruction(m, &m->cpu1, 1);
@@ -1900,7 +1920,7 @@ int machine_step(machine *m)
     }
 
     mach_kbc_reset_cpu(m);
-    const int cycles = mach_execute_instruction(m, &m->cpu, 0);
+    const int cycles = mach_video_wait(m) ? 1 : mach_execute_instruction(m, &m->cpu, 0);
 
     mach_cpu_clock(m, &m->cpu, 0);
     mach_kbc_reset_cpu(m);
@@ -2056,7 +2076,9 @@ uint64_t machine_run(machine *m, uint64_t max_insns)
     while (n < max_insns && !m->stop) {
         int partial_slice = 0;
         if (slice) {
-            const uint32_t clocks = max_insns - n < slice ? (uint32_t)(max_insns - n) : slice;
+            uint32_t clocks = max_insns - n < slice ? (uint32_t)(max_insns - n) : slice;
+            if (mach_video_wait(m) && clocks > 1000 - m->video_tick_clocks)
+                clocks = 1000 - m->video_tick_clocks;
             const int elapsed = machine_step_sliced(m, clocks);
             if (elapsed <= 0) break;
             n += (uint32_t)elapsed;

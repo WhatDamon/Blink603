@@ -352,6 +352,46 @@ static void test_swap_timing(voodoo_state *v)
     CHECK(v->front_buffer == 2 && get(v, LFB) == 0x07e007e0);
 }
 
+static void test_fifo_pressure(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, SWAP, 1, 2);
+    for (unsigned i = 0; i < 64; ++i) put(v, COLOR1, i + 1, 2);
+    CHECK((get(v, 0) & 63) == 0);
+    CHECK(((get(v, 0) >> 12) & 0xffff) == 0xffff);
+    CHECK(get(v, COLOR1) == 0);
+    put(v, COLOR1, 65, 2);
+    CHECK(v->queue_count <= 64);
+    advance_frame(v);
+    CHECK(get(v, COLOR1) == 65);
+    CHECK((get(v, 0) & 63) == 63);
+
+    voodoo_reset(v);
+    put(v, FBI_INIT0, 1 << 13, 2);
+    put(v, 0x200, (127 << 18) | (16 << 2), 2);
+    put(v, SWAP, 1, 2);
+    for (unsigned i = 0; i < 128; ++i) put(v, COLOR1, i, 2);
+    CHECK(v->queue_count == 128);
+    CHECK((get(v, 0) & 63) > 0);
+    CHECK(((get(v, 0) >> 12) & 0xffff) < 0xffff);
+    for (unsigned i = 128; i < 65536; ++i) put(v, COLOR1, i, 2);
+    CHECK(v->queue_count == 65536 && (get(v, 0) & 63) == 0);
+    CHECK(voodoo_restore_queued_write(v, COLOR1, 0, UINT32_MAX) != 0);
+    for (unsigned i = 65536; i <= (1u << 20); ++i) put(v, COLOR1, i, 2);
+    CHECK(v->queue_count <= 65536);
+    advance_frame(v);
+    CHECK(get(v, COLOR1) == (1u << 20));
+
+    put(v, SWAP, 1, 2);
+    put(v, LFB, 0x12345678, 2);
+    for (unsigned i = 1; i < 64; ++i) put(v, COLOR1, i, 2);
+    CHECK(voodoo_fifo_full(v));
+    put(v, FBI_INIT0, (1 << 13) | (1 << 11), 2);
+    CHECK(!voodoo_fifo_full(v) && v->memory_entries == 48);
+    advance_frame(v);
+    CHECK(get(v, LFB) == 0x12345678 && get(v, COLOR1) == 63);
+}
+
 int main(void)
 {
     voodoo_state v = {
@@ -368,6 +408,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_fifo_pressure(&v);
         test_swap_timing(&v);
         test_register_dispatch(&v);
         test_lfb_pipeline(&v);

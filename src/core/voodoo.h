@@ -7,6 +7,7 @@
 #define VOODOO_BAR_SIZE 0x01000000u
 #define VOODOO_FB_PIXELS 0x00200000u
 #define VOODOO_TEXTURE_BYTES 0x00400000u
+#define VOODOO_FIFO_LIMIT 65536u
 #define VOODOO_FOG_FIRST_REG (0x160u / 4u)
 #define VOODOO_FOG_WORDS 32u
 
@@ -32,6 +33,7 @@ typedef struct voodoo_state {
     unsigned frame_period;
     unsigned retraces_to_swap;
     size_t queue_head, queue_count, queue_capacity, queued_swaps;
+    size_t memory_entries; /* Oldest writes have spilled from PCI to the memory FIFO. */
     struct voodoo_write_entry *queue;
     uint8_t dac[8];
     uint8_t dac_indexed[32];
@@ -57,6 +59,7 @@ int voodoo_restore_queued_write(voodoo_state *v, uint32_t offset, uint32_t value
 uint32_t voodoo_read(const voodoo_state *v, uint32_t offset, unsigned size,
                      uint8_t init_enable);
 uint32_t voodoo_status(const voodoo_state *v);
+int voodoo_fifo_full(const voodoo_state *v);
 void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
                   uint32_t value, uint8_t init_enable, unsigned tmu_count);
 

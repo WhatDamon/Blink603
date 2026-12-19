@@ -62,6 +62,10 @@ enum {
     FBI_FIFO_RESET = 1u << 2,
     FBI_SWIZZLE_WRITES = 1u << 3,
     FBI_VIDEO_BLANK = 1u << 12,
+    FBI_MEM_LFB = 1u << 11,
+    FBI_MEM_TEXTURE = 1u << 12,
+    FBI_MEM_FIFO = 1u << 13,
+    PCI_ENTRIES = 64,
 };
 
 void voodoo_reset(voodoo_state *v)
@@ -1104,14 +1108,22 @@ static unsigned scanline(const voodoo_state *v, unsigned total)
     return (unsigned)(phase * total / v->frame_period);
 }
 
+int voodoo_fifo_full(const voodoo_state *v)
+{
+    return v->queue_count >= VOODOO_FIFO_LIMIT ||
+           v->queue_count - v->memory_entries >= PCI_ENTRIES;
+}
+
 uint32_t voodoo_status(const voodoo_state *v)
 {
     const unsigned visible = visible_lines(v);
     const unsigned total = total_lines(v, visible);
     const size_t pending = v->queued_swaps + (v->retraces_to_swap != 0);
-    const uint32_t fifo_free = v->queue_count < 0x10000
-                            ? 0xffffu - (uint32_t)v->queue_count : 0;
-    uint32_t status = v->queue_count <= 0xff00 ? 0x3fu : 0;
+    const size_t pci_used = v->queue_count - v->memory_entries;
+    const uint32_t fifo_free = v->memory_entries ? VOODOO_FIFO_LIMIT - (uint32_t)v->memory_entries
+                                                 : 0xffffu;
+    uint32_t status = voodoo_fifo_full(v) ? 0 : PCI_ENTRIES - (unsigned)pci_used;
+    if (status > 63) status = 63;
     if (scanline(v, total) < visible) status |= 0x40;
     if (v->retraces_to_swap || v->queue_count) status |= 0x380;
     return status | v->front_buffer << 10 | fifo_free << 12 |
@@ -1157,6 +1169,8 @@ static unsigned register_address(const voodoo_state *v, uint32_t offset)
     }
     return (offset & 0x3c00u) | (reg << 2);
 }
+
+static void spill_pci_fifo(voodoo_state *v);
 
 static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
                            uint8_t init_enable, unsigned tmu_count)
@@ -1215,13 +1229,17 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
         v->fbi[reg] = value;
         if (reg == REG_FBI_INIT0) {
             if (value & (FBI_GRAPHICS_RESET | FBI_FIFO_RESET))
-                v->queue_head = v->queue_count = v->queued_swaps = 0;
+                v->queue_head = v->queue_count = v->queued_swaps = v->memory_entries = 0;
             if (value & FBI_GRAPHICS_RESET) {
                 v->retraces_to_swap = 0;
                 memset(&v->fbi[REG_PIXELS_IN], 0, 5 * sizeof(uint32_t));
             }
         }
         if (v->front_buffer >= buffer_count(v)) v->front_buffer = 0;
+        if (reg == REG_FBI_INIT0 || reg == REG_FBI_INIT4) {
+            v->memory_entries = 0;
+            spill_pci_fifo(v);
+        }
         return;
     case REG_DAC:
         dac_write(v, value);
@@ -1329,8 +1347,35 @@ static void execute_write(voodoo_state *v, struct voodoo_write_entry entry,
         texture_write(v, entry, tmu_count);
 }
 
+/* Derive the split from the ordered writes and active register values so
+ * replaying a checkpoint reconstructs the same PCI and memory free space. */
+static void spill_pci_fifo(voodoo_state *v)
+{
+    const uint32_t control = v->fbi[REG_FBI_INIT0];
+    if (!(control & FBI_MEM_FIFO)) return;
+    const uint32_t layout = v->fbi[REG_FBI_INIT4];
+    const unsigned first = (layout >> 8) & 1023;
+    const unsigned last = (layout >> 18) & 1023;
+    if (last < first) return;
+    const unsigned capacity = (last - first + 1) * 512; /* 4 KiB pages, 8 bytes per entry */
+    const unsigned threshold = (layout >> 2) & 63;
+    const unsigned burst = PCI_ENTRIES - threshold;
+    const size_t target = v->queue_count / burst * burst;
+    while (v->memory_entries < target && v->memory_entries < capacity) {
+        const size_t index = (v->queue_head + v->memory_entries) % v->queue_capacity;
+        const uint32_t offset = v->queue[index].offset;
+        if (offset >= TEXTURE_BASE) {
+            if (!(control & FBI_MEM_TEXTURE)) break;
+        } else if (offset >= LFB_BASE && !(control & FBI_MEM_LFB)) {
+            break;
+        }
+        ++v->memory_entries;
+    }
+}
+
 static int enqueue_write(voodoo_state *v, struct voodoo_write_entry entry)
 {
+    if (v->queue_count >= VOODOO_FIFO_LIMIT) return -1;
     if (v->queue_count == v->queue_capacity) {
         const size_t capacity = v->queue_capacity ? v->queue_capacity * 2 : 64;
         if (capacity <= v->queue_capacity || capacity > SIZE_MAX / sizeof(entry)) return -1;
@@ -1346,6 +1391,7 @@ static int enqueue_write(voodoo_state *v, struct voodoo_write_entry entry)
     const size_t tail = (v->queue_head + v->queue_count) % v->queue_capacity;
     v->queue[tail] = entry;
     v->queue_count++;
+    spill_pci_fifo(v);
     if (is_swap(entry.offset)) v->queued_swaps++;
     return 0;
 }
@@ -1373,8 +1419,13 @@ static void retrace(voodoo_state *v, uint8_t init_enable, unsigned tmu_count)
         if (swap_blocks(v, entry.offset)) break;
         v->queue_head = (v->queue_head + 1) % v->queue_capacity;
         v->queue_count--;
+        if (v->memory_entries) --v->memory_entries;
         if (is_swap(entry.offset)) v->queued_swaps--;
         execute_write(v, entry, init_enable, tmu_count);
+    }
+    if (v->queue_count) {
+        v->memory_entries = 0;
+        spill_pci_fifo(v);
     }
 }
 
@@ -1441,9 +1492,13 @@ void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
             entry.value = reverse_bytes(entry.value, 4);
         entry.offset = register_address(v, offset);
     }
-    if ((swap_blocks(v, entry.offset) || v->queue_count) &&
-        (init_enable & INIT_PCI_FIFO_ENABLE) && !immediate_register(offset))
-        enqueue_write(v, entry);
-    else
-        execute_write(v, entry, init_enable, tmu_count);
+    if ((init_enable & INIT_PCI_FIFO_ENABLE) && !immediate_register(entry.offset)) {
+        while (swap_blocks(v, entry.offset) || v->queue_count) {
+            if (!voodoo_fifo_full(v) && enqueue_write(v, entry) == 0) return;
+            /* The scheduler stalls at instruction boundaries. A burst can
+             * still fill the FIFO mid-instruction. Retire in order on retry. */
+            retrace(v, init_enable, tmu_count);
+        }
+    }
+    execute_write(v, entry, init_enable, tmu_count);
 }
