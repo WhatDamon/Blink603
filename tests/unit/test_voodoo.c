@@ -224,6 +224,51 @@ static void test_mipmap_and_raster(voodoo_state *v)
     CHECK(v->framebuffer[0] == 0x001f);
 }
 
+static void test_texture_stages(voodoo_state *v)
+{
+    enum { TMU0 = 0x800, TMU1 = 0x1000, RGB565 = 10 << 8 };
+    voodoo_reset(v);
+    put(v, COLOR_PATH, TEXTURE_SOURCE, 2);
+    put(v, FBZ_MODE, COLOR_WRITE, 2);
+    put(v, 0x10, 64, 2);
+    put(v, 0x1c, 64, 2);
+    put(v, TMU_MODE, LOCAL_RGB | RGB565, 2);
+    put(v, TEXTURE, 0x001ff800, 2);
+    put(v, TEXTURE + (1 << 21), 0x07e007e0, 2);
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0xf800);
+    put(v, TMU0 | TMU_MODE, RGB565, 2); /* Pass TMU1 through TMU0. */
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0x07e0);
+    put(v, TMU1 | TMU_MODE, LOCAL_RGB | RGB565 | (1 << 20), 2);
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0xf81f);
+
+    /* S=0.75 selects red, perspective division by W=0.5 selects blue. */
+    put(v, TMU0 | 0x34, 3 << 16, 2);
+    put(v, TMU0 | 0x3c, 1 << 29, 2);
+    put(v, TMU0 | TMU_MODE, LOCAL_RGB | RGB565, 2);
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0xf800);
+    put(v, TMU0 | TMU_MODE, LOCAL_RGB | RGB565 | 1, 2);
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0x001f);
+
+    /* Select level 1 by slope. Forcing level 2 makes this magnification. */
+    put(v, TMU0 | TMU_MODE, LOCAL_RGB | RGB565 | 4, 2);
+    put(v, TMU0 | TMU_LOD, 8 << 6, 2);
+    put(v, TEXTURE + (1 << 17) + 512 + 4, 0x07e007e0, 2); /* Level 1, (2, 1) */
+    put(v, TEXTURE + (2 << 17), 0x001ff800, 2);
+    put(v, TMU0 | 0x34, 3 << 18, 2);
+    put(v, TMU0 | 0x38, 2 << 18, 2);
+    put(v, TMU0 | 0x54, 2 << 18, 2);
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0x07e0);
+    put(v, TMU0 | TMU_LOD, 8 | (8 << 6), 2);
+    put(v, TRIANGLE, 0, 2);
+    CHECK(v->framebuffer[0] == 0x780f); /* Equal mix of red and blue. */
+}
+
 static void test_lfb_formats(voodoo_state *v)
 {
     voodoo_reset(v);
@@ -468,6 +513,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_texture_stages(&v);
         test_lfb_read_order(&v);
         test_fifo_pressure(&v);
         test_swap_timing(&v);

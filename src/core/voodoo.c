@@ -547,7 +547,7 @@ static uint32_t texture_sample(const struct texture_stage *stage, const double s
         const double slope = fmax(fmax(fabs(dsdx), fabs(dsdy)), fmax(fabs(dtdx), fabs(dtdy)));
         const int bias = signed_field(stage->lod >> 12, 6);
         const double lod = texture_log2(slope) + bias * 0.25;
-        filter = lod > 0 ? min_filter : mag_filter;
+        filter = lod >= min_quarters * 0.25 ? min_filter : mag_filter;
         level = (unsigned)fmin(fmax(lod, min_quarters * 0.25), max_quarters * 0.25);
     }
     s = ldexp(s, -(int)level);
