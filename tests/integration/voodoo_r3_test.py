@@ -23,22 +23,18 @@ sync
 RUN = """set -ex
 cd /boot/home
 dest=/boot/beos/system/add-ons/kernel/drivers/thdfx
+installer=/R3PROBE/SCRIPTS/INSTALL.SH
 lib=/boot/develop/lib/ppc
 if [ ! -f "$dest" ]; then
-    cp /R3PROBE/DRIVER.C driver.c
+    test "$(sh "$installer" voodoo --status)" = available-r3
+    sh "$installer" voodoo
     cp /R3PROBE/CHECK.C check.c
-    mwcc -c driver.c -I- -I. -O2 -o driver.o
-    mwldppc -o thdfx driver.o -nodefaults -export all -G "$lib/glue-noinit.a" "$lib/_KERNEL_"
     mwcc -c check.c -I- -I. -O2 -o check.o
     mwldppc -o check check.o -nodefaults "$lib/start_dyn.o" "$lib/init_term_dyn.o" "$lib/libroot.so"
-    mkdir -p config/lib
-    cp /R3PROBE/GLIDE.SO config/lib/lib3DfxGlide2X.so
     cp /R3PROBE/TEST00 test00
     cp /R3PROBE/TEST17 test17
-    cp /R3PROBE/RESET glidereset
     cp /R3PROBE/MIRO.3DF miro.3df
-    cp thdfx "$dest"
-    chmod 755 "$dest" test00 test17 glidereset check
+    chmod 755 test00 test17 check
     sync
     shutdown -r -q
     exit
@@ -55,8 +51,11 @@ unset SST_INITDEBUG
 pid=$!
 sleep 6
 kill -9 "$pid"
-./glidereset
+./config/bin/glidereset
 ./check
+sh "$installer" voodoo --remove
+test ! -e "$dest"
+test ! -e config/lib/lib3DfxGlide2X.so
 echo RECOVERED
 sync
 """
@@ -65,16 +64,18 @@ sync
 def make_probe(work, tools):
     cd = work / "cd"
     cd.mkdir()
-    shutil.copyfile(ROOT / "tools/guest/r3/thdfx.c", cd / "DRIVER.C")
+    for folder in ("SCRIPTS", "SOURCE/VOODOO/R3", "DRIVERS/VOODOO"):
+        (cd / folder).mkdir(parents=True)
+    shutil.copyfile(ROOT / "tools/guest/install.sh", cd / "SCRIPTS/INSTALL.SH")
+    shutil.copyfile(ROOT / "tools/guest/r3/thdfx.c", cd / "SOURCE/VOODOO/R3/THDFX.C")
     shutil.copyfile(ROOT / "tests/support/r3_voodoo_check.c", cd / "CHECK.C")
     (cd / "RUN.SH").write_text(RUN)
-    files = {"lib/voodoo1/lib3DfxGlide2X.so": "GLIDE.SO",
-             "tests/voodoo1/glidereset": "RESET",
-             "tests/voodoo1/test00": "TEST00", "tests/voodoo1/test17": "TEST17",
+    files = {"tests/voodoo1/test00": "TEST00", "tests/voodoo1/test17": "TEST17",
              "tests/voodoo1/miro.3df": "MIRO.3DF"}
     try:
         data = subprocess.check_output(["bsdtar", "-xOf", tools, "DRIVERS/VOODOO/TOOLS.TGZ"],
                                        timeout=30)
+        (cd / "DRIVERS/VOODOO/TOOLS.TGZ").write_bytes(data)
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             for name, target in files.items():
                 member = archive.getmember("bebox-tools/3dfx-beos-ppc-1.0/" + name)
