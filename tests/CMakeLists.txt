@@ -107,6 +107,11 @@ function(blink_voodoo_guest_tests disk suffix release)
         LABELS "integration;media" TIMEOUT 420)
 endfunction()
 
+set(BLINK603_R4_TEST_DISK "" CACHE FILEPATH "BeOS R4 PowerPC disk for Voodoo tests")
+if(BLINK603_R4_TEST_DISK AND BLINK603_VOODOO_TEST_ISO)
+    blink_voodoo_guest_tests("${BLINK603_R4_TEST_DISK}" "_r4" R4)
+endif()
+
 if(BLINK603_TEST_DISK)
     if(NOT EXISTS "${BLINK603_TEST_DISK}" OR IS_DIRECTORY "${BLINK603_TEST_DISK}")
         message(FATAL_ERROR "BLINK603_TEST_DISK must point to an existing disk image")

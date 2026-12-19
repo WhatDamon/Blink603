@@ -57,7 +57,8 @@ sync
 TEAPOT = MOUNT + INSTALL + b"""cd /boot/var/tmp
 p=bebox-tools/3dfx-beos-ppc-1.0/opengl/demos
 mkdir -p "$p"
-gunzip -c /BLINK603_TOOLS/DRIVERS/VOODOO/TOOLS.TGZ | tar xf - "$p/"
+# R4 tar extracts only the directory entry when given a trailing slash.
+gunzip -c /BLINK603_TOOLS/DRIVERS/VOODOO/TOOLS.TGZ | tar xf - "$p/teapot" "$p/bw.rgb" "$p/tile.rgb"
 cd "$p"
 test -e /dev/3dfx_0
 sync
@@ -117,8 +118,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blink-voodoo-") as temp:
         work = Path(temp)
         shutil.copyfile(image, work / "boot.img")
-        if len(sys.argv) > 6:
-            release = sys.argv[6]
+        release = sys.argv[6] if len(sys.argv) > 6 else None
+        if release:
             run_guest(binary, work, ("-noconfig", "-bfsget", "boot.img",
                                      "beos/system/kernel_joe", "kernel"))
             require(release.encode("ascii") + b"\0" in (work / "kernel").read_bytes(),
@@ -144,7 +145,7 @@ def main():
             log = (work / "run.log").read_text(errors="replace")
             require(log.count("hle: restart\n") == 1, "Expected one reboot after driver installation")
             require(b"Kernel Debugging Land" not in (work / "serial").read_bytes(), "Guest panic")
-            check_desktop(read_frame(work / "desktop.ppm"))
+            check_desktop(read_frame(work / "desktop.ppm"), tracker_open=release == "R4")
         else:
             env.update(BEBOX_KEYS="20:1c:0.15,22:1c:0.15,26:1c:0.15,30:1c:0.15",
                        BEBOX_SHOT_VOODOO_FLIP="75-80")

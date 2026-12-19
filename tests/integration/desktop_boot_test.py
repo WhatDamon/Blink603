@@ -104,7 +104,7 @@ def read_frame(path):
     return pixels
 
 
-def check_desktop(pixels):
+def check_desktop(pixels, *, tracker_open=False):
     def colors(x0, y0, x1, y1):
         return {pixels[i:i + 3] for y in range(y0, y1)
                 for i in range((y * WIDTH + x0) * 3, (y * WIDTH + x1) * 3, 3)}
@@ -116,8 +116,9 @@ def check_desktop(pixels):
     deskbar = colors(520, 0, 640, 69)
     require(background < icons and len(icons - background) > 1, "desktop icons did not render")
     require(len(deskbar - background) > 1, "Deskbar did not render")
-    require(colors(161, 72, 478, 219) == background,
-            "boot dialogs did not close after scripted Enter")
+    # R4's installation volume opens a Tracker window on the left.
+    clear_area = (400, 72, 478, 219) if tracker_open else (161, 72, 478, 219)
+    require(colors(*clear_area) == background, "boot dialogs did not close after scripted Enter")
 
 
 def check_boot(work, mode):
