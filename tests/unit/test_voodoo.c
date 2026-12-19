@@ -167,9 +167,11 @@ static void test_programmed_video_clock(voodoo_state *v)
     put(v, 0x22c, 0x0520, 2);
     put(v, SWAP, 1, 2);
     voodoo_tick(v, 1, CLOCK_HZ, INIT_WRITE | PCI_FIFO, 2);
-    put(v, SWAP, 1, 2);
+    CHECK(v->front_buffer == 0);
     voodoo_tick(v, 75, CLOCK_HZ, INIT_WRITE | PCI_FIFO, 2);
     CHECK(v->front_buffer == 0);
+    voodoo_tick(v, 1, CLOCK_HZ, INIT_WRITE | PCI_FIFO, 2);
+    CHECK(v->front_buffer == 1);
 }
 
 static void test_mipmap_and_raster(voodoo_state *v)
@@ -313,6 +315,43 @@ static void test_register_dispatch(voodoo_state *v)
     CHECK(v->front_buffer == 1 && (get(v, 0) >> 28) == 0);
 }
 
+static void test_swap_timing(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, VIDEO_DIMENSIONS, (480u << 16) | 639, 2);
+    put(v, 0x224, (523u << 16) | 258, 2);
+    put(v, SWAP, 1, 2);
+    voodoo_tick(v, 1, 60000, 3, 2);
+    CHECK(v->front_buffer == 0 && (get(v, 0) & 64));
+    CHECK(get(v, 0x204) == 301);
+    voodoo_tick(v, 614, 60000, 3, 2);
+    CHECK(v->front_buffer == 1 && !(get(v, 0) & 64));
+    put(v, SWAP, 3, 2);
+    voodoo_tick(v, 2000, 60000, 3, 2);
+    CHECK(v->front_buffer == 0 && (get(v, 0) >> 28) == 0);
+
+    voodoo_reset(v);
+    put(v, FBI_INIT2, 0x810, 2);
+    put(v, FBZ_MODE, COLOR_WRITE | DRAW_BACK, 2);
+    put(v, CLIP_X, 2, 2);
+    put(v, CLIP_Y, 1, 2);
+    put(v, COLOR1, 0xff0000, 2);
+    put(v, FAST_FILL, 0, 2);
+    put(v, SWAP, 1, 2);
+    put(v, COLOR1, 0xff00, 2);
+    put(v, FAST_FILL, 0, 2);
+    CHECK(v->framebuffer[2048] == 0xf800 && v->framebuffer[4096] == 0x07e0);
+    CHECK(v->queue_count == 0 && v->front_buffer == 0);
+    put(v, SWAP, 1, 2);
+    put(v, COLOR1, 0xff, 2);
+    put(v, FAST_FILL, 0, 2);
+    CHECK((get(v, 0) >> 28) == 2);
+    advance_frame(v);
+    CHECK(v->front_buffer == 1 && v->framebuffer[0] == 0x001f);
+    advance_frame(v);
+    CHECK(v->front_buffer == 2 && get(v, LFB) == 0x07e007e0);
+}
+
 int main(void)
 {
     voodoo_state v = {
@@ -329,6 +368,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_swap_timing(&v);
         test_register_dispatch(&v);
         test_lfb_pipeline(&v);
         test_lfb_formats(&v);

@@ -207,10 +207,17 @@ static uint16_t rgb565(uint32_t mode, unsigned r, unsigned g, unsigned b,
     return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
+static unsigned back_buffer(const voodoo_state *v)
+{
+    const unsigned count = buffer_count(v);
+    const unsigned pending = count == 3 && v->retraces_to_swap;
+    return (v->front_buffer + 1 + pending) % count;
+}
+
 static unsigned draw_buffer(const voodoo_state *v, uint32_t mode)
 {
     return (mode & FBZ_DRAW_BUFFER_MASK) == FBZ_DRAW_BACK
-         ? (v->front_buffer + 1) % buffer_count(v) : v->front_buffer;
+         ? back_buffer(v) : v->front_buffer;
 }
 
 static void fastfill(voodoo_state *v)
@@ -908,7 +915,7 @@ static uint32_t lfb_read(const voodoo_state *v, uint32_t offset)
     const uint32_t mode = v->fbi[REG_LFB_MODE];
     const unsigned select = (mode >> 6) & 3;
     unsigned buffer = v->front_buffer;
-    if (select == 1) buffer = (buffer + 1) % buffer_count(v);
+    if (select == 1) buffer = back_buffer(v);
     if (select == 2) buffer = buffer_count(v);
     const unsigned pixel = lfb_pixel(v, offset, buffer);
     if (pixel >= VOODOO_FB_PIXELS - 1) return UINT32_MAX;
@@ -965,7 +972,7 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
 
     unsigned buffer = v->front_buffer;
     if (pipeline) buffer = draw_buffer(v, fbz);
-    else if ((mode & 0x30) == 0x10) buffer = (buffer + 1) % buffer_count(v);
+    else if ((mode & 0x30) == 0x10) buffer = back_buffer(v);
     const unsigned color_base = buffer_offset(v, buffer) + row * pitch + x;
     const unsigned aux_base = buffer_offset(v, buffer_count(v)) + row * pitch + x;
     /* Single RGB888 and ARGB8888 pixels ignore the word swap bit. */
@@ -1065,8 +1072,7 @@ static unsigned total_lines(const voodoo_state *v, unsigned visible)
 {
     const uint32_t vsync = v->fbi[REG_VSYNC];
     const unsigned sync = (vsync >> 16) & 0xfff;
-    /* Use the low byte of sync-on to calculate scanlines. */
-    const unsigned total = sync ? (vsync & 0xff) + sync
+    const unsigned total = sync ? (vsync & 0xfff) + sync
                                 : visible + ((v->fbi[REG_BACK_PORCH] >> 16) & 0xff) + 20;
     return total > visible ? total : visible + 45;
 }
@@ -1106,7 +1112,7 @@ uint32_t voodoo_status(const voodoo_state *v)
     const uint32_t fifo_free = v->queue_count < 0x10000
                             ? 0xffffu - (uint32_t)v->queue_count : 0;
     uint32_t status = v->queue_count <= 0xff00 ? 0x3fu : 0;
-    if (scanline(v, total) >= visible) status |= 0x40;
+    if (scanline(v, total) < visible) status |= 0x40;
     if (v->retraces_to_swap || v->queue_count) status |= 0x380;
     return status | v->front_buffer << 10 | fifo_free << 12 |
            (uint32_t)(pending > 7 ? 7 : pending) << 28;
@@ -1121,7 +1127,7 @@ static uint32_t register_read(const voodoo_state *v, unsigned reg, uint8_t init_
     case REG_VRETRACE: {
         const unsigned visible = visible_lines(v);
         const unsigned total = total_lines(v, visible);
-        return (total - visible + scanline(v, total)) % total;
+        return ((total - visible + scanline(v, total)) % total) & 0xfff;
     }
     case REG_FBI_INIT2:
         if (init_enable & 4) return v->dac_readback;
@@ -1195,8 +1201,10 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
     case REG_SWAP:
         if (value & 1)
             v->retraces_to_swap = ((value >> 1) & 0xff) + 1;
-        else
+        else {
+            v->retraces_to_swap = 0;
             swap_buffers(v);
+        }
         return;
     case REG_NOP:
         if (value & 1) memset(&v->fbi[REG_PIXELS_IN], 0, 5 * sizeof(uint32_t));
@@ -1348,33 +1356,48 @@ int voodoo_restore_queued_write(voodoo_state *v, uint32_t offset, uint32_t value
     return enqueue_write(v, (struct voodoo_write_entry){offset, value, mask});
 }
 
-void voodoo_tick(voodoo_state *v, unsigned clocks, unsigned clock_hz,
-                 uint8_t init_enable, unsigned tmu_count)
+static int swap_blocks(const voodoo_state *v, uint32_t offset)
 {
-    v->clocks += clocks;
-    if (v->clocks < v->next_retrace) return;
+    /* A third buffer can accept drawing until a second swap reaches the FIFO. */
+    return v->retraces_to_swap && (buffer_count(v) == 2 || is_swap(offset));
+}
 
-    /* Service the display at the first scheduler tick and then at each
-     * active-to-blanking boundary. */
-    const unsigned visible = visible_lines(v);
-    const unsigned total = total_lines(v, visible);
-    v->frame_period = video_frame_period(v, clock_hz, total);
-    if (!v->frame_period) return;
-    v->frame_start = v->clocks - v->clocks % v->frame_period;
-    v->next_retrace = v->frame_start + (uint64_t)visible * v->frame_period / total;
-    if (v->next_retrace <= v->clocks) v->next_retrace += v->frame_period;
-
+static void retrace(voodoo_state *v, uint8_t init_enable, unsigned tmu_count)
+{
     if (v->retraces_to_swap) {
         if (--v->retraces_to_swap) return;
         swap_buffers(v);
     }
-    while (v->queue_count && !v->retraces_to_swap) {
+    while (v->queue_count) {
         const struct voodoo_write_entry entry = v->queue[v->queue_head];
+        if (swap_blocks(v, entry.offset)) break;
         v->queue_head = (v->queue_head + 1) % v->queue_capacity;
         v->queue_count--;
         if (is_swap(entry.offset)) v->queued_swaps--;
         execute_write(v, entry, init_enable, tmu_count);
     }
+}
+
+void voodoo_tick(voodoo_state *v, unsigned clocks, unsigned clock_hz,
+                 uint8_t init_enable, unsigned tmu_count)
+{
+    const uint64_t end = v->clocks + clocks;
+    while (v->next_retrace <= end) {
+        const unsigned visible = visible_lines(v);
+        const unsigned total = total_lines(v, visible);
+        const unsigned period = video_frame_period(v, clock_hz, total);
+        if (!period) break;
+        if (v->next_retrace) {
+            v->clocks = v->next_retrace;
+            retrace(v, init_enable, tmu_count);
+        }
+        v->frame_period = period;
+        const uint64_t blank = ((uint64_t)visible * period + total - 1) / total;
+        v->frame_start = v->clocks - v->clocks % period;
+        v->next_retrace = v->frame_start + blank;
+        if (v->next_retrace <= v->clocks) v->next_retrace += period;
+    }
+    v->clocks = end;
 }
 
 uint32_t voodoo_read(const voodoo_state *v, uint32_t offset, unsigned size,
@@ -1418,7 +1441,7 @@ void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
             entry.value = reverse_bytes(entry.value, 4);
         entry.offset = register_address(v, offset);
     }
-    if ((v->retraces_to_swap || v->queue_count) &&
+    if ((swap_blocks(v, entry.offset) || v->queue_count) &&
         (init_enable & INIT_PCI_FIFO_ENABLE) && !immediate_register(offset))
         enqueue_write(v, entry);
     else
