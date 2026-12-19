@@ -923,7 +923,12 @@ static uint32_t lfb_read(const voodoo_state *v, uint32_t offset)
     if (select == 2) buffer = buffer_count(v);
     const unsigned pixel = lfb_pixel(v, offset, buffer);
     if (pixel >= VOODOO_FB_PIXELS - 1) return UINT32_MAX;
-    const uint32_t value = v->framebuffer[pixel] | (uint32_t)v->framebuffer[pixel + 1] << 16;
+    uint32_t value = v->framebuffer[pixel] | (uint32_t)v->framebuffer[pixel + 1] << 16;
+    if (select != 2 && (mode & (1u << 9))) {
+        /* Select BGR565 in both pixels before word and byte swapping. */
+        value = ((value & 0x001f001fu) << 11) | (value & 0x07e007e0u) |
+                ((value & 0xf800f800u) >> 11);
+    }
     return lfb_swizzle(value, mode >> 15);
 }
 

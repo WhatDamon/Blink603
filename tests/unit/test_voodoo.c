@@ -392,6 +392,22 @@ static void test_fifo_pressure(voodoo_state *v)
     CHECK(get(v, LFB) == 0x12345678 && get(v, COLOR1) == 63);
 }
 
+static void test_lfb_read_order(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, FBI_INIT2, 1 << 11, 2);
+    put(v, LFB, 0x07e0f800, 2);
+    put(v, LFB_MODE, 1 << 9, 2);
+    CHECK(get(v, LFB) == 0x07e0001f);
+    put(v, LFB_MODE, (3 << 9) | (1 << 15), 2);
+    CHECK(get(v, LFB) == 0x001f07e0);
+    put(v, LFB_MODE, (1 << 9) | (1 << 16), 2);
+    CHECK(get(v, LFB) == 0x1f00e007);
+    put(v, LFB_MODE, 15 | (2 << 6) | (1 << 9), 2);
+    put(v, LFB, 0x12345678, 2);
+    CHECK(get(v, LFB) == 0x12345678);
+}
+
 int main(void)
 {
     voodoo_state v = {
@@ -408,6 +424,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_lfb_read_order(&v);
         test_fifo_pressure(&v);
         test_swap_timing(&v);
         test_register_dispatch(&v);
