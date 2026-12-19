@@ -39,6 +39,7 @@ enum {
     REG_FBI_INIT2 = 0x218 / 4,
     REG_FBI_INIT3 = 0x21c / 4,
     REG_HSYNC = 0x220 / 4,
+    REG_CLUT = 0x228 / 4,
     REG_DAC = 0x22c / 4,
     REG_TMU_FIRST = 0x300 / 4,
     TMU_MODE = 0,
@@ -84,6 +85,8 @@ void voodoo_reset(voodoo_state *v)
     v->buffer_swapped_user = buffer_swapped_user;
     v->fbi[REG_FBI_INIT1] = 0xa0;
     v->fbi[REG_FBI_INIT2] = 0x4b000;
+    for (unsigned i = 0; i < 32; ++i) v->clut[i] = i * 0x080808u;
+    v->clut[32] = 0xffffff;
     v->dac_indexed[2] = 0x55;
     v->dac_indexed[14] = 0x71;
     v->dac_indexed[22] = 0x79;
@@ -96,6 +99,7 @@ static unsigned buffer_count(const voodoo_state *v)
 
 static void swap_buffers(voodoo_state *v)
 {
+    v->retraces_since_swap = 0;
     v->front_buffer = (v->front_buffer + 1) % buffer_count(v);
     if (v->buffer_swapped) v->buffer_swapped(v->buffer_swapped_user);
 }
@@ -131,6 +135,16 @@ int voodoo_display_mode(const voodoo_state *v, unsigned *width, unsigned *height
     return 0;
 }
 
+static uint32_t clut_channel(const voodoo_state *v, unsigned value, unsigned shift)
+{
+    if (!v->clut_programmed) return value << shift;
+    const unsigned index = value >> 3;
+    const unsigned weight = value & 7;
+    const unsigned a = (v->clut[index] >> shift) & 255;
+    const unsigned b = (v->clut[index + 1] >> shift) & 255;
+    return ((a * (8 - weight) + b * weight + 4) >> 3) << shift;
+}
+
 int voodoo_render(const voodoo_state *v, uint32_t *argb, size_t stride_px)
 {
     unsigned width, height;
@@ -139,14 +153,19 @@ int voodoo_render(const voodoo_state *v, uint32_t *argb, size_t stride_px)
     const unsigned pitch = stride(v);
     const uint16_t *front = v->framebuffer + buffer_offset(v, v->front_buffer);
     const int blank = (v->fbi[REG_FBI_INIT1] & FBI_VIDEO_BLANK) != 0;
+    uint32_t red[32], green[64], blue[32];
+    for (unsigned i = 0; i < 32; ++i) {
+        const unsigned value = (i << 3) | (i >> 2);
+        red[i] = clut_channel(v, value, 16);
+        blue[i] = clut_channel(v, value, 0);
+    }
+    for (unsigned i = 0; i < 64; ++i)
+        green[i] = clut_channel(v, (i << 2) | (i >> 4), 8);
     for (unsigned y = 0; y < height; y++) {
         for (unsigned x = 0; x < width; x++) {
-            const uint16_t pixel = blank ? 0 : front[y * pitch + x];
-            const unsigned r = pixel >> 11;
-            const unsigned g = (pixel >> 5) & 63;
-            const unsigned b = pixel & 31;
-            argb[y * stride_px + x] = 0xff000000u | ((r << 3 | r >> 2) << 16) |
-                ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+            const uint16_t pixel = front[y * pitch + x];
+            const uint32_t rgb = red[pixel >> 11] | green[(pixel >> 5) & 63] | blue[pixel & 31];
+            argb[y * stride_px + x] = 0xff000000u | (blank ? 0 : rgb);
         }
     }
     return 0;
@@ -1231,9 +1250,11 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
         fastfill(v);
         return;
     case REG_SWAP:
-        if (value & 1)
-            v->retraces_to_swap = ((value >> 1) & 0xff) + 1;
-        else {
+        if (value & 1) {
+            const unsigned interval = (value >> 1) & 0xff;
+            v->retraces_to_swap = interval > v->retraces_since_swap
+                                ? interval + 1 - v->retraces_since_swap : 1;
+        } else {
             v->retraces_to_swap = 0;
             swap_buffers(v);
         }
@@ -1250,6 +1271,7 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
                 v->queue_head = v->queue_count = v->queued_swaps = v->memory_entries = 0;
             if (value & FBI_GRAPHICS_RESET) {
                 v->retraces_to_swap = 0;
+                v->retraces_since_swap = 0;
                 memset(&v->fbi[REG_PIXELS_IN], 0, 5 * sizeof(uint32_t));
             }
         }
@@ -1259,6 +1281,14 @@ static void register_write(voodoo_state *v, uint32_t offset, uint32_t value,
             spill_pci_fifo(v);
         }
         return;
+    case REG_CLUT: {
+        const unsigned index = (value >> 24) & 63;
+        if (index <= 32 && !(v->fbi[REG_FBI_INIT1] & 0x100)) {
+            v->clut_programmed = 1;
+            v->clut[index] = value & 0xffffff;
+        }
+        return;
+    }
     case REG_DAC:
         dac_write(v, value);
         v->fbi[reg] = value;
@@ -1285,7 +1315,7 @@ static int immediate_register(uint32_t offset)
     case REG_FBI_INIT0: case REG_FBI_INIT1: case REG_FBI_INIT2:
     case REG_FBI_INIT3: case REG_FBI_INIT4:
     case REG_BACK_PORCH: case REG_VIDEO_DIMENSIONS: case REG_HSYNC: case REG_VSYNC:
-    case REG_DAC:
+    case REG_CLUT: case REG_DAC:
         return 1;
     default:
         return 0;
@@ -1425,6 +1455,7 @@ static int swap_blocks(const voodoo_state *v, uint32_t offset)
 
 static void retrace(voodoo_state *v, uint8_t init_enable, unsigned tmu_count)
 {
+    if (v->retraces_since_swap < 255) ++v->retraces_since_swap;
     if (v->retraces_to_swap) {
         if (--v->retraces_to_swap) return;
         swap_buffers(v);

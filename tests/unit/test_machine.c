@@ -962,6 +962,8 @@ static void test_voodoo_fifo_checkpoint(void)
     load(&m, program, 2);
     const ppc_bus bus = m.cpu.bus;
     m.pci.fn[m.voodoo_slot].cfg[0x40] = 3;
+    voodoo_tick(&m.voodoo, m.clock_hz / 60, m.clock_hz, 3, 2);
+    CHECK_EQ(bus.write(bus.user, 0xd1000228, 4, 0x56341207), 0);
     CHECK_EQ(bus.write(bus.user, 0xd1000128, 4, 0x01000000), 0);
     for (unsigned i = 0; i < 64; ++i)
         CHECK_EQ(bus.write(bus.user, 0xd1000148, 4, i + 1), 0);
@@ -984,6 +986,9 @@ static void test_voodoo_fifo_checkpoint(void)
         CHECK_EQ(machine_enable_voodoo(&m, info.tmu_count), 0);
         CHECK_EQ(native_state_load(file, &m, &info), 0);
         CHECK_EQ(m.voodoo.queue_count, 64);
+        CHECK_EQ(m.voodoo.retraces_since_swap, 1);
+        CHECK_EQ(m.voodoo.clut_programmed, 1);
+        CHECK_EQ(m.voodoo.clut[7], 0x123456);
         CHECK_EQ(m.cpu.pc, pc);
         m.slice_clocks = 4096;
         CHECK_EQ(machine_run(&m, m.clock_hz / 60), m.clock_hz / 60);
@@ -991,6 +996,50 @@ static void test_voodoo_fifo_checkpoint(void)
         CHECK_EQ(m.voodoo.front_buffer, 1);
         CHECK_EQ(m.cpu.gpr[5], 42);
         CHECK_EQ(voodoo_read(&m.voodoo, 0x148, 4, 3), 64);
+        machine_free(&m);
+    } else {
+        CHECK(0);
+    }
+    if (file) fclose(file);
+    unlink(path);
+}
+
+static void test_voodoo_triple_checkpoint(void)
+{
+    machine m;
+    if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); return; }
+    CHECK_EQ(machine_enable_voodoo(&m, 1), 0);
+    voodoo_state *v = &m.voodoo;
+    voodoo_write(v, 0x218, 4, 0x10080000, 3, 1); /* Three buffers, one page each */
+    voodoo_write(v, 0x128, 4, 0x01000000, 3, 1);
+    voodoo_write(v, 0x128, 4, 0x01000000, 3, 1);
+    voodoo_write(v, 0x148, 4, 0x01020304, 3, 1);
+    voodoo_write(v, 0x128, 4, 0x01000000, 3, 1);
+    voodoo_write(v, 0x148, 4, 0x05060708, 3, 1);
+    voodoo_tick(v, m.clock_hz / 60, m.clock_hz, 3, 1);
+    CHECK_EQ(v->front_buffer, 1);
+    CHECK_EQ(v->queue_count, 2);
+    CHECK_EQ(voodoo_read(v, 0x148, 4, 3), 0x01020304);
+    char path[] = "/tmp/blink603-triple.XXXXXX";
+    const int fd = mkstemp(path);
+    if (fd < 0) { CHECK(0); machine_free(&m); return; }
+    close(fd);
+    CHECK_EQ(native_state_save(path, &m), 0);
+    machine_free(&m);
+    FILE *file = fopen(path, "rb");
+    native_state_info info;
+    if (file && native_state_probe(file, &info) == 0 &&
+        machine_init(&m, info.ram_mb, NULL, 0) == 0) {
+        CHECK_EQ(machine_enable_voodoo(&m, info.tmu_count), 0);
+        CHECK_EQ(native_state_load(file, &m, &info), 0);
+        CHECK_EQ(voodoo_status(v) >> 28, 2);
+        voodoo_tick(v, m.clock_hz / 60, m.clock_hz, 3, 1);
+        CHECK_EQ(v->front_buffer, 2);
+        CHECK_EQ(voodoo_read(v, 0x148, 4, 3), 0x05060708);
+        CHECK_EQ(voodoo_status(v) >> 28, 1);
+        voodoo_tick(v, m.clock_hz / 60, m.clock_hz, 3, 1);
+        CHECK_EQ(v->front_buffer, 0);
+        CHECK_EQ(voodoo_status(v) >> 28, 0);
         machine_free(&m);
     } else {
         CHECK(0);
@@ -2364,6 +2413,7 @@ int main(void)
     test_front_panel_checkpoint();
     test_voodoo_fifo_checkpoint();
     test_voodoo_bus_wait();
+    test_voodoo_triple_checkpoint();
     test_kbc_timed_checkpoint();
     test_floppy_seek_checkpoint();
     test_floppy_media_checkpoint();

@@ -329,6 +329,14 @@ static void test_swap_timing(voodoo_state *v)
     put(v, SWAP, 3, 2);
     voodoo_tick(v, 2000, 60000, 3, 2);
     CHECK(v->front_buffer == 0 && (get(v, 0) >> 28) == 0);
+    /* Rendering already used two refresh periods. The next edge is enough. */
+    voodoo_tick(v, 2000, 60000, 3, 2);
+    put(v, SWAP, 3, 2);
+    CHECK(v->front_buffer == 0 && v->retraces_to_swap == 1);
+    voodoo_tick(v, 1000, 60000, 3, 2);
+    CHECK(v->front_buffer == 1);
+    put(v, SWAP, 3, 2);
+    CHECK(v->retraces_to_swap == 2);
 
     voodoo_reset(v);
     put(v, FBI_INIT2, 0x810, 2);
@@ -350,6 +358,31 @@ static void test_swap_timing(voodoo_state *v)
     CHECK(v->front_buffer == 1 && v->framebuffer[0] == 0x001f);
     advance_frame(v);
     CHECK(v->front_buffer == 2 && get(v, LFB) == 0x07e007e0);
+}
+
+static void test_clut(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, VIDEO_DIMENSIONS, (1 << 16) | 1, 2);
+    put(v, FBI_INIT0, 1, 2);
+    put(v, LFB, 0x0020f800, 2);
+    uint32_t pixels[2];
+    for (unsigned i = 0; i <= 32; ++i) put(v, 0x228, i << 24, 2);
+    CHECK(voodoo_render(v, pixels, 2) == 0);
+    CHECK(pixels[0] == 0xff000000 && pixels[1] == 0xff000000);
+    put(v, 0x228, 0x20f00000, 2);
+    put(v, 0x228, 0x01008000, 2);
+    put(v, 0x228, 0x00000011, 2);
+    put(v, 0x228, 0x3fffffff, 2);
+    CHECK(voodoo_render(v, pixels, 2) == 0);
+    CHECK(pixels[0] == 0xffd20011 && pixels[1] == 0xff004011);
+    CHECK(get(v, LFB) == 0x0020f800);
+    put(v, FBI_INIT1, 0x1a0, 2);
+    put(v, 0x228, 0x000000ff, 2);
+    put(v, FBI_INIT1, 0xa0, 2);
+    CHECK(voodoo_render(v, pixels, 2) == 0 && pixels[0] == 0xffd20011);
+    put(v, FBI_INIT1, 0x10a0, 2);
+    CHECK(voodoo_render(v, pixels, 2) == 0 && pixels[0] == 0xff000000);
 }
 
 static void test_fifo_pressure(voodoo_state *v)
@@ -438,6 +471,7 @@ int main(void)
         test_lfb_read_order(&v);
         test_fifo_pressure(&v);
         test_swap_timing(&v);
+        test_clut(&v);
         test_register_dispatch(&v);
         test_lfb_pipeline(&v);
         test_lfb_formats(&v);

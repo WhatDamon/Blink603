@@ -35,6 +35,9 @@ typedef struct voodoo_state {
     uint64_t clocks, frame_start, next_retrace;
     unsigned frame_period;
     unsigned retraces_to_swap;
+    uint8_t retraces_since_swap;
+    uint8_t clut_programmed;
+    uint32_t clut[33];
     size_t queue_head, queue_count, queue_capacity, queued_swaps;
     size_t memory_entries; /* Oldest writes have spilled from PCI to the memory FIFO. */
     struct voodoo_write_entry *queue;

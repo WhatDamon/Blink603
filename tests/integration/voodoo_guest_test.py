@@ -40,7 +40,7 @@ def check_frame(path, sample):
         return sum(pixel == (0, 0, 255) for pixel in
                    zip(pixels[::3], pixels[1::3], pixels[2::3])) > 300_000
 
-    # Check distinct regions of the Miro decal and its black surround.
+    # Check the Miro decal after Glide's 1.7 gamma correction.
     # Average over small patches to tolerate RGB565 dithering and filtering.
     def matches(x, y, target):
         offsets = [3 * (row * 640 + col)
@@ -48,8 +48,8 @@ def check_frame(path, sample):
         return all(abs(sum(pixels[i + channel] for i in offsets) / len(offsets) - value) <= 32
                    for channel, value in enumerate(target))
 
-    return (matches(270, 140, (184, 0, 0)) and matches(320, 285, (240, 170, 5))
-            and matches(320, 240, (12, 80, 77)) and matches(150, 240, (185, 210, 200))
+    return (matches(270, 140, (210, 0, 3)) and matches(320, 285, (249, 204, 6))
+            and matches(320, 240, (42, 128, 126)) and matches(150, 240, (215, 231, 227))
             and matches(95, 240, (0, 0, 0)) and matches(550, 240, (0, 0, 0)))
 
 
