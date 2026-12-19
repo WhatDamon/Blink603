@@ -24,6 +24,17 @@ adapter enabled. Select **1 TMU** or **2 TMUs** under **Voodoo accelerator**.
 After restarting BeOS, open **DIAGNOSE** and check that the Voodoo driver,
 `/dev/3dfx_0`, and the Glide library are present.
 
+Guest Tools 1.2.0 selects the experimental R3 driver on BeOS R3 and the
+upstream driver on R4, R4.5.2 and R5.0.3. R3 needs BeBox firmware and a
+full disc with the R3 binary or the Metrowerks tools in the guest.
+If an earlier Guest Tools disc installed the standard driver on R3,
+use **Remove** on the new disc before installing the R3 driver.
+
+For an installed Voodoo driver, choose **Update → Install** to install
+from the disc or **Update → Restore** to return to the previous installation.
+Updating keeps one backup. Removing Voodoo also deletes that backup.
+Restart BeOS after a change.
+
 Glide programs use the accelerator directly. To run a compatible BeOS
 OpenGL application with the Mesa driver, type `voodoo /path/to/application`
 in Terminal. If a program crashes and the display stays black, run
@@ -36,6 +47,9 @@ removal stops if an installed file has been replaced. Older Voodoo
 installations may need the full Guest Tools disc for file verification.
 
 ## Guest Daemon
+
+On R3 and R4.0, the Guest Daemon binary cannot start. Setup offers removal
+if an earlier disc installed it. Display drivers work independently.
 
 In **SETUP → Guest Daemon**, choose **Install**, then **Run / Startup →
 Running Now → Start Now**. **At Startup** controls future launches
