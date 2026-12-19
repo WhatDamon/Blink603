@@ -39,9 +39,18 @@ def check_frame(path, sample):
     if sample == "test00":
         return sum(pixel == (0, 0, 255) for pixel in
                    zip(pixels[::3], pixels[1::3], pixels[2::3])) > 300_000
-    colors = {(r, g, b) for r, g, b in zip(pixels[::3], pixels[1::3], pixels[2::3])
-              if max(r, g, b) - min(r, g, b) > 24}
-    return len(colors) > 256
+
+    # Check distinct regions of the Miro decal and its black surround.
+    # Average over small patches to tolerate RGB565 dithering and filtering.
+    def matches(x, y, target):
+        offsets = [3 * (row * 640 + col)
+                   for row in range(y - 3, y + 4) for col in range(x - 3, x + 4)]
+        return all(abs(sum(pixels[i + channel] for i in offsets) / len(offsets) - value) <= 32
+                   for channel, value in enumerate(target))
+
+    return (matches(270, 140, (184, 0, 0)) and matches(320, 285, (240, 170, 5))
+            and matches(320, 240, (12, 80, 77)) and matches(150, 240, (185, 210, 200))
+            and matches(95, 240, (0, 0, 0)) and matches(550, 240, (0, 0, 0)))
 
 
 def main():
@@ -67,10 +76,11 @@ def main():
         run_guest(binary, work, ("-noconfig", "-bfsget", "boot.img", "/var/tmp/vgfx.log", "guest.log"),
                   log="extract.log")
         guest_log = (work / "guest.log").read_text(errors="replace")
-        require("VOODOO_DEMO_COMPLETED" in guest_log, guest_log[-4096:])
+        require("VOODOO_DEMO_COMPLETED" in guest_log.splitlines(), guest_log[-4096:])
         # Glide swaps through black buffers during initialization.
-        require(any(check_frame(frame, sample) for frame in work.glob("frame.ppm.*")),
-                f"{sample} did not render the expected colors after initialization")
+        for flip in range(75, 81):
+            frame = work / f"frame.ppm.{flip}"
+            require(check_frame(frame, sample), f"{sample}: unexpected pixels at flip {flip}")
 
 
 if __name__ == "__main__":
