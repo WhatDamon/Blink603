@@ -248,6 +248,49 @@ static void test_lfb_formats(voodoo_state *v)
     CHECK(get(v, LFB) == 0x07e0f800);
 }
 
+static void test_lfb_pipeline(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, FBI_INIT1, 0x10, 2);
+    put(v, FBI_INIT2, 1 << 11, 2);
+    memset(v->framebuffer, 0, 8192 * sizeof(uint16_t));
+    uint16_t *aux = v->framebuffer + 4096;
+    put(v, CLIP_X, (1 << 16) | 3, 2);
+    put(v, CLIP_Y, (1 << 16) | 2, 2);
+    put(v, FBZ_MODE, CLIP | COLOR_WRITE | AUX_WRITE | ALPHA_PLANES, 2);
+    put(v, ZA_COLOR, 0x42000000, 2);
+    put(v, LFB_MODE, PIPELINE, 2);
+    for (unsigned y = 0; y < 3; ++y) {
+        put(v, LFB + y * 2048, 0xf800f800, 2);
+        put(v, LFB + y * 2048 + 4, 0xf800f800, 2);
+    }
+    CHECK(v->framebuffer[1] == 0 && v->framebuffer[129] == 0);
+    CHECK(v->framebuffer[64] == 0 && v->framebuffer[67] == 0);
+    CHECK(v->framebuffer[65] == 0xf800 && v->framebuffer[66] == 0xf800);
+    CHECK(aux[64] == 0 && aux[65] == 0x42 && aux[66] == 0x42 && aux[67] == 0);
+    CHECK(get(v, PIXELS_OUT) == 2);
+    put(v, FBZ_MODE, COLOR_WRITE | AUX_WRITE | ALPHA_MASK, 2);
+    put(v, LFB_MODE, PIPELINE | 5, 2);
+    put(v, LFB, 0x80ff0000, 2);
+    CHECK(v->framebuffer[0] == 0 && get(v, ALPHA_FAILURES) == 1);
+    put(v, LFB, 0x81ff0000, 2);
+    CHECK(v->framebuffer[0] == 0xf800 && get(v, ALPHA_FAILURES) == 1);
+    put(v, COLOR1, 0x0000ff00, 2);
+    put(v, ZA_COLOR, 0x01000000, 2);
+    put(v, LFB_MODE, PIPELINE | 15, 2);
+    put(v, LFB, 0x00120034, 2);
+    CHECK(get(v, LFB) == 0x07e007e0);
+    CHECK(aux[0] == 0x34 && aux[1] == 0x12);
+    voodoo_write(v, LFB + 2, 2, 0x5600, 3, 2);
+    CHECK(aux[0] == 0x34 && aux[1] == 0x56);
+    put(v, COUNTER_RESET, 1, 2);
+    put(v, FAST_FILL, 0, 2);
+    CHECK(get(v, PIXELS_OUT) == 2);
+    put(v, LFB_MODE, 0, 2);
+    put(v, LFB, 0xff00ff00, 2);
+    CHECK(get(v, PIXELS_OUT) == 4);
+}
+
 int main(void)
 {
     voodoo_state v = {
@@ -264,6 +307,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_lfb_pipeline(&v);
         test_lfb_formats(&v);
     }
     voodoo_reset(&v);

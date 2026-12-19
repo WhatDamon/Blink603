@@ -171,6 +171,7 @@ enum {
     FBZ_AUX_WRITE = 1u << 10,
     FBZ_DITHER_2X2 = 1u << 11,
     FBZ_STIPPLE_PATTERN = 1u << 12,
+    FBZ_ALPHA_MASK = 1u << 13,
     FBZ_DRAW_BUFFER_MASK = 3u << 14,
     FBZ_DRAW_BACK = 1u << 14,
     FBZ_DEPTH_BIAS = 1u << 16,
@@ -221,7 +222,7 @@ static void fastfill(voodoo_state *v)
     const unsigned bottom = v->fbi[REG_CLIP_Y] & 0x3ff;
     const unsigned pitch = stride(v);
     if (right > pitch) right = pitch;
-    if (left >= right || top >= bottom || !(mode & (FBZ_COLOR_WRITE | FBZ_AUX_WRITE)))
+    if (left >= right || top >= bottom)
         return;
 
     const unsigned buffers = buffer_count(v);
@@ -245,6 +246,7 @@ static void fastfill(voodoo_state *v)
         const unsigned row = (mode & FBZ_Y_INVERT) ? origin - y : y;
         if (row >= 1024) continue;
         const unsigned row_offset = row * pitch;
+        v->fbi[REG_PIXELS_OUT] += right - left;
         for (unsigned x = left; x < right; x++) {
             const unsigned color_pixel = color_base + row_offset + x;
             const unsigned aux_pixel = aux_base + row_offset + x;
@@ -691,12 +693,12 @@ static int stipple_passes(voodoo_state *v, uint32_t mode, unsigned x, unsigned y
     return high;
 }
 
-static void shade_fragment(voodoo_state *v, uint32_t mode, uint32_t iterated, uint32_t texel,
+static void shade_fragment(voodoo_state *v, uint32_t mode, uint32_t path,
+                           uint32_t iterated, uint32_t texel,
                            unsigned z, uint32_t fixed_z, unsigned depth, unsigned encoded_w,
                            unsigned w, unsigned color_pixel, unsigned aux_pixel,
                            unsigned x, unsigned y)
 {
-    const uint32_t path = v->fbi[REG_COLOR_PATH];
     const uint32_t sources[] = {iterated, texel, v->fbi[REG_COLOR1], 0};
     const uint32_t other_rgb = sources[path & 3];
     const unsigned other_alpha = sources[(path >> 2) & 3] >> 24;
@@ -707,7 +709,8 @@ static void shade_fragment(voodoo_state *v, uint32_t mode, uint32_t iterated, ui
 
     uint32_t color = fbi_combine(path, iterated, texel, v->fbi[REG_COLOR0], other_rgb, other_alpha, z, w);
     const uint32_t alpha_mode = v->fbi[REG_ALPHA_MODE];
-    if ((alpha_mode & 1) && !depth_passes((alpha_mode >> 1) & 7, color >> 24, alpha_mode >> 24)) {
+    if (((mode & FBZ_ALPHA_MASK) && !(color & 0x01000000u)) ||
+        ((alpha_mode & 1) && !depth_passes((alpha_mode >> 1) & 7, color >> 24, alpha_mode >> 24))) {
         v->fbi[REG_ALPHA_FAIL]++;
         return;
     }
@@ -747,6 +750,7 @@ static void draw_triangle(voodoo_state *v, unsigned tmu_count)
     const int use_w = use_w_depth || ((path >> 5 & 3) == 3);
 
     const unsigned pitch = stride(v);
+    const int origin = (int)(v->fbi[REG_FBI_INIT3] >> 22);
     int left = 0, right = (int)pitch, top = 0, bottom = 1024;
     if (mode & FBZ_CLIP) {
         left = (int)(v->fbi[REG_CLIP_X] >> 16) & 0x3ff;
@@ -754,6 +758,12 @@ static void draw_triangle(voodoo_state *v, unsigned tmu_count)
         if (right > clip_right) right = clip_right;
         top = (int)(v->fbi[REG_CLIP_Y] >> 16) & 0x3ff;
         bottom = (int)(v->fbi[REG_CLIP_Y] & 0x3ff);
+        if (mode & FBZ_Y_INVERT) {
+            /* Clip coordinates are always relative to the top of the display. */
+            const int first = origin + 1 - bottom;
+            bottom = origin + 1 - top;
+            top = first < 0 ? 0 : first;
+        }
     }
     int32_t min_y = v->vertex[0][1], max_y = min_y;
     for (unsigned i = 1; i < 3; i++) {
@@ -768,7 +778,6 @@ static void draw_triangle(voodoo_state *v, unsigned tmu_count)
 
     const unsigned color_base = buffer_offset(v, draw_buffer(v, mode));
     const unsigned aux_base = buffer_offset(v, buffer_count(v));
-    const unsigned origin = v->fbi[REG_FBI_INIT3] >> 22;
     struct texture_stage stages[2];
     for (unsigned unit = 0; unit < units; unit++) {
         const uint32_t *regs = v->tmu[unit];
@@ -859,7 +868,7 @@ static void draw_triangle(voodoo_state *v, unsigned tmu_count)
                     const uint32_t iterated = (clamp_fixed(interpolant[4], 255) << 24) |
                         (clamp_fixed(interpolant[0], 255) << 16) |
                         (clamp_fixed(interpolant[1], 255) << 8) | clamp_fixed(interpolant[2], 255);
-                    shade_fragment(v, mode, iterated, texel, z, interpolant[3], depth,
+                    shade_fragment(v, mode, path, iterated, texel, z, interpolant[3], depth,
                                    encoded_w, (unsigned)fmin(fmax(w, 0), 255),
                                    color_base + row_offset + x, aux_pixel, x, (unsigned)y);
                 } else {
@@ -973,7 +982,11 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
         const unsigned z = depth_present ? value >> (packed_depth ? 16 : shift) & 0xffff :
                                            v->fbi[REG_ZA_COLOR] & 0xffff;
         const uint32_t sample = paired || packed_depth ? value >> shift & 0xffff : value;
-        const uint32_t color = lfb_decode_color(format, order, sample);
+        if (!color_present && !depth_present) continue;
+        const int has_alpha = color_present && (format == 2 || format == 5 || format == 14);
+        uint32_t color = color_present ? lfb_decode_color(format, order, sample) : v->fbi[REG_COLOR1];
+        if (!has_alpha)
+            color = (color & 0xffffffu) | (v->fbi[REG_ZA_COLOR] & 0xff000000u);
         if (!pipeline) {
             if (color_present && color_pixel < VOODOO_FB_PIXELS) {
                 if (format == 0 && !(order & 1) && !(fbz & FBZ_DITHER)) {
@@ -985,20 +998,25 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
             }
             if (aux_pixel < VOODOO_FB_PIXELS) {
                 if (fbz & FBZ_ALPHA_PLANES) {
-                    if (color_present && (format == 2 || format == 5 || format == 14))
+                    if (has_alpha)
                         v->framebuffer[aux_pixel] = (uint16_t)(color >> 24);
                 } else if (depth_present) {
                     v->framebuffer[aux_pixel] = (uint16_t)z;
                 }
             }
+            v->fbi[REG_PIXELS_OUT]++;
             continue;
         }
-        if (!color_present) continue;
-        v->fbi[REG_PIXELS_IN]++;
+        if (fbz & FBZ_CLIP) {
+            const uint32_t horizontal = v->fbi[REG_CLIP_X];
+            const uint32_t vertical = v->fbi[REG_CLIP_Y];
+            if (x + lane < ((horizontal >> 16) & 1023) || x + lane >= (horizontal & 1023) ||
+                row < ((vertical >> 16) & 1023) || row >= (vertical & 1023)) continue;
+        }
         if (!stipple_passes(v, fbz, x + lane, y)) continue;
-        /* LFB fragments supply W=1.0, whose encoded depth is zero. */
-        const unsigned encoded_w = 0;
-        int depth = (int)(depth_present || !(fbz & FBZ_W_DEPTH) ? z : encoded_w);
+        const unsigned w = (mode & 0x4000) ? v->fbi[REG_ZA_COLOR] & 0xffff : z;
+        const unsigned encoded_w = w_depth(w / 65536.0);
+        int depth = (int)z;
         if (fbz & FBZ_DEPTH_BIAS) depth += signed_field(v->fbi[REG_ZA_COLOR], 16);
         if (depth < 0) depth = 0;
         if (depth > 0xffff) depth = 0xffff;
@@ -1008,7 +1026,8 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
             v->fbi[REG_DEPTH_FAIL]++;
             continue;
         }
-        shade_fragment(v, fbz, color, 0, z, z << 12, (unsigned)depth, encoded_w, 1,
+        /* LFB pixels already supply the combined color. */
+        shade_fragment(v, fbz, 0, color, 0, z, z << 12, (unsigned)depth, encoded_w, 0,
                        color_pixel, aux_pixel, x + lane, y);
     }
 }
