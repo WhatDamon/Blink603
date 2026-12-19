@@ -11,7 +11,9 @@ enum {
     CHROMA_FAILURES = 0x150, DEPTH_FAILURES = 0x154,
     VIDEO_DIMENSIONS = 0x20c, FBI_INIT0 = 0x210, FBI_INIT1 = 0x214,
     FBI_INIT2 = 0x218, TMU_MODE = 0x300, TMU_LOD = 0x304, TMU_BASE = 0x30c,
-    LFB = 0x400000, TEXTURE = 0x800000,
+    LFB_MODE = 0x114, ZA_COLOR = 0x130, PIXELS_OUT = 0x15c, ALPHA_FAILURES = 0x158,
+    LFB = 0x400000, TEXTURE = 0x800000, PIPELINE = 1 << 8,
+    ALPHA_PLANES = 1 << 18, ALPHA_MASK = 1 << 13,
     CLIP = 1, CHROMA_TEST = 1 << 1, DEPTH_TEST = 1 << 4, DEPTH_LESS = 1 << 5,
     COLOR_WRITE = 1 << 9, AUX_WRITE = 1 << 10, DRAW_BACK = 1 << 14,
     TEXTURE_SOURCE = (1 << 27) | 1, LOCAL_RGB = (1 << 12) | (1 << 18),
@@ -218,6 +220,34 @@ static void test_mipmap_and_raster(voodoo_state *v)
     CHECK(v->framebuffer[0] == 0x001f);
 }
 
+static void test_lfb_formats(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, FBI_INIT2, 1 << 11, 2);
+    uint16_t *aux = v->framebuffer + 4096;
+    put(v, FBZ_MODE, ALPHA_PLANES, 2);
+    for (unsigned format = 4; format <= 5; ++format) {
+        put(v, LFB_MODE, format | (1 << 11), 2);
+        aux[0] = 0x55;
+        put(v, LFB, 0x81ff0000, 2);
+        CHECK(v->framebuffer[0] == 0xf800);
+        CHECK(aux[0] == (format == 5 ? 0x81 : 0x55));
+    }
+    put(v, LFB_MODE, 2 | (2 << 9), 2); /* RGBA5551 */
+    put(v, LFB, 0x003ef801, 2);
+    CHECK(v->framebuffer[0] == 0xf800 && aux[0] == 255);
+    CHECK(v->framebuffer[1] == 0x001f && aux[1] == 0);
+    put(v, LFB_MODE, 14 | (3 << 9), 2); /* Depth + BGRA5551 */
+    put(v, LFB, 0x1234003f, 2);
+    CHECK(v->framebuffer[0] == 0xf800 && aux[0] == 255);
+    put(v, FBZ_MODE, 0, 2);
+    put(v, LFB, 0x1234003f, 2);
+    CHECK(aux[0] == 0x1234);
+    put(v, LFB_MODE, 1 | (2 << 9), 2);
+    put(v, LFB, 0x07c0f800, 2);
+    CHECK(get(v, LFB) == 0x07e0f800);
+}
+
 int main(void)
 {
     voodoo_state v = {
@@ -234,6 +264,7 @@ int main(void)
         test_programmed_video_clock(&v);
         memset(v.framebuffer, 0, VOODOO_FB_PIXELS * sizeof(uint16_t));
         test_mipmap_and_raster(&v);
+        test_lfb_formats(&v);
     }
     voodoo_reset(&v);
     free(v.texture_ram[1]);

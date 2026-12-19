@@ -917,6 +917,8 @@ static uint32_t lfb_decode_color(unsigned format, unsigned order, uint32_t value
         if (format == 5) alpha = value >> 24;
     } else {
         const int is565 = format == 0 || format == 12;
+        if (!is565 && (order & 2))
+            value = (value >> 1) | ((value & 1) << 15);
         red = expand_channel(value, is565 ? 11 : 10, 5);
         green = expand_channel(value, 5, is565 ? 6 : 5);
         blue = expand_channel(value, 0, 5);
@@ -955,8 +957,10 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
     else if ((mode & 0x30) == 0x10) buffer = (buffer + 1) % buffer_count(v);
     const unsigned color_base = buffer_offset(v, buffer) + row * pitch + x;
     const unsigned aux_base = buffer_offset(v, buffer_count(v)) + row * pitch + x;
-    value = lfb_swizzle(value, mode >> 11);
-    mask = lfb_swizzle(mask, mode >> 11);
+    /* Single RGB888 and ARGB8888 pixels ignore the word swap bit. */
+    const unsigned swap = (mode >> 11) & (paired || packed_depth ? 3u : 2u);
+    value = lfb_swizzle(value, swap);
+    mask = lfb_swizzle(mask, swap);
 
     for (unsigned lane = 0; lane < (paired ? 2u : 1u) && x + lane < pitch; lane++) {
         const unsigned shift = lane * 16;
@@ -969,17 +973,24 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
         const unsigned z = depth_present ? value >> (packed_depth ? 16 : shift) & 0xffff :
                                            v->fbi[REG_ZA_COLOR] & 0xffff;
         const uint32_t sample = paired || packed_depth ? value >> shift & 0xffff : value;
+        const uint32_t color = lfb_decode_color(format, order, sample);
         if (!pipeline) {
             if (color_present && color_pixel < VOODOO_FB_PIXELS) {
                 if (format == 0 && !(order & 1) && !(fbz & FBZ_DITHER)) {
                     v->framebuffer[color_pixel] = (uint16_t)sample;
                 } else {
-                    const uint32_t color = lfb_decode_color(format, order, sample);
                     v->framebuffer[color_pixel] = rgb565(fbz, color >> 16 & 255, color >> 8 & 255,
                                                        color & 255, x + lane, y);
                 }
             }
-            if (depth_present && aux_pixel < VOODOO_FB_PIXELS) v->framebuffer[aux_pixel] = (uint16_t)z;
+            if (aux_pixel < VOODOO_FB_PIXELS) {
+                if (fbz & FBZ_ALPHA_PLANES) {
+                    if (color_present && (format == 2 || format == 5 || format == 14))
+                        v->framebuffer[aux_pixel] = (uint16_t)(color >> 24);
+                } else if (depth_present) {
+                    v->framebuffer[aux_pixel] = (uint16_t)z;
+                }
+            }
             continue;
         }
         if (!color_present) continue;
@@ -997,7 +1008,6 @@ static void lfb_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t
             v->fbi[REG_DEPTH_FAIL]++;
             continue;
         }
-        const uint32_t color = lfb_decode_color(format, order, sample);
         shade_fragment(v, fbz, color, 0, z, z << 12, (unsigned)depth, encoded_w, 1,
                        color_pixel, aux_pixel, x + lane, y);
     }
