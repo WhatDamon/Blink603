@@ -82,13 +82,19 @@ if(BLINK603_VOODOO_TEST_ISO AND
     message(FATAL_ERROR "BLINK603_VOODOO_TEST_ISO must point to an existing ISO file")
 endif()
 
-function(blink_voodoo_guest_tests disk suffix)
+function(blink_voodoo_guest_tests disk suffix release)
     blink_integration_test(voodoo_guest_clear${suffix} voodoo_guest "${disk}"
-        "${BLINK603_VOODOO_TEST_ISO}" test00 -voodoo1tmu)
+        "${BLINK603_VOODOO_TEST_ISO}" test00 -voodoo1tmu "${release}")
     blink_integration_test(voodoo_guest_texture${suffix} voodoo_guest "${disk}"
-        "${BLINK603_VOODOO_TEST_ISO}" test17 -voodoo)
+        "${BLINK603_VOODOO_TEST_ISO}" test17 -voodoo "${release}")
     set_tests_properties(voodoo_guest_clear${suffix} voodoo_guest_texture${suffix} PROPERTIES
         LABELS "integration;media" TIMEOUT 240)
+    blink_integration_test(voodoo_guest_recovery${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" recovery -voodoo1tmu "${release}")
+    blink_integration_test(voodoo_guest_mesa${suffix} voodoo_guest "${disk}"
+        "${BLINK603_VOODOO_TEST_ISO}" teapot -voodoo "${release}")
+    set_tests_properties(voodoo_guest_recovery${suffix} voodoo_guest_mesa${suffix} PROPERTIES
+        LABELS "integration;media" TIMEOUT 420)
 endfunction()
 
 if(BLINK603_TEST_DISK)
@@ -112,7 +118,7 @@ if(BLINK603_TEST_DISK)
     set_tests_properties(guest_share PROPERTIES LABELS "integration;media" TIMEOUT 300)
 
     if(BLINK603_VOODOO_TEST_ISO)
-        blink_voodoo_guest_tests("${BLINK603_TEST_DISK}" "")
+        blink_voodoo_guest_tests("${BLINK603_TEST_DISK}" "" R4.5.2)
     endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SDL3_FOUND)
@@ -132,6 +138,6 @@ if(BLINK603_R503_TEST_DISK)
     blink_integration_test(desktop_r503 desktop_boot "${BLINK603_R503_TEST_DISK}" r503)
     set_tests_properties(desktop_r503 PROPERTIES LABELS "integration;media" TIMEOUT 300)
     if(BLINK603_VOODOO_TEST_ISO)
-        blink_voodoo_guest_tests("${BLINK603_R503_TEST_DISK}" "_r503")
+        blink_voodoo_guest_tests("${BLINK603_R503_TEST_DISK}" "_r503" R5.0.3)
     endif()
 endif()
