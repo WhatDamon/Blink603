@@ -8,6 +8,9 @@
 #define VOODOO_FB_PIXELS 0x00200000u
 #define VOODOO_TEXTURE_BYTES 0x00400000u
 #define VOODOO_FIFO_LIMIT 65536u
+/* A single PowerPC store-multiple can finish posting up to 128 bytes
+ * before the scheduler can stall the next instruction. */
+#define VOODOO_QUEUE_LIMIT (VOODOO_FIFO_LIMIT + 128u)
 #define VOODOO_FOG_FIRST_REG (0x160u / 4u)
 #define VOODOO_FOG_WORDS 32u
 
@@ -55,12 +58,14 @@ void voodoo_tick(voodoo_state *v, unsigned clocks, unsigned clock_hz,
                  uint8_t init_enable, unsigned tmu_count);
 /* Restore an already normalized FIFO entry, without executing it. */
 int voodoo_restore_queued_write(voodoo_state *v, uint32_t offset, uint32_t value, uint32_t mask);
-/* Bus values are in PowerPC byte order. */
+/* Bus values are in PowerPC byte order. The bus retries a pending LFB
+ * read before sampling the device. Status reads remain available. */
+int voodoo_read_pending(const voodoo_state *v, uint32_t offset, unsigned size);
 uint32_t voodoo_read(const voodoo_state *v, uint32_t offset, unsigned size,
                      uint8_t init_enable);
 uint32_t voodoo_status(const voodoo_state *v);
 int voodoo_fifo_full(const voodoo_state *v);
-void voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
-                  uint32_t value, uint8_t init_enable, unsigned tmu_count);
+int voodoo_write(voodoo_state *v, uint32_t offset, unsigned size,
+                 uint32_t value, uint8_t init_enable, unsigned tmu_count);
 
 #endif

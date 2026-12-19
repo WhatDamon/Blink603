@@ -623,6 +623,7 @@ static int mach_read(void *user, uint32_t ea, unsigned size, uint32_t *out)
     uint32_t voodoo_offset = 0;
     const pci_func *voodoo = mach_voodoo_decode(m, ea, &voodoo_offset);
     if (voodoo) {
+        if (voodoo_read_pending(&m->voodoo, voodoo_offset, size)) return PPC_BUS_RETRY;
         *out = voodoo_read(&m->voodoo, voodoo_offset, size, voodoo->cfg[0x40]);
         return 0;
     }
@@ -767,9 +768,8 @@ static int mach_bus_write(machine *m, uint32_t ea, unsigned size, uint32_t val, 
     uint32_t voodoo_offset = 0;
     const pci_func *voodoo = mach_voodoo_decode(m, ea, &voodoo_offset);
     if (voodoo) {
-        voodoo_write(&m->voodoo, voodoo_offset, size, val, voodoo->cfg[0x40],
-                     m->voodoo_tmu_count);
-        return 0;
+        return voodoo_write(&m->voodoo, voodoo_offset, size, val, voodoo->cfg[0x40],
+                            m->voodoo_tmu_count);
     }
     uint8_t *video = mach_bbvideo_decode(m, ea, size);
     if (video) {

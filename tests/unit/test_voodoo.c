@@ -360,8 +360,10 @@ static void test_fifo_pressure(voodoo_state *v)
     CHECK((get(v, 0) & 63) == 0);
     CHECK(((get(v, 0) >> 12) & 0xffff) == 0xffff);
     CHECK(get(v, COLOR1) == 0);
+    CHECK(voodoo_fifo_full(v));
+    advance_frame(v);
+    CHECK(get(v, COLOR1) == 64);
     put(v, COLOR1, 65, 2);
-    CHECK(v->queue_count <= 64);
     advance_frame(v);
     CHECK(get(v, COLOR1) == 65);
     CHECK((get(v, 0) & 63) == 63);
@@ -376,8 +378,10 @@ static void test_fifo_pressure(voodoo_state *v)
     CHECK(((get(v, 0) >> 12) & 0xffff) < 0xffff);
     for (unsigned i = 128; i < 65536; ++i) put(v, COLOR1, i, 2);
     CHECK(v->queue_count == 65536 && (get(v, 0) & 63) == 0);
-    CHECK(voodoo_restore_queued_write(v, COLOR1, 0, UINT32_MAX) != 0);
-    for (unsigned i = 65536; i <= (1u << 20); ++i) put(v, COLOR1, i, 2);
+    for (unsigned i = 65536; i <= (1u << 20); ++i) {
+        if (voodoo_fifo_full(v)) advance_frame(v);
+        put(v, COLOR1, i, 2);
+    }
     CHECK(v->queue_count <= 65536);
     advance_frame(v);
     CHECK(get(v, COLOR1) == (1u << 20));
@@ -390,6 +394,13 @@ static void test_fifo_pressure(voodoo_state *v)
     CHECK(!voodoo_fifo_full(v) && v->memory_entries == 48);
     advance_frame(v);
     CHECK(get(v, LFB) == 0x12345678 && get(v, COLOR1) == 63);
+
+    put(v, 0x200, (3 << 18) | (3 << 8) | (16 << 2), 2);
+    put(v, SWAP, 1, 2);
+    for (unsigned i = 0; i < 48; ++i) put(v, COLOR1, i, 2);
+    CHECK(((get(v, 0) >> 12) & 0xffff) == 512 - 48);
+    for (unsigned i = 48; i < 576; ++i) put(v, COLOR1, i, 2);
+    CHECK(voodoo_fifo_full(v) && ((get(v, 0) >> 12) & 0xffff) == 0);
 }
 
 static void test_lfb_read_order(voodoo_state *v)

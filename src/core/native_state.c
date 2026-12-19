@@ -431,9 +431,9 @@ static void video_state(stream *s, machine *m)
     U32(v->front_buffer); U64(v->clocks); U64(v->frame_start); U64(v->next_retrace);
     U32(v->frame_period); U32(v->retraces_to_swap); RAW(v->dac); RAW(v->dac_indexed);
     U32(v->dac_write_pos); U32(v->dac_read_pos); U8(v->dac_readback);
-    uint32_t fifo = v->queue_count <= VOODOO_FIFO_LIMIT ? (uint32_t)v->queue_count : UINT32_MAX;
+    uint32_t fifo = v->queue_count <= VOODOO_QUEUE_LIMIT ? (uint32_t)v->queue_count : UINT32_MAX;
     U32(fifo);
-    if (fifo > VOODOO_FIFO_LIMIT || v->front_buffer > 2 || v->retraces_to_swap > 256 ||
+    if (fifo > VOODOO_QUEUE_LIMIT || v->front_buffer > 2 || v->retraces_to_swap > 256 ||
         v->frame_start > v->clocks || !v->framebuffer) { s->failed = 1; return; }
     for (uint32_t i = 0; i < fifo && !s->failed; ++i) {
         struct voodoo_write_entry entry = {0};

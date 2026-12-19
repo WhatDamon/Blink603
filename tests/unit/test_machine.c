@@ -909,6 +909,49 @@ static void test_front_panel_cpu_activity(void)
     machine_free(&m);
 }
 
+static void test_voodoo_bus_wait(void)
+{
+    machine m;
+    if (machine_init(&m, 16, NULL, 0) != 0) { CHECK(0); return; }
+    CHECK_EQ(machine_enable_voodoo(&m, 2), 0);
+    CHECK_EQ(machine_pci_boot_init(&m), 0);
+    m.pci.fn[m.voodoo_slot].cfg[0x40] = 3;
+    const ppc_bus bus = m.cpu.bus;
+    const uint32_t program[] = {
+        0xbfc30000, /* stmw r30,0(r3) */
+        LWZ(4, 3, 0), LWZ(5, 3, 4), 0x48000000
+    };
+    load(&m, program, 4);
+    m.cpu.gpr[3] = 0xd1400000;
+    m.cpu.gpr[30] = 0x11223344;
+    m.cpu.gpr[31] = 0x55667788;
+    const uint32_t start = m.cpu.pc;
+    CHECK_EQ(bus.write(bus.user, 0xd1000128, 4, 0x03000000), 0);
+    for (unsigned i = 0; i < 63; ++i)
+        CHECK_EQ(bus.write(bus.user, 0xd1000148, 4, i), 0);
+    CHECK_EQ(machine_step(&m), 1);
+    CHECK_EQ(m.voodoo.front_buffer, 0);
+    CHECK_EQ(m.voodoo.retraces_to_swap, 2);
+    CHECK_EQ(m.cpu.pc, start + 4);
+    m.slice_clocks = 1000;
+    CHECK_EQ(machine_run(&m, m.clock_hz / 60), m.clock_hz / 60);
+    CHECK_EQ(m.voodoo.front_buffer, 0);
+    CHECK_EQ(machine_run(&m, m.clock_hz / 60), m.clock_hz / 60);
+    CHECK_EQ(m.cpu.gpr[4], 0x11223344);
+    CHECK_EQ(m.cpu.gpr[5], 0x55667788);
+
+    /* A read behind a single posted write waits even with free PCI slots. */
+    m.cpu.pc = start + 4;
+    CHECK_EQ(bus.write(bus.user, 0xd1000128, 4, 0x01000000), 0);
+    CHECK_EQ(bus.write(bus.user, 0xd1400000, 4, 0x89abcdef), 0);
+    CHECK_EQ(machine_step_sliced(&m, 2000), 2000);
+    CHECK_EQ(m.cpu.pc, start + 4);
+    CHECK_EQ(m.cpu.gpr[4], 0x11223344);
+    CHECK_EQ(machine_run(&m, m.clock_hz / 60), m.clock_hz / 60);
+    CHECK_EQ(m.cpu.gpr[4], 0x89abcdef);
+    machine_free(&m);
+}
+
 static void test_voodoo_fifo_checkpoint(void)
 {
     machine m;
@@ -2320,6 +2363,7 @@ int main(void)
     test_front_panel_cpu_activity();
     test_front_panel_checkpoint();
     test_voodoo_fifo_checkpoint();
+    test_voodoo_bus_wait();
     test_kbc_timed_checkpoint();
     test_floppy_seek_checkpoint();
     test_floppy_media_checkpoint();

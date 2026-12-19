@@ -76,7 +76,10 @@
 #define PPC_VEC_DSI          0x00001000u   /* Legacy data storage fault. */
 #define PPC_VEC_ISI          0x00001100u   /* Legacy instruction storage fault. */
 
-/* Memory callbacks return zero on success and nonzero on bus error.
+enum { PPC_BUS_RETRY = -3 };
+
+/* Memory callbacks return zero on success, PPC_BUS_RETRY for a pending
+ * data read, or another nonzero result on bus error.
  * Accesses are 1, 2 or 4 bytes, with values assembled in big-endian order. */
 struct ppc_state;
 typedef struct ppc_bus {
@@ -208,8 +211,8 @@ int ppc_dec_tick(ppc_state *s, uint32_t n);
 /* True when a latched decrementer interrupt can be delivered (MSR[EE] is set). */
 int ppc_dec_irq_pending(const ppc_state *s);
 
-/* Execute one step. Return 1 after execution or exception entry, or -1 for an
- * unhandled instruction. */
+/* Return 1 for execution, exception entry or a bus wait cycle, and -1 for
+ * an unhandled instruction. A pending load keeps the PC at the instruction. */
 int ppc_step(ppc_state *s);
 
 /* Resolve an already accessible address without invoking the bus, changing
