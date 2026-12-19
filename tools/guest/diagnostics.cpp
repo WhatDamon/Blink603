@@ -94,6 +94,7 @@ int main(int argc, char** argv)
     }
 
     char report[768];
+    struct stat voodoo;
     sprintf(report, "Blink603 Guest Diagnostics\n"
                     "Guest Tools disc: %s\n"
                     "Guest Daemon: %.63s %s\n\n"
@@ -101,10 +102,14 @@ int main(int argc, char** argv)
                     "Display mode: %s\n"
                     "bbvideo add-on file: %s\n"
                     "Voodoo driver file: %s\n"
+                    "Voodoo device (/dev/3dfx_0): %s\n"
+                    "Glide library: %s\n"
                     "BEBOXSHARE volume: %s",
             BLINK603_GUEST_TOOLS_DISC_ID, daemonVersion, daemon, release, display,
             DriverState("/boot/home/config/add-ons/app_server/bbvideo"),
             DriverState("/boot/home/config/add-ons/kernel/drivers/bin/thdfx"),
+            stat("/dev/3dfx_0", &voodoo) == 0 ? "Present" : "Missing",
+            DriverState("/boot/home/config/lib/lib3DfxGlide2X.so"),
             SharedDiskMounted() ? "Mounted" : "Not mounted");
 
     if (print) puts(report);
