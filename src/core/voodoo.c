@@ -1105,6 +1105,23 @@ static unsigned total_lines(const voodoo_state *v, unsigned visible)
     return total > visible ? total : visible + 45;
 }
 
+/* Scan line zero is the top of the image. The DAC sync pulse begins
+ * after the front porch and ends at the start of the back porch. */
+static unsigned sync_start(const voodoo_state *v, unsigned visible)
+{
+    const unsigned off = (v->fbi[REG_VSYNC] >> 16) & 0xfff;
+    const unsigned porch = (v->fbi[REG_BACK_PORCH] >> 16) & 255;
+    if (!(v->fbi[REG_VSYNC] & 0xfff) || off < visible + porch) return visible;
+    return off - porch;
+}
+
+static unsigned sync_end(const voodoo_state *v, unsigned total)
+{
+    const unsigned on = v->fbi[REG_VSYNC] & 0xfff;
+    const unsigned start = sync_start(v, visible_lines(v));
+    return on && start + on <= total ? start + on : total;
+}
+
 static unsigned video_frame_period(const voodoo_state *v, unsigned clock_hz, unsigned lines)
 {
     const unsigned hsync = v->fbi[REG_HSYNC];
@@ -1161,7 +1178,8 @@ uint32_t voodoo_status(const voodoo_state *v)
     const uint32_t fifo_free = capacity && free_entries < 0xffff ? free_entries : 0xffff;
     uint32_t status = voodoo_fifo_full(v) ? 0 : PCI_ENTRIES - (unsigned)pci_used;
     if (status > 63) status = 63;
-    if (scanline(v, total) < visible) status |= 0x40;
+    const unsigned line = scanline(v, total);
+    if (line < sync_start(v, visible) || line >= sync_end(v, total)) status |= 0x40;
     if (v->retraces_to_swap || v->queue_count) status |= 0x380;
     return status | v->front_buffer << 10 | fifo_free << 12 |
            (uint32_t)(pending > 7 ? 7 : pending) << 28;
@@ -1176,7 +1194,9 @@ static uint32_t register_read(const voodoo_state *v, unsigned reg, uint8_t init_
     case REG_VRETRACE: {
         const unsigned visible = visible_lines(v);
         const unsigned total = total_lines(v, visible);
-        return ((total - visible + scanline(v, total)) % total) & 0xfff;
+        const unsigned line = scanline(v, total);
+        if (line >= sync_start(v, visible) && line < sync_end(v, total)) return 0;
+        return ((total - sync_end(v, total) + line) % total) & 0xfff;
     }
     case REG_FBI_INIT2:
         if (init_enable & 4) return v->dac_readback;
@@ -1489,9 +1509,9 @@ void voodoo_tick(voodoo_state *v, unsigned clocks, unsigned clock_hz,
             retrace(v, init_enable, tmu_count);
         }
         v->frame_period = period;
-        const uint64_t blank = ((uint64_t)visible * period + total - 1) / total;
+        const uint64_t sync = ((uint64_t)sync_start(v, visible) * period + total - 1) / total;
         v->frame_start = v->clocks - v->clocks % period;
-        v->next_retrace = v->frame_start + blank;
+        v->next_retrace = v->frame_start + sync;
         if (v->next_retrace <= v->clocks) v->next_retrace += period;
     }
     v->clocks = end;

@@ -158,6 +158,7 @@ static void test_programmed_video_clock(voodoo_state *v)
     put(v, VIDEO_DIMENSIONS, (480u << 16) | 639, 2);
     put(v, 0x220, (776u << 16) | 64, 2);
     put(v, 0x224, (497u << 16) | 3, 2);
+    put(v, 0x208, 17u << 16, 2);
     /* ICS VCLK0, M=42, N=8, P=1, gives a pixel clock near 31.5 MHz. */
     put(v, 0x22c, 0x0650, 2);
     put(v, 0x22c, 0x0400, 2);
@@ -365,10 +366,11 @@ static void test_swap_timing(voodoo_state *v)
     voodoo_reset(v);
     put(v, VIDEO_DIMENSIONS, (480u << 16) | 639, 2);
     put(v, 0x224, (523u << 16) | 258, 2);
+    put(v, 0x208, 43u << 16, 2);
     put(v, SWAP, 1, 2);
     voodoo_tick(v, 1, 60000, 3, 2);
     CHECK(v->front_buffer == 0 && (get(v, 0) & 64));
-    CHECK(get(v, 0x204) == 301);
+    CHECK(get(v, 0x204) == 43);
     voodoo_tick(v, 614, 60000, 3, 2);
     CHECK(v->front_buffer == 1 && !(get(v, 0) & 64));
     put(v, SWAP, 3, 2);
@@ -403,6 +405,25 @@ static void test_swap_timing(voodoo_state *v)
     CHECK(v->front_buffer == 1 && v->framebuffer[0] == 0x001f);
     advance_frame(v);
     CHECK(v->front_buffer == 2 && get(v, LFB) == 0x07e007e0);
+}
+
+static void test_sync_pulse(voodoo_state *v)
+{
+    voodoo_reset(v);
+    put(v, VIDEO_DIMENSIONS, (480u << 16) | 639, 2);
+    put(v, 0x224, (523u << 16) | 2, 2);
+    put(v, 0x208, 25u << 16, 2);
+    put(v, SWAP, 1, 2);
+    /* At 31,500 clocks/s one tick spans one scan line. */
+    voodoo_tick(v, 497, 31500, 3, 2);
+    CHECK(v->front_buffer == 0 && (get(v, 0) & 64));
+    CHECK(get(v, 0x204) == 522);
+    voodoo_tick(v, 1, 31500, 3, 2);
+    CHECK(v->front_buffer == 1 && !(get(v, 0) & 64));
+    voodoo_tick(v, 1, 31500, 3, 2);
+    CHECK(!(get(v, 0) & 64));
+    voodoo_tick(v, 1, 31500, 3, 2);
+    CHECK((get(v, 0) & 64) && get(v, 0x204) == 0);
 }
 
 static void test_clut(voodoo_state *v)
@@ -517,6 +538,7 @@ int main(void)
         test_lfb_read_order(&v);
         test_fifo_pressure(&v);
         test_swap_timing(&v);
+        test_sync_pulse(&v);
         test_clut(&v);
         test_register_dispatch(&v);
         test_lfb_pipeline(&v);
