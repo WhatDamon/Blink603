@@ -71,15 +71,19 @@ def wait_for(child, ready, timeout):
     return True
 
 
-def patch_bootscript(image, script, start, end, replacement):
-    """Replace part of the uniquely stored Bootscript without changing its size."""
+def patch_bootscript(image, script, start, end, replacement, *, all_copies=False):
+    """Patch the Bootscript in place. R3 installation media contain duplicate copies."""
     require(bool(script) and 0 <= start <= end <= len(script)
             and len(replacement) <= end - start, "Bootscript patch does not fit")
     with image.open("r+b") as image_file, mmap.mmap(image_file.fileno(), 0) as disk:
         offset = disk.find(script)
-        require(offset >= 0 and disk.rfind(script) == offset,
-                "expected one contiguous copy of Bootscript in the image")
-        disk[offset + start:offset + end] = replacement.ljust(end - start, b" ")
+        require(offset >= 0 and (all_copies or disk.rfind(script) == offset),
+                "missing or ambiguous Bootscript in the image")
+        while offset >= 0:
+            disk[offset + start:offset + end] = replacement.ljust(end - start, b" ")
+            if not all_copies:
+                break
+            offset = disk.find(script, offset + len(script))
 
 
 def guest_environment():

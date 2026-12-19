@@ -134,12 +134,30 @@ To run media checks, use disposable copies of installed guest disks.
 | BeOS R5.0.3 PowerPC | CMake `-DBLINK603_R503_TEST_DISK=/path/to/disk.img` | `-R '^desktop_r503$'` |
 | Hobbit | Environment `BLINK603_HOBBIT_TEST_DISK=/path/to/disk.img` | `-R '^hobbit$'` |
 
-To check Voodoo Graphics, point `BLINK603_VOODOO_TEST_ISO` at a full Guest
+To check Voodoo Graphics on R4.5.2 or R5.0.3, point `BLINK603_VOODOO_TEST_ISO` at a full Guest
 Tools disc and set the disk option for each BeOS release you want to test.
 Use a guest disk with the stock Bootscript and no Voodoo driver installed.
 Run `ctest --preset dev -R '^voodoo_guest_'`. The checks cover Glide clear
 and texture rendering, desktop recovery with `glidereset` after a forced
 application exit, and Mesa animation across suspend and resume.
+
+For the experimental R3 PowerPC driver, configure with the full Guest Tools
+ISO and the original R3 hybrid CD. The host needs `bsdtar` and either
+`hdiutil` on macOS or `xorriso` on Linux.
+
+```sh
+cmake --preset dev -DBLINK603_R3_TEST_CD=/path/to/BeOS_3.iso \
+  -DBLINK603_R3_TEST_ROM=/path/to/bebox \
+  -DBLINK603_VOODOO_TEST_ISO=/path/to/Blink603-Guest-Tools.iso
+cmake --build --preset dev
+ctest --preset dev -R '^voodoo_r3_' --output-on-failure
+```
+
+Each test extracts a writable PPC volume and the R3 boot main from the CD,
+boots with the BeBox firmware, and compiles `tools/guest/r3/thdfx.c` inside
+R3. After reboot it checks exclusive access, ioctl buffers, Glide clear and
+texture pixels, and device reuse after a forced exit. The tests exercise
+one and two TMUs in separate temporary guests.
 
 ## Troubleshooting
 

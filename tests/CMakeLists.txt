@@ -82,6 +82,16 @@ if(BLINK603_VOODOO_TEST_ISO AND
     message(FATAL_ERROR "BLINK603_VOODOO_TEST_ISO must point to an existing ISO file")
 endif()
 
+set(BLINK603_R3_TEST_CD "" CACHE FILEPATH "BeOS R3 hybrid installation CD")
+set(BLINK603_R3_TEST_ROM "" CACHE PATH "BeBox firmware directory for R3 tests")
+if(BLINK603_R3_TEST_CD AND BLINK603_R3_TEST_ROM AND BLINK603_VOODOO_TEST_ISO)
+    set(r3_media "${BLINK603_R3_TEST_CD}" "${BLINK603_R3_TEST_ROM}" "${BLINK603_VOODOO_TEST_ISO}")
+    blink_integration_test(voodoo_r3_1tmu voodoo_r3 ${r3_media} -voodoo1tmu)
+    blink_integration_test(voodoo_r3_2tmu voodoo_r3 ${r3_media} -voodoo)
+    set_tests_properties(voodoo_r3_1tmu voodoo_r3_2tmu PROPERTIES
+        TIMEOUT 1050 LABELS "integration;media")
+endif()
+
 function(blink_voodoo_guest_tests disk suffix release)
     blink_integration_test(voodoo_guest_clear${suffix} voodoo_guest "${disk}"
         "${BLINK603_VOODOO_TEST_ISO}" test00 -voodoo1tmu "${release}")
