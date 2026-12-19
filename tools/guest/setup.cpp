@@ -145,7 +145,8 @@ int main()
         if (voodooInstalled) {
             if (Alert("Remove the installed Voodoo driver?", "Cancel", "Remove") != 1) return 0;
         } else {
-            if (Alert("Voodoo is experimental. Compatibility varies by BeOS release and application.",
+            if (Alert("Install Voodoo Graphics for Glide and Mesa 3D?\n\n"
+                      "After shutdown, enable the Voodoo accelerator and keep your desktop display adapter.",
                       "Cancel", "Install") != 1) return 0;
         }
         const bool ok = RunInstaller(command, voodooInstalled ? " voodoo --remove" : " voodoo",

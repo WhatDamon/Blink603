@@ -19,6 +19,16 @@ installation, shut down BeOS and select **bbvideo** as the display adapter or
 enable the **Voodoo accelerator** before booting. Choose a bbvideo preset
 in **Preferences → Screen**. [Driver compatibility](COMPATIBILITY.md#guest-tools)
 
+For full-screen 3D, use a full Guest Tools disc and keep your desktop
+adapter enabled. Select **1 TMU** or **2 TMUs** under **Voodoo accelerator**.
+After restarting BeOS, open **DIAGNOSE** and check that the Voodoo driver,
+`/dev/3dfx_0`, and the Glide library are present.
+
+Glide programs use the accelerator directly. To run a compatible BeOS
+OpenGL application with the Mesa driver, type `voodoo /path/to/application`
+in Terminal. If a program crashes and the display stays black, run
+`glidereset` in Terminal to switch back to the desktop.
+
 Use **Update** or **Restore** for bbvideo. Restore any available backup
 before removing the Guest Tools copy. After **Remove**, select a working
 display adapter for bbvideo or disable Voodoo before the next boot. Voodoo
@@ -47,5 +57,6 @@ The daemon needs serial port 2 with no host backend assigned. Open
 ## Diagnose the guest
 
 Open **DIAGNOSE** on the disc to see the BeOS release, active display mode,
-driver file presence, and whether **BEBOXSHARE** is mounted. For Terminal
-commands, open `README.TXT` on the disc.
+driver files, Voodoo device, Glide library, and whether **BEBOXSHARE** is
+mounted. After removing Voodoo, BeOS can keep the device listed until
+shutdown. For Terminal commands, open `README.TXT` on the disc.
