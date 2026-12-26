@@ -1061,6 +1061,20 @@ int machine_attach_floppy(machine *m, const char *path)
     return 0;
 }
 
+static int mach_attach_ide_view(machine *m, int idx, const char *path)
+{
+    bebox_disk *dk = &m->ide_media[idx];
+    if (dk->blocks > (UINT64_C(1) << 28)) {
+        fprintf(stderr, "ide: %s exceeds the 128 GiB LBA28 limit\n", path);
+        bebox_disk_close(dk);
+        return MACHINE_IDE_TOO_LARGE;
+    }
+    ide_reset(&m->ide[idx]);
+    ide_attach(&m->ide[idx], dk);
+    m->ide_selected = !m->ide[0].present && m->ide[1].present;
+    return 0;
+}
+
 int machine_attach_ide_cd(machine *m, int idx, const char *path,
                           uint64_t cd_offset)
 {
@@ -1086,10 +1100,7 @@ int machine_attach_ide_cd(machine *m, int idx, const char *path,
     fprintf(stderr, "ide: drive %d: CD image %s as read-only disk, %llu sectors from sector %llu\n",
             idx, path, (unsigned long long)dk->blocks, (unsigned long long)cd_offset);
 
-    ide_reset(&m->ide[idx]);
-    ide_attach(&m->ide[idx], dk);
-    m->ide_selected = !m->ide[0].present && m->ide[1].present;
-    return 0;
+    return mach_attach_ide_view(m, idx, path);
 }
 
 int machine_attach_ide(machine *m, int idx, const char *path)
@@ -1103,16 +1114,11 @@ int machine_attach_ide(machine *m, int idx, const char *path)
         return dk->in_use ? MACHINE_MEDIA_IN_USE : -1;
     }
 
-    const unsigned ssz = dk->block_size ? dk->block_size : 512u;
     fprintf(stderr, "ide: drive %d: %s, %llu sectors (%u MB)\n", idx, path,
             (unsigned long long)dk->blocks,
             (unsigned)((dk->size_bytes / (1024 * 1024))));
-    (void)ssz;
 
-    ide_reset(&m->ide[idx]);
-    ide_attach(&m->ide[idx], dk);
-    m->ide_selected = !m->ide[0].present && m->ide[1].present;
-    return 0;
+    return mach_attach_ide_view(m, idx, path);
 }
 
 int machine_enable_net(machine *m)

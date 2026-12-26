@@ -2661,6 +2661,11 @@ cold_boot:
         const int result = i == 0 && opt.cdide && *opt.cdide
             ? machine_attach_ide_cd(&m, i, opt.cdide, (uint64_t)opt.cdoffset)
             : machine_attach_ide(&m, i, opt.hd[i]);
+        if (result == MACHINE_IDE_TOO_LARGE && !resume && !hardware_trial) {
+            bebox_report_startup("The IDE disk exceeds the 128 GiB limit.");
+            machine_free(&m);
+            goto cold_boot_failed;
+        }
         if (result != 0) { media_error = 1; failed_media = i == 0 && opt.cdide ? opt.cdide : opt.hd[i]; }
         if (result == MACHINE_MEDIA_IN_USE) media_in_use = 1;
     }

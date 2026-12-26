@@ -503,6 +503,35 @@ static void test_ram_rounding(void)
     }
 }
 
+static void test_ide_capacity(void)
+{
+    char path[] = "/tmp/bebox_capacity_XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    machine m;
+    CHECK(machine_init(&m, 16, NULL, 0) == 0);
+    const off_t limit = (off_t)1 << 37;
+    CHECK(ftruncate(fd, limit + 2048) == 0);
+    CHECK_EQ(machine_attach_ide_cd(&m, 0, path, 0), MACHINE_IDE_TOO_LARGE);
+    CHECK(!m.ide[0].present && !m.ide_media[0].fh);
+    machine_free(&m);
+    CHECK(machine_init(&m, 16, NULL, 0) == 0);
+    CHECK_EQ(machine_attach_ide_cd(&m, 0, path, 4), 0);
+    machine_free(&m);
+    CHECK(machine_init(&m, 16, NULL, 0) == 0);
+    CHECK(ftruncate(fd, limit + 512) == 0);
+    CHECK_EQ(machine_attach_ide(&m, 0, path), MACHINE_IDE_TOO_LARGE);
+    CHECK(!m.ide[0].present && !m.ide_media[0].fh);
+    machine_free(&m);
+    CHECK(ftruncate(fd, limit) == 0);
+    close(fd);
+    CHECK(machine_init(&m, 16, NULL, 0) == 0);
+    CHECK(machine_attach_ide(&m, 0, path) == 0);
+    machine_free(&m);
+    unlink(path);
+}
+
 static void test_ide_end_to_end(void)
 {
     char path[] = "/tmp/bebox_mach_XXXXXX";
@@ -2404,6 +2433,7 @@ int main(void)
     test_reset();
     test_cpu_model_pvr();
     test_ram_rounding();
+    test_ide_capacity();
     test_ide_end_to_end();
     test_ide_fast_slice();
     test_smp_reservation();

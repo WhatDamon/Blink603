@@ -219,7 +219,7 @@ int  machine_init(machine *m, unsigned ram_mb, const void *rom, size_t rom_len);
 /* Select the processor version and clock for both CPUs before starting the machine. */
 void machine_set_cpu_model(machine *m, int cpu_603e);
 
-enum { MACHINE_MEDIA_IN_USE = -2 };
+enum { MACHINE_MEDIA_IN_USE = -2, MACHINE_IDE_TOO_LARGE = -3 };
 
 /* Attach IDE media at index 0 (master) or 1 (slave). Pass NULL to detach. */
 int  machine_attach_ide(machine *m, int idx, const char *path);

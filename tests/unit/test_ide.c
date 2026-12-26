@@ -276,6 +276,7 @@ static void test_cmd_identify(void)
     CHECK_EQ(d.remaining, 0);
     CHECK_EQ(d.buf[0], 0x40);
     CHECK_EQ(d.buf[120], 4);
+    CHECK_EQ(d.buf[167] & 0xd0, 0x50);
     CHECK(memcmp(d.buf + 54, "EBOB XMELUTADED SI K", 20) == 0);
     for (unsigned i = 0; i < 512; i++) {
         uint8_t byte;
@@ -286,7 +287,7 @@ static void test_cmd_identify(void)
     bebox_disk_close(&fm.m);
 }
 
-/* The original leaves the error bit clear for an unsupported command. */
+/* The original leaves ERR clear for a probe of an empty slot. */
 
 static void test_bad_command(void)
 {
@@ -299,6 +300,83 @@ static void test_bad_command(void)
     CHECK_EQ(d.status, 0x50);
     CHECK_EQ(d.error, 0x00);
     CHECK_EQ(d.remaining, 0);
+}
+
+static void test_attached_command_completion(void)
+{
+    uint8_t sector[512] = {0};
+    bebox_disk media;
+    CHECK_EQ(bebox_disk_open_writable_memory(&media, "pio", sector, sizeof sector), 0);
+    ide_dev d;
+    ide_reset(&d);
+    ide_attach(&d, &media);
+    /* Exercise the entire command byte, including DMA, PACKET and LBA48.
+     * Commands with their own data, mode or flush tests are covered separately. */
+    for (unsigned op = 0; op <= 0xff; ++op) {
+        switch (op) {
+        case 0x20: case 0x21: case 0x30: case 0x31:
+        case 0xc4: case 0xc5: case 0xc6: case 0xe7: case 0xec: case 0xef:
+            continue;
+        }
+        ide_io_write(&d, 0x1f7, 0xec, 0);
+        uint8_t status;
+        ide_io_read(&d, 0x1f7, &status, 0);
+        ide_io_write(&d, 0x1f7, op, 0);
+        CHECK_EQ(d.status, 0x51);
+        CHECK_EQ(d.error, 4);
+        CHECK_EQ(d.irq_pending, 1);
+        CHECK_EQ(d.buf_len, 0);
+        CHECK_EQ(d.remaining, 0);
+    }
+    for (unsigned mode = 0; mode <= 255; ++mode) {
+        const int pio = mode < 2 || (mode >= 8 && mode <= 10);
+        ide_io_write(&d, 0x1f1, 3, 0);
+        ide_io_write(&d, 0x1f2, mode, 0);
+        ide_io_write(&d, 0x1f7, 0xef, 0);
+        CHECK_EQ(d.status, pio ? 0x50 : 0x51);
+        CHECK_EQ(d.error, pio ? 0 : 4);
+    }
+    ide_io_write(&d, IDE_DEVCTL_PORT, 2, 0);
+    ide_io_write(&d, 0x1f1, 2, 0);
+    ide_io_write(&d, 0x1f7, 0xef, 0);
+    CHECK_EQ(d.error, 4);
+    CHECK_EQ(d.irq_pending, 0);
+    bebox_disk_close(&media);
+}
+
+static void test_flush_cache(void)
+{
+    fake_media fm;
+    if (make_media(&fm, 2, 0) != 0) { CHECK(0); return; }
+    unlink(fm.m.path);
+    ide_dev d;
+    ide_reset(&d);
+    ide_attach(&d, &fm.m);
+    ide_io_write(&d, 0x1f7, 0xe7, 0);
+    CHECK_EQ(d.status, 0x50);
+    CHECK_EQ(d.error, 0);
+    CHECK_EQ(d.irq_pending, 1);
+    ide_io_write(&d, IDE_DEVCTL_PORT, 2, 0);
+    ide_io_write(&d, 0x1f7, 0xe7, 0);
+    CHECK_EQ(d.irq_pending, 0);
+    bebox_disk_close(&fm.m);
+
+    /* A pipe accepts buffered output but cannot sync it to a disk. */
+    int fds[2];
+    if (pipe(fds) != 0) { CHECK(0); return; }
+    FILE *sink = fdopen(fds[1], "wb");
+    CHECK(sink != NULL);
+    if (sink) {
+        bebox_disk disk = {.fh = sink, .kind = BEBOX_MEDIA_DISK};
+        ide_attach(&d, &disk);
+        ide_io_write(&d, IDE_DEVCTL_PORT, 0, 0);
+        ide_io_write(&d, 0x1f7, 0xe7, 0);
+        CHECK_EQ(d.status, 0x51);
+        CHECK_EQ(d.error, 4);
+        CHECK_EQ(d.irq_pending, 1);
+        bebox_disk_close(&disk);
+    } else close(fds[1]);
+    close(fds[0]);
 }
 
 static void test_no_media(void)
@@ -435,6 +513,8 @@ int main(void)
     test_cmd_identify();
     test_task_file_address();
     test_bad_command();
+    test_flush_cache();
+    test_attached_command_completion();
     test_no_media();
     test_foreign_ports();
     test_cmd_write();

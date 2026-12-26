@@ -180,6 +180,17 @@ static void ide_identify(ide_dev *d)
     identify_word(d, 60, (uint16_t)sectors);
     identify_word(d, 61, (uint16_t)(sectors >> 16));
     identify_word(d, 80, 6);
+    if (bebox_disk_writable(disk) && disk->fh)
+        identify_word(d, 83, 0x5000); /* Valid command set, FLUSH CACHE. */
+}
+
+static void ide_complete(ide_dev *d, int success)
+{
+    d->remaining = 0;
+    d->buf_pos = d->buf_len = 0;
+    d->error = success ? 0 : 4; /* ABRT */
+    d->status = success ? 0x50 : 0x51;
+    d->irq_pending = !(d->devctl & 2);
 }
 
 static void ide_execute(ide_dev *d, uint8_t cmd, uint32_t pc)
@@ -202,21 +213,14 @@ static void ide_execute(ide_dev *d, uint8_t cmd, uint32_t pc)
     case 0xc6: /* SET MULTIPLE MODE */
         if (d->count <= IDE_MAX_MULTIPLE && (d->count & (d->count - 1)) == 0) {
             d->multiple_sectors = d->count;
-            d->status = 0x50;
-            d->remaining = 0;
-            d->buf_pos = d->buf_len = 0;
-            d->irq_pending = !(d->devctl & 2);
+            ide_complete(d, 1);
             break;
         }
         /* fall through */
     case IDE_CMD_READ_MULTIPLE:
     case IDE_CMD_WRITE_MULTIPLE:
         if (cmd == 0xc6 || !d->present || !d->multiple_sectors) {
-            d->remaining = 0;
-            d->buf_pos = d->buf_len = 0;
-            d->status = 0x51;
-            d->error = 4;
-            d->irq_pending = !(d->devctl & 2);
+            ide_complete(d, 0);
             break;
         }
         d->remaining = (int)count;
@@ -245,6 +249,15 @@ static void ide_execute(ide_dev *d, uint8_t cmd, uint32_t pc)
         d->irq_pending = !(d->devctl & 2);
         break;
 
+    case IDE_CMD_FLUSH_CACHE:
+        ide_complete(d, d->present && bebox_disk_sync(d->disk) == 0);
+        break;
+
+    case 0xef: /* SET FEATURES: select default PIO or PIO 0 through 2. */
+        ide_complete(d, d->present && d->error == 3 &&
+                        (d->count <= 1 || (d->count >= 8 && d->count <= 10)));
+        break;
+
     case IDE_CMD_IDENTIFY:
         d->remaining = 0;
         ide_identify(d);
@@ -255,18 +268,18 @@ static void ide_execute(ide_dev *d, uint8_t cmd, uint32_t pc)
         break;
 
     case 0xa1: /* The emulated ATA slot does not provide ATAPI IDENTIFY. */
-        d->remaining = 0;
-        d->buf_len = d->buf_pos = 0;
-        d->status = 0x51;
-        d->error = 4;
-        d->irq_pending = !(d->devctl & 2);
+        ide_complete(d, 0);
         break;
 
     default:
-        /* Unsupported commands leave the status at 0x50 without setting ERR. */
-        d->remaining = 0;
-        d->status = 0x50;
-        d->error  = 0x00;
+        if (d->present) {
+            ide_complete(d, 0);
+        } else {
+            /* Preserve empty-slot probe readback without raising an IRQ. */
+            d->remaining = 0;
+            d->status = 0x50;
+            d->error = 0;
+        }
         if (d->log_count < IDE_LOG_MAX) {
             d->log_count++;
             fprintf(stderr, "ide: unsupported command %02x\n", cmd);

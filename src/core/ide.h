@@ -31,6 +31,7 @@
 
 #define IDE_CMD_READ     0x20u
 #define IDE_CMD_WRITE    0x30u
+#define IDE_CMD_FLUSH_CACHE 0xe7u
 #define IDE_CMD_IDENTIFY 0xecu
 #define IDE_CMD_READ_MULTIPLE 0xc4u
 #define IDE_CMD_WRITE_MULTIPLE 0xc5u
