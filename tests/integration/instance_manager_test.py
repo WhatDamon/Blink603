@@ -415,6 +415,39 @@ def exercise(binary, image, work, env, *, offline):
 
     if offline:
         verify_failed_suspend_shutdown()
+        # A managed disk and configuration survive the loss of the name file.
+        damaged = root / "instance-repair"
+        damaged.mkdir(parents=True)
+        shutil.copyfile(image, damaged / "beos.img")
+        config = damaged / "bebox.cfg"
+        config.write_text("scsi0 = beos.img\n")
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            key(win, "Return", "F2")
+            settings = window("Blink603 Instance Settings")
+            type_text("Recovered")
+            click(settings, 650, 420)
+            wait_for(lambda: (damaged / "name").is_file(), "could not repair instance name")
+            assert (damaged / "name").read_text().strip() == "Recovered"
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
+        config.unlink()
+        with manager() as proc:
+            win = window("Blink603 Instances")
+            key(win, "Return", "F2")
+            settings = window("Blink603 Instance Settings")
+            assert not config.exists() and not (damaged / "run.log").exists()
+            (damaged / "probe.rom").write_bytes(bytes(256) + bytes.fromhex("48000000"))
+            config.write_text("romdump = probe.rom\nseconds = 0\nnosound = yes\nnosplash = yes\n")
+            key(settings, "Escape")
+            key(win, "Return")
+            log = damaged / "run.log"
+            wait_for(lambda: log.is_file() and "machine ready" in log.read_text(errors="replace"),
+                     "external repair was not recognized after returning to the manager")
+            key(win, "Escape")
+            assert proc.wait(timeout=5) == 0
+        assert (damaged / "beos.img").read_bytes() == image.read_bytes()
+        shutil.rmtree(damaged)
         with manager() as proc:
             win = window("Blink603 Instances")
             default_named = create(win, None)

@@ -241,6 +241,9 @@ static void manager_path_text(struct panel p, unsigned x, unsigned y, const char
 static const char *manager_status(const bebox_instance *item, const host_manager_view *view)
 {
     if (!strcmp(item->id, view->running)) return view->running_status;
+    if (item->invalid_name) return "Name unavailable";
+    if (item->missing_config) return "Missing settings";
+    if (item->invalid_config) return "Invalid settings";
     return item->suspended ? "Suspended" : "Stopped";
 }
 
@@ -307,9 +310,9 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
     title.width = right - text_width(status) - 12;
     heading(title, left, 58, selected->name, dialog_ink);
     text(p, right - text_width(status), 62, status, dialog_muted);
-    const int enabled = !*view->running;
-    manager_button(p, manager_start, selected->suspended ? "Resume" : "Start", ICON_PLAY, 1, enabled);
-    manager_button(p, manager_settings, "Settings...", ICON_SETTINGS, 0, enabled);
+    const int enabled = !*view->running && !selected->missing_config && !selected->invalid_config;
+    manager_button(p, manager_start, selected->suspended ? "Resume" : "Start", ICON_PLAY, 1, enabled && !selected->invalid_name);
+    manager_button(p, manager_settings, "Settings...", ICON_SETTINGS, 0, !*view->running);
     manager_button(p, manager_more, "", MANAGER_ICON_MORE, 0, *view->instance_path != 0);
     rectangle(p, left, 94 + MANAGER_DETAIL_SHIFT, right - left, 1, dialog_border);
     const unsigned path_y = p.height - MANAGER_STATUS_HEIGHT - 23;
@@ -354,6 +357,13 @@ static void manager_draw_details(struct panel p, const host_manager_view *view)
         }
     }
 
+    if (selected->invalid_name || selected->missing_config || selected->invalid_config) {
+        p.width = preview_left - 16;
+        dialog_message(p, left, 106 + MANAGER_DETAIL_SHIFT, 4, selected->invalid_name ?
+            "Press F2 to save a new instance name." :
+            "Open the instance folder to restore or repair bebox.cfg.");
+        return;
+    }
     if (view->startup_issue) {
         p.width = preview_left - 16;
         heading(p, left, 106 + MANAGER_DETAIL_SHIFT, "Could not start", dialog_error);

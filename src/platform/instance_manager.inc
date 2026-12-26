@@ -754,8 +754,11 @@ int plat_run_instance_manager(const char *executable)
             }
             if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 details_stale = redraw = 1;
-                if (child && count) strcpy(wanted, shown[selected]->id);
-                if (child && bebox_instances_list(root, &items, &total) == 0) {
+                const bebox_instance *current = count ? shown[selected] : NULL;
+                const int repairing = current && (current->invalid_name || current->missing_config ||
+                                                   current->invalid_config);
+                if ((child || repairing) && current) strcpy(wanted, current->id);
+                if ((child || repairing) && bebox_instances_list(root, &items, &total) == 0) {
                     refilter = 1;
                     for (size_t i = 0; i < total; ++i) {
                         if (strcmp(items[i].id, running)) continue;
@@ -997,7 +1000,7 @@ int plat_run_instance_manager(const char *executable)
             details_stale = redraw = 1;
         } else if ((command == HOST_MANAGER_SETTINGS || command == HOST_MANAGER_RENAME ||
                     command == HOST_MANAGER_BOOT_SETTINGS) && !child && count) {
-            const int select_name = command == HOST_MANAGER_RENAME;
+            const int select_name = command == HOST_MANAGER_RENAME || shown[selected]->invalid_name;
             host_hardware_page page = HOST_HARDWARE_GENERAL;
             if (command == HOST_MANAGER_BOOT_SETTINGS) {
                 page = has_startup_issue && strstr(launch_issue, "Locate it in instance Settings")
@@ -1021,8 +1024,13 @@ int plat_run_instance_manager(const char *executable)
                 }
             }
         } else if (command == HOST_MANAGER_START && !child && count) {
-            launch_id = shown[selected]->id;
-            resume = shown[selected]->suspended;
+            const bebox_instance *target = shown[selected];
+            if (target->missing_config || target->invalid_config || target->invalid_name) {
+                snprintf(message, sizeof message, "Repair the instance before starting it.");
+                continue;
+            }
+            launch_id = target->id;
+            resume = target->suspended;
         }
         if (launch_id) {
             char directory[PATH_MAX];

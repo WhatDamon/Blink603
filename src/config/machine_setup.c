@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -81,16 +82,53 @@ static int inspect_floppies(const bebox_machine_setup *setup, bebox_setup_media 
     return 0;
 }
 
-static int append_file(FILE *output, FILE *input)
+static size_t setting_key(const char *line)
 {
-    char data[4096];
-    size_t n;
-    while ((n = fread(data, 1, sizeof data, input)) != 0)
-        if (fwrite(data, 1, n, output) != n) return 0;
-    return !ferror(input);
+    if (*line == '#' || *line == ';') return 0;
+    const size_t length = strcspn(line, " \t=\r\n");
+    return line[length + strspn(line + length, " \t")] == '=' ? length : 0;
 }
 
-static int write_config(const char *path, FILE *previous, FILE *pending, const char *settings)
+static int replaced_setting(const char *line, const char *settings)
+{
+    line += strspn(line, " \t");
+    const size_t length = setting_key(line);
+    if (!length) return 0;
+    while (*settings) {
+        settings += strspn(settings, " \t");
+        if (setting_key(settings) == length && !strncasecmp(settings, line, length)) return 1;
+        settings += strcspn(settings, "\n");
+        if (*settings) ++settings;
+    }
+    return 0;
+}
+
+/* Preserve the original user configuration verbatim. Replace only the keys
+ * being saved in the section written by the instance manager. */
+static int merge_settings(FILE *output, FILE *previous, const char *settings)
+{
+    static const char marker[] = "# Blink603 settings\n";
+    char *line = NULL;
+    size_t capacity = 0;
+    int managed = 0, newline = 1, ok = 1;
+    while (previous && ok) {
+        const ssize_t n = getline(&line, &capacity, previous);
+        if (n < 0) {
+            ok = feof(previous) && !ferror(previous);
+            break;
+        }
+        if (!strcmp(line, marker)) managed = 1;
+        if (managed && replaced_setting(line, settings)) continue;
+        ok = fwrite(line, 1, (size_t)n, output) == (size_t)n;
+        newline = line[n - 1] == '\n';
+    }
+    free(line);
+    if (!ok || (!newline && fputc('\n', output) == EOF)) return 0;
+    if (previous && !managed && fputs(marker, output) < 0) return 0;
+    return fputs(settings + strspn(settings, "\n"), output) >= 0;
+}
+
+static int write_config(const char *path, FILE *previous, const char *settings)
 {
     char temp[4096];
     const int length = snprintf(temp, sizeof temp, "%s.XXXXXX", path);
@@ -104,9 +142,8 @@ static int write_config(const char *path, FILE *previous, FILE *pending, const c
         if (fd >= 0) { close(fd); unlink(temp); }
         return -1;
     }
-    int ok = !previous || (fchmod(fd, info.st_mode & 0777) == 0 && append_file(output, previous));
-    if (ok && pending) ok = append_file(output, pending);
-    if (ok) ok = fputs(settings, output) != EOF && fflush(output) == 0 && fsync(fd) == 0;
+    int ok = !previous || fchmod(fd, info.st_mode & 0777) == 0;
+    if (ok) ok = merge_settings(output, previous, settings) && fflush(output) == 0 && fsync(fd) == 0;
     if (fclose(output) != 0) ok = 0;
     if (ok && rename(temp, path) == 0) return 0;
     unlink(temp);
@@ -117,7 +154,7 @@ static int save_config(const char *path, const char *settings)
 {
     FILE *previous = fopen(path, "rb");
     if (!previous) return -1;
-    const int result = write_config(path, previous, NULL, settings);
+    const int result = write_config(path, previous, settings);
     fclose(previous);
     return result;
 }
@@ -639,7 +676,7 @@ int bebox_setup_save_settings(const char *config, const bebox_hardware_settings 
     if (runtime) {
         if (runtime->volume < 0 || runtime->volume > 100) return -1;
         const size_t capacity = sizeof options - (size_t)used;
-        const int length = snprintf(options + used, capacity, "\nfast = %s\nnosound = %s\nvolume = %d\n",
+        const int length = snprintf(options + used, capacity, "fast = %s\nnosound = %s\nvolume = %d\n",
                                      runtime->fast ? "yes" : "no", runtime->sound ? "no" : "yes", runtime->volume);
         if (length < 0 || (size_t)length >= capacity) return -1;
     }
@@ -711,7 +748,7 @@ int bebox_setup_stage_settings(const char *config, const bebox_hardware_settings
     char pending[PATH_MAX], options[sizeof *hardware + 1024];
     if (bebox_setup_pending_path(config, pending, sizeof pending) != 0 ||
         format_hardware_settings(options, sizeof options, hardware) < 0) return -1;
-    return write_config(pending, NULL, NULL, options);
+    return write_config(pending, NULL, options);
 }
 
 int bebox_setup_finish_pending(const char *config, int keep_changes)
@@ -719,12 +756,15 @@ int bebox_setup_finish_pending(const char *config, int keep_changes)
     char path[PATH_MAX];
     if (bebox_setup_pending_path(config, path, sizeof path) != 0) return -1;
     if (keep_changes) {
-        FILE *previous = fopen(config, "rb");
-        if (!previous) return -1;
         FILE *pending = fopen(path, "rb");
-        const int result = pending ? write_config(config, previous, pending, "") : -1;
-        if (pending) fclose(pending);
-        fclose(previous);
+        if (!pending) return -1;
+        char *settings = NULL;
+        size_t capacity = 0;
+        const ssize_t length = getdelim(&settings, &capacity, '\0', pending);
+        const int complete = length > 0 && feof(pending) && !ferror(pending);
+        fclose(pending);
+        const int result = complete ? save_config(config, settings) : -1;
+        free(settings);
         if (result != 0) return -1;
     }
     return unlink(path);

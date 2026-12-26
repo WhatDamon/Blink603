@@ -469,15 +469,26 @@ int bebox_instances_list(const char *root, bebox_instance **items, size_t *count
         char directory[PATH_MAX], path[PATH_MAX];
         struct stat info;
         if (join(directory, sizeof directory, root, entry->d_name) != 0 ||
-            lstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) ||
-            bebox_instance_read_appearance(directory, instance.name, &instance.icon) != 0)
-            continue;
+            lstat(directory, &info) != 0 || !S_ISDIR(info.st_mode)) continue;
+        instance.invalid_name = bebox_instance_read_appearance(directory, instance.name, &instance.icon) != 0;
         strcpy(instance.id, entry->d_name);
         bebox_cfg cfg;
         bebox_cfg_init(&cfg);
-        if (join(path, sizeof path, directory, "bebox.cfg") != 0 ||
-            lstat(path, &info) != 0 || !S_ISREG(info.st_mode)) continue;
-        if (bebox_cfg_parse_file(&cfg, path) == 0) {
+        if (join(path, sizeof path, directory, "bebox.cfg") != 0) continue;
+        instance.missing_config = lstat(path, &info) != 0;
+        if (!instance.missing_config && !S_ISREG(info.st_mode)) continue;
+        if (instance.invalid_name || instance.missing_config) {
+            /* Require a managed disk and one surviving metadata file. */
+            char disk[PATH_MAX];
+            if ((instance.invalid_name && instance.missing_config) ||
+                join(disk, sizeof disk, directory, "beos.img") != 0 ||
+                lstat(disk, &info) != 0 || !S_ISREG(info.st_mode)) continue;
+            if (instance.invalid_name)
+                snprintf(instance.name, sizeof instance.name, "%s",
+                         bebox_instance_valid_name(instance.id) ? instance.id : "Unnamed instance");
+        }
+        instance.invalid_config = !instance.missing_config && bebox_cfg_parse_file(&cfg, path) != 0;
+        if (!instance.missing_config && !instance.invalid_config) {
             instance.ram_mb = (unsigned)cfg.ram_mb;
             instance.cpu_603e = cfg.cpu_603e;
             instance.hobbit = cfg.hobbit;

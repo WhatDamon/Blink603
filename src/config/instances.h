@@ -39,6 +39,7 @@ typedef struct {
     bebox_instance_icon icon;
     unsigned ram_mb;
     int cpu_603e, hobbit, suspended;
+    int invalid_name, missing_config, invalid_config;
 } bebox_instance;
 
 enum {

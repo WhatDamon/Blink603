@@ -2323,7 +2323,7 @@ static int run_instance_settings(SDL_Window *owner, bebox_hardware_settings *set
     const int width = HOST_HARDWARE_WIDTH;
     host_instance_appearance appearance = {.hobbit = settings->hobbit, .cpu_603e = settings->cpu_603e};
     const int has_appearance = directory && config &&
-        bebox_instance_read_appearance(directory, appearance.name, &appearance.icon) == 0;
+        (bebox_instance_read_appearance(directory, appearance.name, &appearance.icon) == 0 || select_name);
     if (mode == HOST_SETTINGS_APPEARANCE_ONLY && !has_appearance) return -1;
     if (has_appearance && pending) {
         bebox_cfg committed;

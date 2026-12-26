@@ -151,6 +151,10 @@ def run_checks(binary, work):
     check(configured_log.read_text(), r"^bebox: machine ready: 48 MB RAM", r"settings: pending hardware applied")
     require("ram = 48" in config.read_text() and not pending.exists(),
             "successful cold start did not adopt the draft")
+    pending.write_text("ram = 32\n")
+    run("-instance", work, "-headless", "-seconds", "0")
+    require("ram = 48" not in config.read_text() and "ram = 32" in config.read_text(),
+            "superseded draft still present")
     config.write_text(settings)
 
     def startup_report(*extra, expected_exit=0, headless=True, env=None):

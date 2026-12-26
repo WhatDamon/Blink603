@@ -141,7 +141,7 @@ static int test_cancellable_import(void)
     CHECK(unlink("mounted.img") == 0);
     CHECK(busy != 0 && strstr(error, "in use") != NULL && !*id);
     struct import_observation observation = {.cancel = 1};
-    const bebox_setup_progress progress = {observe_import, &observation};
+    const bebox_setup_progress progress = {.report = observe_import, .context = &observation};
 
     CHECK(bebox_instance_create_progress("instances", "Cancelled import", &setup, &progress,
                                          id, error, sizeof error) == BEBOX_SETUP_CANCELLED);
@@ -296,6 +296,15 @@ int main(int argc, char **argv)
     CHECK(!strcmp(cfg.netforward, hardware.netforward) && !strcmp(cfg.joystick, hardware.joystick));
     for (unsigned i = 0; i < 4; ++i)
         CHECK(!strcmp(cfg.serial_port[i], hardware.serial_port[i]));
+    struct stat before, repeated;
+    CHECK(stat("recovery.cfg", &before) == 0);
+    CHECK(bebox_setup_save_live_settings("recovery.cfg", &live) == 0);
+    CHECK(bebox_setup_stage_settings("recovery.cfg", &hardware) == 0);
+    CHECK(bebox_setup_finish_pending("recovery.cfg", 1) == 0);
+    CHECK(stat("recovery.cfg", &repeated) == 0 && before.st_size == repeated.st_size);
+    for (unsigned repeat = 0; repeat < 100; ++repeat)
+        CHECK(bebox_setup_save_settings("recovery.cfg", &hardware, &live) == 0);
+    CHECK(stat("recovery.cfg", &repeated) == 0 && before.st_size == repeated.st_size);
     bebox_hardware_settings loaded;
     bebox_live_settings runtime;
     CHECK(bebox_setup_load_settings("recovery.cfg", &loaded, &runtime) == 0);

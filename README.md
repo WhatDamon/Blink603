@@ -56,6 +56,12 @@ library is `~/Library/Application Support/Blink603/Instances` on macOS and
 `$XDG_DATA_HOME/blink603/instances` on Linux
 (`~/.local/share/blink603/instances` when unset).
 
+If the manager reports **Name unavailable**, select the instance and press
+**F2** to save a new name. For **Missing settings** or **Invalid settings**,
+open the instance folder and restore or repair `bebox.cfg`. The manager can
+recognize an incomplete instance when `beos.img` and either the name or
+configuration file remain.
+
 Close an instance before moving its folder to another library. Update paths
 to any external media and shared folders that moved.
 
