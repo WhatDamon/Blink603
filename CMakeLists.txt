@@ -80,6 +80,7 @@ add_library(bebox_platform STATIC
     src/disk/disk.c
     src/disk/export.c
     src/disk/bfs.c
+    src/disk/early_be.c
     src/disk/cdscan.c
     src/cpu/ppc_disasm.c
     src/cpu/ppc603.c

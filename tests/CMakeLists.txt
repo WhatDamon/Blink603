@@ -50,7 +50,7 @@ function(blink_integration_test name script)
 endfunction()
 
 blink_integration_test(cdextract cdextract $<TARGET_FILE:test_machine_setup>)
-foreach(name config_start dumpat hobbit native_suspend
+foreach(name early_be config_start dumpat hobbit native_suspend
              ne2000_io rtc share_ata vga_retrace wav_record)
     blink_integration_test(${name} ${name})
 endforeach()

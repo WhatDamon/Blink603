@@ -19,6 +19,7 @@
 #include "core/share.h"
 #include "cpu/ppc_disasm.h"
 #include "disk/bfs.h"
+#include "disk/early_be.h"
 #include "disk/cdscan.h"
 #include "disk/disk.h"
 #include "disk/export.h"
@@ -162,7 +163,7 @@ static void usage(void)
     printf("  -holdf1 <s>      hold F1 for s emulated seconds at startup\n");
     printf("  -v               verbose device logging\n");
     printf("  -bfsls <image> [path]\n");
-    printf("                   list a directory of the BFS volume of a disk\n");
+    printf("                   list a BFS, DR6 or DR8 directory\n");
     printf("  -bfsget <image> <path> <file>\n");
     printf("                   copy a file out of it (\"vol:1/path\": 2nd volume)\n");
     printf("  -h               this help\n");
@@ -1624,6 +1625,10 @@ static int bebox_cmd_bfsls(const char *image, const char *raw_path)
         return 1;
     }
     const unsigned vol_no = bfs_split_vol(raw_path, &path);
+    if (vol_no == 0) {
+        int result = early_be_export(&d, image, path, NULL);
+        if (result >= 0) { bebox_disk_close(&d); return result; }
+    }
     if (bfs_open_volume(&v, &d, vol_no) != BFS_OK) {
         if (v.err[0] && strcmp(v.err, "no BFS volume") == 0) {
             printf("no BFS volume in %s\n", image);
@@ -1688,6 +1693,10 @@ static int bebox_cmd_bfsget(const char *image, const char *raw_path,
         return 1;
     }
     const unsigned vol_no = bfs_split_vol(raw_path, &path);
+    if (vol_no == 0) {
+        int result = early_be_export(&d, image, path, out);
+        if (result >= 0) { bebox_disk_close(&d); return result; }
+    }
     if (bfs_open_volume(&v, &d, vol_no) != BFS_OK) {
         printf("%s\n", v.err);
         bebox_disk_close(&d);
