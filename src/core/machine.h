@@ -188,6 +188,7 @@ typedef struct {
     /* First unimplemented instruction on CPU 1, for diagnostics. */
     uint32_t  cpu1_illegal_pc;
     uint64_t  cpu1_illegal;
+    int       stop_on_cpu1_fault;
 
     /* Consecutive CPU1 steps at the same PC, including batched idle. */
     uint32_t  cpu1_spin_pc;

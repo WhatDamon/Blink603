@@ -1402,6 +1402,7 @@ int ppc_step(ppc_state *s)
                 return 1;
             }
             /* The firmware hook did not handle the instruction. Report a program exception and stop. */
+            s->illegal_instruction = insn;
             if (s->exception) s->exception(s, 0x700);
             return -1;
         }

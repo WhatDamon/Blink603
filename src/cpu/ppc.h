@@ -162,6 +162,7 @@ typedef struct ppc_state {
     uint32_t tlb_dcmp_cursor;   /* Next slot offset from tlb_dcmp_buf. */
 
     /* Consecutive instructions returning to the same PC. */
+    uint32_t illegal_instruction; /* Diagnostic only, set on an unhandled opcode. */
     uint32_t spin_pc;
     uint32_t spin_count;
     uint32_t idle_branch_pa; /* Physical address of the last executed `b .` */

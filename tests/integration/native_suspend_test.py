@@ -47,6 +47,21 @@ with tempfile.TemporaryDirectory() as directory:
     assert limited.returncode == 1 and 'cannot suspend' in limited.stderr, limited.stderr
     assert save.read_bytes() == original
     assert not list(work.glob('bebox.sav.*'))
+    def limit_export_size():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16, 16))
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+
+    for option, name in (('-dumpram', 'limited.ram'), ('-shot', 'limited.ppm')):
+        target = work / name
+        target.write_bytes(b'previous output')
+        failed = subprocess.run(
+            [binary, '-noconfig', '-headless', '-nosound', '-romdump', 'probe.rom',
+             '-ram', '16', '-seconds', '0', option, name],
+            cwd=work, text=True, capture_output=True, timeout=10, preexec_fn=limit_export_size)
+        assert failed.returncode == 1 and option in failed.stderr, failed
+        assert target.read_bytes() == b'previous output'
+        assert not list(work.glob('.blink603-export.*'))
+
     version = struct.unpack_from('<I', original, 8)[0]
     for name, header in (('older.sav', original[:8] + struct.pack('<I', version - 1)),
                          ('foreign.sav', b'BeBoxSav' + struct.pack('<I', 1))):
@@ -62,6 +77,7 @@ with tempfile.TemporaryDirectory() as directory:
                  '-resume', 'bebox.sav', '-dumpram', 'second.ram')
     assert 'pc=fff00110' in output and '1.00 emulated s' in output
     assert 'slice rotation, 37 clocks per CPU' in output, output
+    assert 'bbvideo: inactive, fills=0' in output, output
     assert (work / 'first.ram').read_bytes() == (work / 'second.ram').read_bytes()
     output = run(binary, work, '-noconfig', '-headless', '-nosound', '-seconds', '0',
                  '-resume', 'bebox.sav', '-slice', '0')
@@ -114,6 +130,14 @@ with tempfile.TemporaryDirectory() as directory:
     output = run(binary, work, '-instance-resume', str(work))
     assert 'state: resumed native checkpoint bebox.sav' in output, output
     assert not save.exists()
+    # A replaced path must never start a session with an unconsumed automatic save.
+    backup = work / 'backup.sav'
+    backup.write_bytes(original)
+    save.symlink_to(backup.name)
+    output = run(binary, work, '-instance-resume', str(work), ok=False)
+    assert save.is_symlink() and backup.read_bytes() == original
+    assert 'resumed native checkpoint' not in output
+    save.unlink()
     save.mkdir()
     output = run(binary, work, '-local')
     assert 'rom: using dump fallback.rom' in output, output

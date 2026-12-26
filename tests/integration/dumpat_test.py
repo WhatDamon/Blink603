@@ -63,6 +63,24 @@ with tempfile.TemporaryDirectory() as directory:
     result = (work / 'smp.ram').read_bytes()[0x2000:0x2018]
     assert result == struct.pack('>6I', 2, 0, 0, 0x40, 0x40, 0), result.hex()
 
+    # CPU0 releases CPU1 twice. Each release must diagnose the original instruction.
+    fault = 0x100 + (len(code) - 1) * 4
+    struct.pack_into('>I', reset_rom, fault, 0x04000000)
+    (work / 'fault.rom').write_bytes(reset_rom)
+    for interval in ('0', '37'):
+        failed_cpu = subprocess.run(
+            [binary, '-noconfig', '-headless', '-nosound', '-romdump', 'fault.rom',
+             '-seconds', '0.01', '-slice', interval], cwd=work,
+            capture_output=True, text=True, check=True, timeout=30)
+        assert f'cpu1 stopped: pc={0xfff00000 + fault:08x} instruction=04000000 msr=00000040' in failed_cpu.stderr, failed_cpu.stderr
+        assert 'cpu1=stopped' in failed_cpu.stdout and 'illegal=2' in failed_cpu.stdout, failed_cpu.stdout
+
+        strict = subprocess.run(
+            [binary, '-noconfig', '-headless', '-nosound', '-romdump', 'fault.rom',
+             '-seconds', '0.01', '-slice', interval, '-stoponcpu1fault'], cwd=work,
+            capture_output=True, text=True, timeout=30)
+        assert strict.returncode == 1 and 'illegal=1' in strict.stdout, strict
+
     # Enter ROM, install a small RAM stub, then run its ROM reads and writes.
     tracing_rom = bytearray(0x4010)
     tracing_rom[0x20:0x28] = b'TRACEPRO'

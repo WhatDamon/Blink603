@@ -1373,6 +1373,7 @@ static void mach_cpu_soft_reset(ppc_state *cpu, unsigned id)
     const int mmu = cpu->mmu_603;
     const uint32_t pvr = cpu->pvr;
     const uint64_t timebase = cpu->tb_ticks, instructions = cpu->insn_count;
+    const uint64_t idle = cpu->idle_insns;
     const uint32_t remainder = cpu->tb_clock_remainder;
     int (*exception)(ppc_state *, unsigned) = cpu->exception;
     ppc_reset(cpu);
@@ -1385,6 +1386,7 @@ static void mach_cpu_soft_reset(ppc_state *cpu, unsigned id)
     cpu->tb_ticks = timebase;
     cpu->tb_clock_remainder = remainder;
     cpu->insn_count = instructions;
+    cpu->idle_insns = idle;
 }
 
 static void mach_start_cpu1(machine *m)
@@ -1518,7 +1520,18 @@ static int mach_execute_instruction(machine *m, ppc_state *cpu, unsigned index)
         m->dump_instruction(m, index);
         m->dump_instruction = NULL;
     }
-    return ppc_step(cpu);
+    const uint32_t pc = cpu->pc;
+    const int result = ppc_step(cpu);
+    if (result < 0 && index == 1) {
+        m->cpu1_started = 0;
+        if (m->stop_on_cpu1_fault) m->stop = 1;
+        if (m->cpu1_illegal++ == 0) {
+            m->cpu1_illegal_pc = pc;
+            fprintf(stderr, "cpu1 stopped: pc=%08x instruction=%08x msr=%08x (unimplemented instruction)\n",
+                    m->cpu1_illegal_pc, cpu->illegal_instruction, cpu->msr);
+        }
+    }
+    return result;
 }
 
 /* Recognize the BeOS IDE loop by its instructions and relative calls.
@@ -1746,14 +1759,7 @@ static int mach_run_slice(machine *m, ppc_state *s, uint32_t clocks, int cpu_ind
             s->spin_count = 0;
         }
 
-        if (r < 0) {
-            if (cpu_index == 1) {
-                m->cpu1_illegal_pc = s->pc - 4;
-                m->cpu1_illegal++;
-                m->cpu1_started = 0;
-            }
-            return total > 0 ? total : -1;
-        }
+        if (r < 0) return total > 0 ? total : -1;
         budget -= charge;
         for (unsigned i = 0; i < charge; i++) mach_cpu_clock(m, s, (unsigned)cpu_index);
         mach_kbc_reset_cpu(m);
@@ -1898,20 +1904,14 @@ int machine_step(machine *m)
         if (m->cpu1_started) mach_deliver_interrupt(m, &m->cpu1, 1);
     }
 
-    /* An unimplemented instruction has already advanced PC. Stop CPU1 at that failure. */
     if (m->cpu1_started && waiting) {
         mach_cpu_clock(m, &m->cpu1, 1);
     } else if (m->cpu1_started) {
         m->cur_cpu = 1;
         const uint32_t c1_prev = m->cpu1.pc;
-        const int r1 = mach_execute_instruction(m, &m->cpu1, 1);
+        mach_execute_instruction(m, &m->cpu1, 1);
         mach_cpu_clock(m, &m->cpu1, 1);
         m->cur_cpu = 0;
-        if (r1 < 0) {
-            m->cpu1_illegal_pc = m->cpu1.pc - 4;
-            m->cpu1_illegal++;
-            m->cpu1_started = 0;
-        }
         if (m->cpu1.pc == c1_prev) {
             if (m->cpu1_spin_pc == c1_prev) {
                 m->cpu1_spin_steps++;
@@ -2213,6 +2213,16 @@ void machine_dump_state(machine *m)
            m->dma.master.mask, m->dma.slave.mask,
            m->dma.master.status, m->dma.slave.status);
 
+    if (m->bbvideo.present) {
+        const bbvideo_dev *b = &m->bbvideo;
+        bbvideo_mode mode;
+        if (bbvideo_mode_of(b, &mode) == 0)
+            printf("bbvideo: %ux%u %u bpp", mode.width, mode.height, mode.depth);
+        else printf("bbvideo: inactive");
+        printf(", fills=%u blits=%u lines=%u inverts=%u cursor_shapes=%u unhandled=%u\n",
+               b->stat_fill, b->stat_blit, b->stat_line, b->stat_invert,
+               b->stat_cursor_shape, b->unhandled);
+    }
     printf("vga: misc=%02x bar0=%08x cmd=%04x\n",
            m->vga.misc, m->vga.bar0, m->vga.pci_cmd);
     printf("  sr:");

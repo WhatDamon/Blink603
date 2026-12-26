@@ -184,6 +184,9 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(blink603
     src/main.c
+    src/runtime/statistics.c
+    src/runtime/session.c
+    src/runtime/checkpoint.c
     src/platform/hobbit_run.c
 )
 target_include_directories(blink603 PRIVATE "${version_dir}")

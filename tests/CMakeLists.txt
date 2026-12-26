@@ -17,12 +17,18 @@ if(SDL3_FOUND)
     target_link_libraries(test_plat PRIVATE ZLIB::ZLIB)
 endif()
 
+add_executable(test_checkpoint unit/test_checkpoint.c ../src/runtime/checkpoint.c)
+target_include_directories(test_checkpoint PRIVATE ../src)
+add_test(NAME checkpoint COMMAND test_checkpoint)
+set_tests_properties(checkpoint PROPERTIES LABELS unit TIMEOUT 30)
+
 add_test(NAME audio_unavailable COMMAND test_audio --unavailable)
 set_tests_properties(audio_unavailable PROPERTIES LABELS unit TIMEOUT 30
     ENVIRONMENT "SDL_AUDIO_DRIVER=blink603-test-no-driver")
 set_tests_properties(host_joystick PROPERTIES SKIP_RETURN_CODE 77)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(audio plat PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+    set_tests_properties(kbc PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy")
 endif()
 
 find_package(Python3 3.8 QUIET COMPONENTS Interpreter)

@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="blink603-hobbit-test-") as temp:
     assert shot.returncode != 0 and "cannot save screenshot" in shot.stderr, shot
     assert failed_path.is_dir()
     assert (work / "hobbit_nvram.bin").read_bytes()[0x38] == 0x5A
-    assert not list(work.glob(".blink603-shot.*"))
+    assert not list(work.glob(".blink603-export.*"))
 
     shot = launch(*synthetic, "-seconds", "1", "-shot", shot_path.name)
     assert shot.returncode == 0 and shot_path.read_bytes().startswith(b"P6\n"), shot

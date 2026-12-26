@@ -1,4 +1,6 @@
 #include "platform/plat.h"
+#include "runtime/statistics.h"
+#include "runtime/session.h"
 #include "platform/hobbit_run.h"
 #include "platform/host_ui.h"
 #include "platform/guest_bridge.h"
@@ -43,7 +45,7 @@ typedef struct {
     const char *wav;
     int   headless, noui, nosplash, nosound, fast, noresume;
     const char *resume_path;
-    int suspend, stoponpanic;
+    int suspend, stoponpanic, stop_on_cpu1_fault, stats_json;
     int   verbose;
     int   slice_clocks;    /* CPU clocks per turn. Zero selects instruction stepping. */
     int   slice_explicit;
@@ -139,6 +141,8 @@ static void usage(void)
     printf("  -suspend         save the native machine to bebox.sav at exit\n");
     printf("  -resume <file>   resume a native save (uses configured media)\n");
     printf("  -noresume        skip automatic or explicit resume\n");
+    printf("  -stoponcpu1fault stop with an error if CPU1 encounters an unhandled instruction\n");
+    printf("  -stats-json      print a JSON line with PowerPC session counters at exit\n");
     printf("  -stoponpanic     stop when a serial port reports a kernel panic\n");
     printf("  -nosplash        no welcome box\n");
     printf("  -fast            do not limit the emulation to real time\n");
@@ -329,6 +333,8 @@ static int parse_args(int argc, char **argv, bebox_options *o, const bebox_cfg *
         OPT_BOOL("voodoo1tmu", voodoo1tmu)
         OPT_BOOL("slowide", slowide)
         OPT_BOOL("stoponpanic", stoponpanic)
+        OPT_FLAG("-stoponcpu1fault", stop_on_cpu1_fault)
+        OPT_FLAG("-stats-json", stats_json)
         OPT_BOOL("bbvideo", bbvideo)
         OPT_BOOL("s3", s3)
         OPT_BOOL("net", net)
@@ -548,28 +554,6 @@ static int g_can_suspend;
 static int g_power_off_requested, g_power_action;
 static share_vol *g_share;
 static unsigned g_sharefree;
-
-static void bebox_preserve_share(const share_vol *share)
-{
-    char path[] = "bebox-share-recovery-XXXXXX.img";
-    const int fd = mkstemps(path, 4);
-    if (fd >= 0) {
-        FILE *file = fdopen(fd, "wb");
-        if (file) {
-            const int complete = fwrite(share->img, 1, share->img_size, file) == share->img_size &&
-                                 fflush(file) == 0 && fsync(fd) == 0;
-            const int closed = fclose(file) == 0;
-            if (complete && closed) {
-                fprintf(stderr, "share: unsynced guest disk saved in %s\n", path);
-                return;
-            }
-        } else {
-            close(fd);
-        }
-        unlink(path);
-    }
-    fprintf(stderr, "share: could not save the unsynced guest disk\n");
-}
 
 static void bebox_close_wav(void)
 {
@@ -1293,20 +1277,10 @@ static int display_write_ppm(const machine *m, const display_mode *mode, const c
     const size_t count = (size_t)mode->width * mode->height;
     uint32_t *pixels = malloc(count * sizeof(*pixels));
     if (!pixels) return -1;
-    FILE *file = render_display(m, mode, pixels) == 0 ? fopen(path, "wb") : NULL;
-    if (!file) {
-        free(pixels);
-        return -1;
-    }
-    int ok = fprintf(file, "P6\n%u %u\n255\n", mode->width, mode->height) >= 0;
-    for (size_t i = 0; ok && i < count; i++) {
-        const uint8_t rgb[3] = { (uint8_t)(pixels[i] >> 16), (uint8_t)(pixels[i] >> 8),
-                                 (uint8_t)pixels[i] };
-        ok = fwrite(rgb, 1, sizeof(rgb), file) == sizeof(rgb);
-    }
-    if (fclose(file) != 0) ok = 0;
+    int result = render_display(m, mode, pixels);
+    if (result == 0) result = bebox_export_ppm(path, pixels, mode->width, mode->height);
     free(pixels);
-    return ok ? 0 : -1;
+    return result;
 }
 
 /* Capture completed Voodoo swaps even when several occur between host frames. */
@@ -1772,48 +1746,6 @@ static int bebox_cmd_bfsget(const char *image, const char *raw_path,
     return 0;
 }
 
-static const char nvram_path[] = "bebox_nvram.bin";
-
-static void bebox_load_nvram(rtc_dev *rtc)
-{
-    FILE *file = fopen(nvram_path, "rb");
-    if (!file) {
-        if (errno != ENOENT) fprintf(stderr, "rtc: cannot read %s\n", nvram_path);
-        return;
-    }
-    uint8_t contents[RTC_NVRAM_SIZE];
-    const int valid = fread(contents, 1, sizeof contents, file) == sizeof contents &&
-                      fgetc(file) == EOF && !ferror(file);
-    const int closed = fclose(file) == 0;
-    if (valid && closed)
-        memcpy(rtc->reg + RTC_NVRAM_OFFSET, contents, sizeof contents);
-    else
-        fprintf(stderr, "rtc: invalid NVRAM file %s\n", nvram_path);
-}
-
-static int bebox_save_nvram(const rtc_dev *rtc)
-{
-    char temporary[] = "bebox_nvram.bin.XXXXXX";
-    const int fd = mkstemp(temporary);
-    if (fd >= 0) {
-        FILE *file = fdopen(fd, "wb");
-        if (file) {
-            const int written = fwrite(rtc->reg + RTC_NVRAM_OFFSET, 1, RTC_NVRAM_SIZE, file) == RTC_NVRAM_SIZE &&
-                                fflush(file) == 0 && fsync(fd) == 0;
-            const int closed = fclose(file) == 0;
-            if (written && closed && rename(temporary, nvram_path) == 0)
-                return 0;
-        } else {
-            close(fd);
-        }
-        unlink(temporary);
-    }
-    fprintf(stderr, "rtc: cannot save %s\n", nvram_path);
-    return -1;
-}
-
-static const char default_snapshot_path[] = BEBOX_INSTANCE_CHECKPOINT;
-
 static struct {
     uint32_t start_pc;
     uint64_t remaining;
@@ -1975,11 +1907,10 @@ static void bebox_dump_instruction(void *user, unsigned index)
     const ppc_state *cpu = index == 0 ? &m->cpu : &m->cpu1;
     const char *path = g_dump_at.file;
     g_dump_at.attempted = 1;
-    FILE *ram = fopen(path, "wb");
-    if (!ram) { g_dump_at.failed = 1; return; }
-    const int written = fwrite(m->bus.ram, 1, m->bus.ram_size, ram) == m->bus.ram_size;
-    const int closed = fclose(ram) == 0;
-    if (!written || !closed) { g_dump_at.failed = 1; return; }
+    if (bebox_export_bytes(path, m->bus.ram, m->bus.ram_size) != 0) {
+        g_dump_at.failed = 1;
+        return;
+    }
 
     char regpath[4100];
     const int length = snprintf(regpath, sizeof regpath, "%s.txt", path);
@@ -1994,84 +1925,6 @@ static void bebox_dump_instruction(void *user, unsigned index)
     const int stream_failed = ferror(registers);
     if (fclose(registers) != 0 || stream_failed) g_dump_at.failed = 1;
     else printf("dumpat: cpu%u reached %08x, RAM written to %s\n", index, cpu->pc, path);
-}
-
-static FILE *open_resume(const char *path, int explicit_resume, native_state_info *info,
-                         char *error, size_t size, int *failure)
-{
-    *failure = BEBOX_RESUME_UNAVAILABLE;
-    FILE *file = fopen(path, "rb");
-    if (!file) {
-        if (explicit_resume || errno != ENOENT)
-            snprintf(error, size, "cannot open %s: %s", path, strerror(errno));
-        return NULL;
-    }
-    const int probed = native_state_probe_result(file, info);
-    if (probed == 0) return file;
-    *failure = probed == NATIVE_LOAD_UNSUPPORTED ? BEBOX_RESUME_UNSUPPORTED : BEBOX_RESUME_CORRUPT;
-    snprintf(error, size, "%s: %s", path, probed == NATIVE_LOAD_UNSUPPORTED
-             ? "unsupported native checkpoint" : "invalid native checkpoint");
-    fclose(file);
-    return NULL;
-}
-
-/* Consume the automatic save only after its state has been installed. */
-static void consume_default_snapshot(FILE *file)
-{
-    struct stat opened, named;
-    if (fstat(fileno(file), &opened) == 0 && lstat(default_snapshot_path, &named) == 0 &&
-        S_ISREG(named.st_mode) && named.st_dev == opened.st_dev && named.st_ino == opened.st_ino &&
-        unlink(default_snapshot_path) == 0) return;
-    fprintf(stderr, "state: could not consume %s\n", default_snapshot_path);
-}
-
-/* Own the media and ROM between machine instances, including a settings trial. */
-typedef struct {
-    uint8_t *rom;
-    machine_scsi_media scsi;
-    bebox_disk floppy, ide[2];
-    int has_scsi, has_floppy;
-} bebox_restart_media;
-
-static int bebox_sync_machine_disks(const machine *m)
-{
-    for (unsigned i = 0; i < SCSI_MAX_ID; ++i)
-        if (bebox_disk_sync(&m->scsi_media[i]) != 0) return -1;
-    for (unsigned i = 0; i < 2; ++i)
-        if (bebox_disk_sync(&m->ide_media[i]) != 0) return -1;
-    return bebox_disk_sync(&m->floppy_media);
-}
-
-static void bebox_retain_restart_media(bebox_restart_media *media, machine *m,
-                                       int keep_fixed_disks, int keep_floppy)
-{
-    if (keep_fixed_disks) {
-        machine_detach_scsi_media(m, &media->scsi);
-        media->has_scsi = 1;
-        for (unsigned i = 0; i < 2; ++i) {
-            if (!m->ide_media[i].fh) continue;
-            media->ide[i] = m->ide_media[i];
-            m->ide_media[i] = (bebox_disk){0};
-        }
-    }
-    if (keep_floppy) {
-        media->floppy = m->floppy_media;
-        m->floppy_media = (bebox_disk){0};
-        media->has_floppy = 1;
-    }
-    if (m->bus.rom_present) {
-        media->rom = m->bus.rom;
-        m->bus.rom = NULL;
-    }
-}
-
-static void bebox_release_restart_media(bebox_restart_media *media)
-{
-    machine_close_scsi_media(&media->scsi);
-    bebox_disk_close(&media->floppy);
-    for (unsigned i = 0; i < 2; ++i) bebox_disk_close(&media->ide[i]);
-    free(media->rom);
-    *media = (bebox_restart_media){0};
 }
 
 static bebox_hardware_settings hardware_settings(const bebox_options *opt, const machine *m)
@@ -2135,7 +1988,6 @@ int main(int argc, char **argv)
     }
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "-manager")))
         return plat_run_instance_manager(argv[0]) == 0 ? 0 : 2;
-    if (argc == 2 && !strcmp(argv[1], "-local")) argc = 1;
     const int instance_resume = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_RESUME_ARG);
     const int instance_disk_start = argc >= 3 && !strcmp(argv[1], BEBOX_INSTANCE_DISK_START_ARG);
     const int instance_cold_start = instance_disk_start ||
@@ -2179,6 +2031,10 @@ int main(int argc, char **argv)
         argv[consumed] = argv[0];
         argv += consumed;
         argc -= consumed;
+    } else if (argc >= 2 && !strcmp(argv[1], "-local")) {
+        argv[1] = argv[0];
+        ++argv;
+        --argc;
     }
     const int interactive_config_launch = argc == 1 ||
         (managed_instance && argc == 3 && !strcmp(argv[1], "-log"));
@@ -2304,7 +2160,8 @@ int main(int argc, char **argv)
             fputs("hobbit: use -serial1 or -serial2 for this machine\n", stderr);
             return 2;
         }
-        if (opt.dumpat || opt.dumpram || opt.hook || opt.romtrace || opt.trace ||
+        if (opt.stop_on_cpu1_fault || opt.stats_json || opt.dumpat || opt.dumpram ||
+            opt.hook || opt.romtrace || opt.trace ||
             opt.tracepc || opt.tracelimit || opt.hle_kernel || opt.hle_data) {
             fputs("hobbit: the selected PowerPC diagnostic option is unavailable for this machine\n", stderr);
             return 2;
@@ -2394,14 +2251,14 @@ int main(int argc, char **argv)
 
     const int explicit_resume = opt.resume_path != NULL;
     const int required_resume = instance_resume || explicit_resume;
-    const char *resume_path = instance_resume || !explicit_resume ? default_snapshot_path : opt.resume_path;
+    const char *resume_path = instance_resume || !explicit_resume ? BEBOX_INSTANCE_CHECKPOINT : opt.resume_path;
     native_state_info native_info;
     FILE *resume_file = NULL;
     if (instance_resume || (!instance_cold_start && !opt.noresume &&
         (explicit_resume || (!opt.headless && bebox_instance_has_checkpoint("."))))) {
         char error[256] = {0};
         int failure;
-        resume_file = open_resume(resume_path, required_resume, &native_info, error, sizeof error, &failure);
+        resume_file = bebox_open_resume(resume_path, required_resume, &native_info, error, sizeof error, &failure);
         if (!resume_file && error[0]) fprintf(stderr, "state: %s\n", error);
         if (!resume_file && required_resume) return instance_resume ? failure : 1;
     }
@@ -2453,7 +2310,7 @@ int main(int argc, char **argv)
     uint64_t initial_budget = opt.seconds < 0 ? UINT64_MAX :
         (uint64_t)(opt.seconds * (opt.cpu_603e ? BEBUS_CLOCK_HZ_603E : BEBUS_CLOCK_HZ_603));
     uint64_t remaining_budget = initial_budget;
-    uint64_t total_clocks = 0;
+    run_statistics stats = {0};
     int restarted = 0;
     int hardware_trial = 0;
     const char *hardware_error = NULL;
@@ -2473,25 +2330,8 @@ cold_boot:
         goto cold_boot_failed;
     }
     const int kept_rom = restart_media.rom != NULL;
-    if (kept_rom) {
-        bebus_set_rom(&m.bus, restart_media.rom, BEBUS_ROM_SIZE);
-        if (!hardware_trial) {
-            free(restart_media.rom);
-            restart_media.rom = NULL;
-        }
-    }
     const int kept_scsi = restart_media.has_scsi && !hardware_trial;
-    if (kept_scsi) {
-        machine_reattach_scsi_media(&m, &restart_media.scsi);
-        restart_media.has_scsi = 0;
-    }
-    for (unsigned i = 0; i < 2; ++i) {
-        if (hardware_trial || !restart_media.ide[i].fh) continue;
-        m.ide_media[i] = restart_media.ide[i];
-        restart_media.ide[i] = (bebox_disk){0};
-        ide_attach(&m.ide[i], &m.ide_media[i]);
-    }
-    m.ide_selected = !m.ide[0].present && m.ide[1].present;
+    bebox_restore_restart_media(&restart_media, &m, hardware_trial);
     const char *rtc_epoch = getenv("BEBOX_RTC_EPOCH");
     if (rtc_epoch && *rtc_epoch) {
         char *end;
@@ -2519,6 +2359,7 @@ cold_boot:
     /* Raw ROM dumps also carry legacy diagnostics that use compatibility mode. */
     m.cpu.mmu_603 = m.cpu1.mmu_603 = mmu_603 ? strcmp(mmu_603, "1") == 0 :
         hle || (opt.romdir && *opt.romdir && !opt.romdump);
+    m.stop_on_cpu1_fault = opt.stop_on_cpu1_fault;
     m.verbose = opt.verbose;
     m.scsi.verbose = opt.verbose;
 
@@ -3019,7 +2860,7 @@ cold_boot:
     }
     g_can_suspend = !media_error && (!g_share || shv.checkpoint_key);
     g_input_epoch_clocks = m.run_clocks;
-    g_input_prior_clocks = total_clocks;
+    g_input_prior_clocks = stats.clocks;
     if (opt.hook) {
         m.hook_enabled = 1;
         m.hook_pc = hook_pc;
@@ -3115,7 +2956,7 @@ cold_boot:
     if (g_capture_simulated_audio) {
         m.audio_tick = bebox_capture_audio;
         m.audio_tick_hz = CAPTURE_HZ;
-        m.audio_session_clocks = total_clocks;
+        m.audio_session_clocks = stats.clocks;
     }
     bebox_set_host_audio(&m);
 
@@ -3159,7 +3000,15 @@ cold_boot:
         }
     }
     if (resume_file) {
-        if (instance_resume || !explicit_resume) consume_default_snapshot(resume_file);
+        if ((instance_resume || !explicit_resume) && bebox_consume_snapshot(resume_file) != 0) {
+            bebox_report_startup("Could not remove the resumed checkpoint. Check the instance folder.");
+            fclose(resume_file);
+            if (serial_fp) fclose(serial_fp);
+            plat_audio_close();
+            machine_free(&m);
+            share_free(&shv);
+            goto cold_boot_failed;
+        }
         fclose(resume_file);
         resume_file = NULL;
         printf("state: resumed native checkpoint %s\n", resume_path);
@@ -3177,28 +3026,20 @@ cold_boot:
         puts("settings: pending hardware applied");
     }
     bebox_report_startup(NULL);
-    int saved_checkpoint = 0;
+    int checkpoint = NATIVE_SAVE_FAILED;
 run_machine:
     if (opt.seconds != 0) {
         g_interactive_pacing = opt.seconds < 0;
         g_pacing_active = 0;
         bebox_reset_pacing(&m);
-        const uint32_t t_start = plat_ticks_ms();
-        const uint64_t done = machine_run(&m, remaining_budget);
-        total_clocks += done;
-        if (g_capture_simulated_audio) bebox_capture_audio(&m, total_clocks);
+        run_statistics_collect(&stats, &m, remaining_budget);
+        if (g_capture_simulated_audio) bebox_capture_audio(&m, stats.clocks);
         if (initial_budget != UINT64_MAX)
-            remaining_budget = total_clocks < initial_budget ? initial_budget - total_clocks : 0;
+            remaining_budget = stats.clocks < initial_budget ? initial_budget - stats.clocks : 0;
         const char *restart_error = NULL;
         if (m.restart_requested) g_power_off_requested = 0;
-        if ((m.restart_requested || g_power_off_requested) && !g_stop_requested) {
-            if (bebox_sync_machine_disks(&m) != 0)
-                restart_error = "Could not sync the disk images. The guest is still running.";
-            else if (m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0)
-                restart_error = "Could not save the shared folder. The guest is still running.";
-            else if (bebox_save_nvram(&m.rtc) != 0)
-                restart_error = "Could not save NVRAM. The guest is still running.";
-        }
+        if ((m.restart_requested || g_power_off_requested) && !g_stop_requested)
+            restart_error = bebox_prepare_restart(&m, &shv);
         if (restart_error) {
             fprintf(stderr, "bebox: %s\n", restart_error);
             const char *title = g_power_off_requested ? "Could not power off" : "Could not restart";
@@ -3233,6 +3074,7 @@ run_machine:
                 apply_hardware_settings(&opt, &g_hardware_pending);
             }
             if (power_off && !bebox_wait_for_power()) {
+                if (opt.stats_json) run_statistics_print(&stats, 0, 1);
                 bebox_release_restart_media(&restart_media);
                 plat_video_close();
                 if (g_wav.fp) {
@@ -3249,47 +3091,15 @@ run_machine:
             g_suspend_requested = 0;
             g_paused = 1;
             plat_audio_pause(1);
-            int result;
-            do {
-                result = g_can_suspend ? native_state_save(default_snapshot_path, &m)
-                                       : NATIVE_SAVE_FAILED;
-                if (result == NATIVE_SAVE_OK) {
-                    printf("state: machine suspended in %s\n", default_snapshot_path);
-                    saved_checkpoint = 1;
-                    break;
-                }
-                const char *message = result == NATIVE_SAVE_DIRECTORY_UNSYNCED
-                    ? "The checkpoint was replaced, but its directory could not be synced."
-                    : "The checkpoint could not be saved. The guest is paused.";
-                fprintf(stderr, "state: cannot suspend to %s: %s\n", default_snapshot_path, message);
-                result = plat_video_offer_until("Could not suspend Blink603", message,
-                                                "Retry", "Continue", bebox_interrupted);
-            } while (result == 1 && !g_stop_requested);
-            if (!saved_checkpoint && !g_stop_requested) {
-                g_paused = result < 0;
+            checkpoint = bebox_suspend(&m, g_can_suspend, bebox_interrupted, &g_paused);
+            if (checkpoint == NATIVE_SAVE_FAILED && !g_stop_requested) {
                 m.stop = 0;
                 plat_audio_pause(g_paused);
                 if (g_paused) bebox_poll_input(&m);
                 goto run_machine;
             }
         }
-        const double emulated_s = (double)total_clocks / m.clock_hz;
-        printf("bebox: ran %llu instructions in %.2f emulated s\n",
-               (unsigned long long)total_clocks, emulated_s);
-
-        /* Both CPUs count instructions independently. Subtract their idle
-         * instructions in the same units and divide by elapsed host time. */
-        {
-            const uint64_t total = m.cpu.insn_count + m.cpu1.insn_count;
-            const uint64_t idle = m.cpu.idle_insns + m.cpu1.idle_insns;
-            const uint64_t busy = (total > idle) ? (total - idle) : 0;
-            const double host_s =
-                (double)(plat_ticks_ms() - t_start) / 1000.0;
-            printf("cpus: %.0f M instructions outside the idle loop,"
-                   " %.1f M/s of host time\n",
-                   (double)busy / 1e6,
-                   host_s > 0.0 ? ((double)busy / 1e6) / host_s : 0.0);
-        }
+        run_statistics_print(&stats, m.cpu1_started, 0);
         printf("bebox: io %llu reads / %llu writes, %llu / %llu unmapped\n",
                (unsigned long long)m.io_stats.io_reads,
                (unsigned long long)m.io_stats.io_writes,
@@ -3310,6 +3120,7 @@ run_machine:
         printf("bebox: -seconds 0, initialization only\n");
     }
 
+    if (opt.stats_json) run_statistics_print(&stats, m.cpu1_started, 1);
     if (serial_fp) {
         printf("bebox: serial tx: %llu %llu %llu %llu bytes\n",
                (unsigned long long)m.uart[0].tx_bytes,
@@ -3320,34 +3131,28 @@ run_machine:
         for (int i = 0; i < 4; i++) m.uart[i].log_fp = NULL;
     }
 
-    /* -shot uses the same display routing as the live output. */
+    int exit_status = opt.stop_on_cpu1_fault && stats.faults;
     if (opt.shot && !g_flip_shot.path) {
         display_mode mode;
-        if (current_display(&m, &mode) != 0)
+        if (current_display(&m, &mode) != 0) {
             fprintf(stderr, "bebox: -shot: no video mode set\n");
-        else if (display_write_ppm(&m, &mode, opt.shot) != 0)
+            exit_status = 1;
+        } else if (display_write_ppm(&m, &mode, opt.shot) != 0) {
             fprintf(stderr, "bebox: -shot: cannot write %s\n", opt.shot);
-        else
+            exit_status = 1;
+        } else {
             printf("bebox: shot %s, %ux%u %u bpp\n", opt.shot,
                    mode.width, mode.height, mode.bpp);
+        }
     }
 
     if (opt.dumpram) {
-        if (!m.bus.ram || !m.bus.ram_size) {
-            fprintf(stderr, "bebox: -dumpram: no RAM\n");
+        if (!m.bus.ram || !m.bus.ram_size ||
+            bebox_export_bytes(opt.dumpram, m.bus.ram, m.bus.ram_size) != 0) {
+            fprintf(stderr, "bebox: -dumpram: cannot write %s\n", opt.dumpram);
+            exit_status = 1;
         } else {
-            FILE *rf = fopen(opt.dumpram, "wb");
-            if (!rf) {
-                fprintf(stderr, "bebox: -dumpram: cannot write %s\n", opt.dumpram);
-            } else {
-                const size_t n = fwrite(m.bus.ram, 1, m.bus.ram_size, rf);
-                fclose(rf);
-                if (n != m.bus.ram_size)
-                    fprintf(stderr, "bebox: -dumpram: short write to %s\n", opt.dumpram);
-                else
-                    printf("bebox: ram %s, %u bytes\n", opt.dumpram,
-                           (unsigned)m.bus.ram_size);
-            }
+            printf("bebox: ram %s, %u bytes\n", opt.dumpram, (unsigned)m.bus.ram_size);
         }
     }
 
@@ -3370,7 +3175,7 @@ run_machine:
 
     bebox_close_backends();
 
-    int exit_status = g_wav.failed ? 1 : 0;
+    if (g_wav.failed) exit_status = 1;
     if (g_dump_at.failed) {
         fprintf(stderr, "dumpat: cannot write %s\n", g_dump_at.file);
         exit_status = 1;
@@ -3380,24 +3185,11 @@ run_machine:
                 g_flip_shot.first, g_flip_shot.last, g_flip_shot.path);
         exit_status = 1;
     }
-    if (opt.suspend && !saved_checkpoint) {
-        const int result = g_can_suspend ? native_state_save(default_snapshot_path, &m)
-                                         : NATIVE_SAVE_FAILED;
-        saved_checkpoint = result != NATIVE_SAVE_FAILED;
-        if (result == NATIVE_SAVE_OK) {
-            printf("state: machine suspended in %s\n", default_snapshot_path);
-        } else {
-            fprintf(stderr, "state: cannot suspend to %s%s\n", default_snapshot_path,
-                    saved_checkpoint ? " (checkpoint replaced but directory sync failed)" : "");
-            exit_status = 1;
-        }
-    }
-    if (!saved_checkpoint && m.ide_media[1].memory_changed && share_writeback(&shv, stdout) != 0) {
-        fprintf(stderr, "share: could not merge all guest changes\n");
-        bebox_preserve_share(&shv);
+    if (opt.suspend && checkpoint == NATIVE_SAVE_FAILED)
+        checkpoint = bebox_suspend(&m, g_can_suspend, NULL, NULL);
+    if (checkpoint == NATIVE_SAVE_DIRECTORY_UNSYNCED || (opt.suspend && checkpoint == NATIVE_SAVE_FAILED))
         exit_status = 1;
-    }
-    if (bebox_save_nvram(&m.rtc) != 0) exit_status = 1;
+    if (bebox_finish_session(&m, &shv, checkpoint != NATIVE_SAVE_FAILED) != 0) exit_status = 1;
     machine_free(&m);
     share_free(&shv);
 

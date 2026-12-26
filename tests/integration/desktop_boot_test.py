@@ -2,6 +2,8 @@
 """Boot a BeOS disk image through ROM-free HLE and check the desktop."""
 
 import argparse
+import json
+import statistics
 import re
 import shutil
 import subprocess
@@ -12,7 +14,7 @@ from _integration import (TestFailure, emulator, entrypoint, guest_environment, 
                           patch_bootscript, require, run_guest, wait_for)
 
 DURATIONS = {"cli": 25, "config": 25, "suspend": 25, "ide": 32,
-             "reboot": 30, "ide-reboot": 36, "r503": 30}
+             "reboot": 30, "ide-reboot": 36, "r503": 30, "r3": 38}
 WIDTH, HEIGHT = 640, 480
 RESTART_PROBE = b"""
 if [ ! -e /boot/restart-probe-ran ]; then
@@ -52,12 +54,15 @@ def boot_guest(binary, work, mode):
             disk = ("-hd0", "mounted.img" if mode == "ide-reboot" else "boot.img")
         args = ["-noconfig", "-headless", "-nosound", *disk, "-seconds", str(DURATIONS[mode]),
                 "-serial", "serial", "-shot", "desktop.ppm"]
+        if mode == "r3":
+            args += ["-ram", "128", "-stoponcpu1fault"]
         if mode == "cli":
             # First procedure descriptor in the stock PPC BFS module's fs_entry vector.
             args += ["-tracepc", "d8558", "-tracelimit", "1"]
         if mode == "suspend":
             args += ["-suspend", "-ram", "64", "-bbvideo", "-voodoo"]
 
+    args.append("-stats-json")
     if mode != "ide-reboot":
         run_guest(binary, work, args, timeout=240, log="boot.log", stderr="diagnostics.log", env=env)
         return
@@ -104,7 +109,7 @@ def read_frame(path):
     return pixels
 
 
-def check_desktop(pixels, *, tracker_open=False):
+def check_desktop(pixels, *, tracker_open=False, r3=False):
     def colors(x0, y0, x1, y1):
         return {pixels[i:i + 3] for y in range(y0, y1)
                 for i in range((y * WIDTH + x0) * 3, (y * WIDTH + x1) * 3, 3)}
@@ -118,11 +123,21 @@ def check_desktop(pixels, *, tracker_open=False):
     require(len(deskbar - background) > 1, "Deskbar did not render")
     # R4's installation volume opens a Tracker window on the left.
     clear_area = (400, 72, 478, 219) if tracker_open else (161, 72, 478, 219)
+    if r3:
+        # A fresh R3 installation opens its volume in Tracker through x=420.
+        clear_area = (425, 72, 500, 282)
+        require(len(colors(90, 52, 412, 145)) > 5, "R3 Tracker window did not render")
     require(colors(*clear_area) == background, "boot dialogs did not close after scripted Enter")
 
 
 def check_boot(work, mode):
     log = (work / "boot.log").read_text(errors="replace")
+    require("cpu1=running illegal=0" in log, "secondary CPU did not stay online\n" + log[-2000:])
+    counters = [json.loads(line) for line in log.splitlines() if line.startswith('{"clocks":')]
+    require(len(counters) == 1, "Expected a single session summary")
+    stats = counters[0]
+    require(min(stats["cpu0"], stats["cpu1"], stats["host_ms"]) > 0 and not stats["cpu1_faults"]
+            and stats["cpu0"] + stats["cpu1"] == stats["active"] + stats["idle"], str(stats))
     if mode == "config":
         require("settings from bebox.cfg" in log, "configured launch did not load bebox.cfg")
     if mode == "cli":
@@ -139,6 +154,7 @@ def check_boot(work, mode):
         volumes = re.findall(r"^hle: booting from volume '(.+)'$", log, re.MULTILINE)
         require(log.count("hle: restart\n") == 1 and len(volumes) == 2 and volumes[0] == volumes[1],
                 "guest did not reboot once from the same disk\n" + log[-4096:])
+    return stats
 
 
 def check_resume(binary, work, desktop):
@@ -166,26 +182,36 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("image", type=Path, help="bootable BeOS PPC disk image")
     parser.add_argument("mode", choices=DURATIONS, default="cli", nargs="?")
+    parser.add_argument("--repeat", type=int, default=1, help="measure independent boots from identical copies")
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
     if not args.image.is_file():
         print(f"skip: missing BeOS disk image: {args.image}")
         return 77
-    binary = args.executable.resolve()
+    results = [measure_boot(args.executable.resolve(), args.image, args.mode) for _ in range(args.repeat)]
+    print(json.dumps({"mode": args.mode, "runs": len(results),
+                      "median_host_ms": statistics.median(run["host_ms"] for run in results),
+                      "median_speed_ratio": statistics.median(run["speed_ratio"] for run in results)}))
+
+
+def measure_boot(binary, image, mode):
     with tempfile.TemporaryDirectory(prefix="blink-desktop-") as temp:
         work = Path(temp)
-        shutil.copyfile(args.image, work / "boot.img")
-        if args.mode == "r503":
+        shutil.copyfile(image, work / "boot.img")
+        if mode in ("r3", "r503"):
             run_guest(binary, work, ("-noconfig", "-bfsget", "boot.img",
                                      "beos/system/kernel_joe", "kernel_joe"))
             kernel = (work / "kernel_joe").read_bytes()
-            require(b"R5.0.3\0" in kernel, "the supplied disk does not contain a BeOS R5.0.3 PowerPC kernel")
-        boot_guest(binary, work, args.mode)
-        check_boot(work, args.mode)
+            release = b"R3" if mode == "r3" else b"R5.0.3"
+            require(release + b"\0" in kernel, f"Expected a BeOS {release.decode()} PowerPC kernel")
+        boot_guest(binary, work, mode)
+        stats = check_boot(work, mode)
         desktop = read_frame(work / "desktop.ppm")
-        check_desktop(desktop)
-        if args.mode == "suspend":
+        check_desktop(desktop, r3=mode == "r3")
+        if mode == "suspend":
             check_resume(binary, work, desktop)
-    print("desktop_boot: booted to Tracker and dismissed startup dialogs")
+        return stats
 
 
 if __name__ == "__main__":

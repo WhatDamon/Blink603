@@ -1,4 +1,5 @@
 #include "platform/hobbit_run.h"
+#include "disk/export.h"
 #include "platform/host_ui.h"
 #include "platform/plat.h"
 #include "platform/serial_backend.h"
@@ -60,7 +61,7 @@ static int hobbit_set_floppy(void *user, unsigned id, const char *path, char *er
     return 0;
 }
 
-static int write_shot(blink_hobbit *guest, FILE *file)
+static int save_shot(blink_hobbit *guest, const char *path, FILE *file)
 {
     unsigned w, h;
     const uint32_t *frame;
@@ -68,57 +69,7 @@ static int write_shot(blink_hobbit *guest, FILE *file)
         errno = ENODATA;
         return -1;
     }
-    if (fprintf(file, "P6\n%u %u\n255\n", w, h) < 0) return -1;
-    uint8_t row[2048 * 3];
-    for (unsigned y = 0; y < h; ++y) {
-        for (unsigned x = 0; x < w; ++x) {
-            const uint32_t pixel = frame[(size_t)y * w + x];
-            row[3 * x] = (uint8_t)(pixel >> 16);
-            row[3 * x + 1] = (uint8_t)(pixel >> 8);
-            row[3 * x + 2] = (uint8_t)pixel;
-        }
-        if (fwrite(row, 3, w, file) != w) return -1;
-    }
-    return 0;
-}
-
-static int save_shot(blink_hobbit *guest, const char *path)
-{
-    const char suffix[] = ".blink603-shot.XXXXXX";
-    const char *slash = strrchr(path, '/');
-    const size_t directory = slash ? (size_t)(slash - path) + 1 : 0;
-    char *temporary = malloc(directory + sizeof suffix);
-    if (!temporary) return -1;
-    memcpy(temporary, path, directory);
-    memcpy(temporary + directory, suffix, sizeof suffix);
-
-    const int fd = mkstemp(temporary);
-    if (fd < 0) {
-        const int saved_errno = errno;
-        free(temporary);
-        errno = saved_errno;
-        return -1;
-    }
-
-    int result = -1;
-    FILE *file = fdopen(fd, "wb");
-    if (file) {
-        result = write_shot(guest, file);
-        const int write_error = errno;
-        if (fclose(file) != 0) result = -1;
-        else if (result != 0) errno = write_error;
-    } else {
-        const int open_error = errno;
-        close(fd);
-        errno = open_error;
-    }
-    if (result == 0) result = rename(temporary, path);
-
-    const int saved_errno = errno;
-    if (result != 0) unlink(temporary);
-    free(temporary);
-    errno = saved_errno;
-    return result;
+    return file ? bebox_write_ppm(file, frame, w, h) : bebox_export_ppm(path, frame, w, h);
 }
 
 static void hobbit_host_action(void *user, host_ui_action action)
@@ -171,7 +122,7 @@ static void hobbit_host_action(void *user, host_ui_action action)
             FILE *file = fopen(path, "wbx");
             if (!file && errno == EEXIST) continue;
             if (!file) break;
-            const int result = write_shot(host->guest, file);
+            const int result = save_shot(host->guest, NULL, file);
             if (fclose(file) != 0 || result != 0) unlink(path);
             else printf("hobbit: shot %s\n", path);
             break;
@@ -331,7 +282,7 @@ int hobbit_run(const hobbit_run_options *opt)
             if (elapsed < 16) plat_delay(16 - elapsed);
         }
     }
-    const int shot_failed = opt->shot && save_shot(host.guest, opt->shot) != 0;
+    const int shot_failed = opt->shot && save_shot(host.guest, opt->shot, NULL) != 0;
     if (shot_failed)
         fprintf(stderr, "hobbit: cannot save screenshot %s (%s)\n", opt->shot, strerror(errno));
     if (blink_hobbit_save(host.guest, error, sizeof error) != 0) goto done;

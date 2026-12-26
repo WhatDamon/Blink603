@@ -2,6 +2,7 @@
 """Exercise configuration lookup and startup through the executable entry point."""
 
 import argparse
+import json
 import os
 import re
 import socket
@@ -38,7 +39,7 @@ def run_checks(binary, work):
     settings = "romdump = probe.rom\nram = 64\nnosound = yes\nlog = configured.log\n"
     config.write_text(settings)
     configured_log = work / "configured.log"
-    ran_one = r"^bebox: ran 1 instructions\b"
+    ran_one = r"^bebox: ran 1 clocks\b"
     check(run("-local", log="configured.stdout"), r"^settings from bebox\.cfg$")
     check(configured_log.read_text(), r"^bebox: welcome prompt unavailable$",
           r"^bebox: ram 64 MB", r"^pci: 0: mpc105 ", ran_one)
@@ -97,8 +98,18 @@ def run_checks(binary, work):
         "romdump = idle.rom\nheadless = yes\nnosound = yes\nseconds = 0.02\n"
     )
     timed = ("-config", "timed.cfg")
-    check(run(*timed), r"1333333 instructions in 0\.02 emulated s")
-    check(run(*timed, "-seconds", "0.03"), r"1999999 instructions in 0\.03 emulated s")
+    check(run("-local", "-stats-json", "-headless", "-seconds", "0", "-log", "local-stats.log"),
+          r"settings from bebox\.cfg")
+    check((work / "local-stats.log").read_text(), r'^\{"clocks":0,')
+    check(run(*timed), r"1333333 clocks in 0\.02 emulated s")
+    check(run(*timed, "-seconds", "0.03"), r"1999999 clocks in 0\.03 emulated s")
+    stats = next(json.loads(line) for line in run(*timed, "-stats-json").splitlines() if line.startswith("{"))
+    require(stats["clocks"] == stats["cpu0"] == stats["idle"] == 1333333
+            and stats["cpu1"] == stats["active"] == 0 and stats["host_ms"] >= 0, str(stats))
+    # One sector beyond the last addressable LBA must fail even with a ROM.
+    with (work / "large.img").open("wb") as disk:
+        disk.truncate((1 << 37) + 512)
+    check(run(*timed, "-seconds", "0", "-hd0", "large.img", expect_failure=True), "128 GiB")
     check(run(*timed, "-seconds", "nan", expect_failure=True), "invalid duration for -seconds")
     for option, value in (("-ram", "64MB"), ("-slice", "-1"),
                           ("-cdoffset", "999999999999999999999"), ("-volume", "101"),
