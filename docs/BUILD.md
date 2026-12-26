@@ -138,14 +138,49 @@ On Linux, X11 checks need X11 development files, Xvfb, xauth, and xdotool.
 Use `-L x11` for the file picker and instance manager tests. The fullscreen
 media check also needs Openbox and xprop.
 
+For a repeatable PowerPC run, use `-headless -nosound -seconds 30` with a
+fixed machine configuration and a fresh copy of the same boot disk. Add
+`-stats-json` to print one JSON object alongside the normal log. Compare
+`host_ms` and `speed_ratio` for the same emulated duration. The `cpu0` and
+`cpu1` fields count instructions separately. `clocks` measures machine time.
+Use `-stoponcpu1fault` to exit with an error on the first unhandled CPU1
+instruction.
+
+To measure repeatability with an installed R4.5.2 disk, run the desktop
+check multiple times. Each run starts from a fresh copy, uses the same
+guest clock and input schedule, and verifies both processors and the desktop
+before reporting median host time and emulation speed.
+
+```sh
+python3 tests/integration/desktop_boot_test.py build/blink603 /path/to/disk.img config --repeat 3
+```
+
 To run media checks, use disposable copies of installed guest disks.
 
 | Guest | Media option | CTest selector |
 | --- | --- | --- |
+| BeOS DR8 | CMake `-DBLINK603_DR8_TEST_DISK=/path/to/disk.img` and `-DBLINK603_DR8_TEST_ROM=/path/to/roms` with a [stock DR8 development installation](GUEST-TOOLS.md#beos-dr8) | `-R '^dr8_tools$'` |
+| BeOS R3 PowerPC | CMake `-DBLINK603_R3_TEST_DISK=/path/to/disk.img` (fresh installation) | `-R '^desktop_r3$'` |
 | BeOS R4 PowerPC | CMake `-DBLINK603_R4_TEST_DISK=/path/to/disk.img` and full Guest Tools ISO | `-R '^voodoo_guest_.*_r4$'` |
 | BeOS R4.5.2 PowerPC | CMake `-DBLINK603_TEST_DISK=/path/to/disk.img` | `-L media` |
 | BeOS R5.0.3 PowerPC | CMake `-DBLINK603_R503_TEST_DISK=/path/to/disk.img` | `-R '^desktop_r503$'` |
 | Hobbit | Environment `BLINK603_HOBBIT_TEST_DISK=/path/to/disk.img` | `-R '^hobbit$'` |
+
+For a private regression run, export the CMake media options above as
+environment variables with absolute paths. Set `BLINK603_TEST_DISK` first.
+Run `python3 tools/test_media.py` to build and test in a temporary directory.
+The script copies writable images and uses a temporary instance library.
+The R5.0.3 Guest Daemon test also needs the R4.5.2 disk with its PowerPC
+development tools and the full Guest Tools ISO. It compiles a clipboard
+client in R4.5.2, then checks UTF-8 exchange and shutdown in R5.0.3 over
+a private serial connection.
+
+For weekly or manual runs, provide those environment variables on a
+dedicated self-hosted runner with the build and test dependencies. Keep
+media outside the checkout. Set the repository variable
+`BLINK603_MEDIA_RUNNER` to the runner's unique label. The private workflow
+runs only on the default branch and skips the job when that variable is
+unset. Use a runner isolated from pull request jobs.
 
 To check Voodoo Graphics on R4, R4.5.2 or R5.0.3, point `BLINK603_VOODOO_TEST_ISO` at a full Guest
 Tools disc and set the disk option for each BeOS release you want to test.
