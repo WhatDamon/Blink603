@@ -17,8 +17,15 @@
 
 ## Technical references
 
+- **BeOS DR8** graphics, PCI, clipboard and serial interfaces. The native
+  add-ons use the DR8 SDK headers, the S3 example project's hook layout
+  and build settings, and the bbvideo device protocol. The SDK and example
+  files come from the user's DR8 installation.
+
 - **PowerPC 603e** processor identification and **MPC106** interrupt
   acknowledgement. [MPC603e user’s manual](https://www.nxp.com/docs/en/reference-manual/MPC603EUM.pdf) · [MPC603e hardware specifications](https://www.nxp.com/docs/en/data-sheet/MPC603EEC.pdf) · [MPC106 user’s manual](https://www.nxp.com/docs/en/reference-manual/MPC106UM.pdf)
+- **ATA** cache flush command and IDENTIFY feature bits.
+  [Seagate BarraCuda product manual](https://www.seagate.com/content/dam/seagate/migrated-assets/www-content/product-content/barracuda-fam/barracuda-new/en-us/docs/100817550m.pdf) · [Linux ATA definitions](https://github.com/torvalds/linux/blob/master/include/linux/ata.h)
 - **Cirrus GD5434** clock synthesis, CRT timing, and retrace status.
   [Alpine Family Technical Reference Manual](https://ftpmirror.your.org/pub/misc/bitsavers/components/cirrusLogic/graphics/Alpine_VGA_Family_CL-GD543X_4X_Technical_Reference_Manual_4ed_Feb95.pdf)
 - **3Dfx Voodoo Graphics** register initialization and ICS DAC video clock.

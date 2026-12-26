@@ -1,6 +1,6 @@
 # Use Blink603 Guest Tools
 
-In the running PowerPC instance, choose **Machine menu → Guest Tools →
+For DR8, use the [native DR8 build](#beos-dr8). For later releases, in the running PowerPC instance, choose **Machine menu → Guest Tools →
 Install Guest Tools…**. In BeOS, mount **BLINK603_TOOLS** from the desktop's
 **Mount** menu and open **SETUP**.
 
@@ -11,6 +11,61 @@ Install Guest Tools…**. In BeOS, mount **BLINK603_TOOLS** from the desktop's
   drive** in the instance manager.
 - If a suspended instance asks for its Guest Tools disc, select the original
   ISO. The instance manager uses it to restore the saved media.
+
+## BeOS DR8
+
+Start with a shut-down, installed DR8 disk that includes the stock
+Metrowerks tools, headers and Cirrus and S3 example projects. Supply a
+BeBox ROM directory and a new instance folder. From the repository root:
+
+```sh
+python3 tools/guest/dr8/build.py build/blink603 /path/to/beos.img /path/to/roms /path/to/DR8
+build/blink603 -instance /path/to/DR8
+```
+
+The builder works on a copy. It temporarily stages sources in the two
+example files and adds build commands to the startup script. DR8 itself
+compiles both binaries and installs the graphics add-on ahead of Cirrus.
+The builder restores the original script and examples, checks the Cirrus
+driver, and publishes a separate instance. Keep the original disk for
+rollback. The output contains a copy of your operating system and is for
+local use.
+
+Select **bbvideo** in Hardware for the new instance. The add-on uses
+the PCI memory window DR8 gives the boot display. If bbvideo is disabled,
+the original Cirrus driver remains available. Use **Preferences → Screen**
+in DR8 to change modes. The driver offers indexed 8-bit and 32-bit color.
+With `-v`, the host log shows scanout dimensions and drawing command counts.
+
+BBBridge starts through `/boot/system/UserBootscript`. Keep serial port 2
+free. Use **Guest Tools → Send Text to BeOS…** or enable **Clipboard Sync**
+for two-way UTF-8 text. BBBridge does not implement shutdown or the later
+Guest Tools installer. To disable it, remove the BBBridge launch line from
+UserBootscript and restart.
+
+To list or extract files from a shut-down DR6 or DR8 raw disk or a matching
+installation ISO, use the read-only disk tools:
+
+```sh
+build/blink603 -noconfig -bfsls /path/to/beos.img /system
+build/blink603 -noconfig -bfsget /path/to/beos.img /system/Bootscript Bootscript.txt
+```
+
+To import a small file, shut down DR8 and create a new disk from the
+existing one. This command runs DR8’s own `dd` and verifies the file by
+extracting it again. It leaves the source untouched. Choose the new disk
+in the instance's disk settings to use it. The file appears at the root
+of the boot volume.
+
+```sh
+python3 tools/guest/dr8/copy_in.py build/blink603 /path/to/beos.img /path/to/roms Notes.txt /path/to/new.img
+```
+
+Use a new filename of up to 31 ASCII characters, starting with a letter or
+digit and containing only letters, digits, dots, underscores and hyphens.
+The transfer requires a nonempty file that fits the stock S3 example source
+slot (105,591 bytes on the tested DR8 installation). File attributes and
+resource forks are not transferred. DR6 only supports listing and extraction.
 
 ## Display drivers
 
